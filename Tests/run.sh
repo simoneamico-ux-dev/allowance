@@ -6,8 +6,8 @@ JQ=/usr/bin/jq
 [ -x "$JQ" ] || JQ=$(command -v jq)
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-swiftc -typecheck "$root/Sources/Allowance.swift" "$root/Sources/main.swift"
-swiftc "$root/Sources/Allowance.swift" "$root/Tests/main.swift" -o "$tmp/allowance-tests"
+swiftc -typecheck "$root"/Sources/Allowance/*.swift "$root/Sources/main.swift"
+swiftc "$root"/Sources/Allowance/*.swift "$root/Tests/main.swift" -o "$tmp/allowance-tests"
 ALLOWANCE_HOME="$tmp/home" "$tmp/allowance-tests"
 sh "$root/Tests/statusline.sh"
 

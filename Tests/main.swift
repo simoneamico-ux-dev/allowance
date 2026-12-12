@@ -141,6 +141,10 @@ let sample: [String: Any] = ["session": ["used_percentage": 27], "weekly": ["use
 let currentItem = barImage([Shown(icon: nil, symbol: "*", usage: Usage(sample))])
 let staleItem = barImage([Shown(icon: nil, symbol: "*", usage: Usage(sample), current: false)])
 check(staleItem.size.width < currentItem.size.width - 15, "a reading that is not current shows dashes in place of bars and numbers")
+let delegateMethods = [#selector(NSMenuDelegate.menuNeedsUpdate(_:)), #selector(NSMenuDelegate.menuWillOpen(_:)),
+                       #selector(NSMenuDelegate.menuDidClose(_:)),
+                       #selector(NSApplicationDelegate.applicationShouldHandleReopen(_:hasVisibleWindows:))]
+check(delegateMethods.allSatisfy { AppDelegate.instancesRespond(to: $0) }, "the delegate methods in every file still reach AppKit")
 check(isCurrent(age: 100, offline: true, failed: true), "a reading under five minutes old stays, whatever happens")
 check(isCurrent(age: 300, offline: true, failed: true) && !isCurrent(age: 300.5, offline: true, failed: false),
       "five minutes exactly is still current, a moment more is not")

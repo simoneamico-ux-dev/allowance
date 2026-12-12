@@ -22,7 +22,7 @@ fi
 
 echo "Building for Apple Silicon and Intel…"
 for arch in arm64 x86_64; do
-  swiftc -O -target "$arch-apple-macos14" "$root/Sources/Allowance.swift" "$root/Sources/main.swift" -o "$tmp/$arch"
+  swiftc -O -target "$arch-apple-macos14" "$root"/Sources/Allowance/*.swift "$root/Sources/main.swift" -o "$tmp/$arch"
 done
 
 # MARK: bundle
