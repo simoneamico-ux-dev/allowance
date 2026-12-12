@@ -113,8 +113,16 @@ func parseDate(_ s: String?) -> Date? {
     return f.date(from: s)
 }
 
-// Only the two windows both providers document; another bucket, a daily one say, is ignored rather than mislabeled
-func window(_ minutes: Double) -> String? { minutes == 300 ? "session" : minutes == 10080 ? "weekly" : nil }
+/*
+ * Only the two windows the providers document, 300 and 10 080 minutes. A server
+ * may round them, so 5% either way still counts; another bucket, a daily one say,
+ * is ignored rather than mislabeled.
+ */
+func window(_ minutes: Double) -> String? {
+    if abs(minutes - 300) <= 15 { return "session" }
+    if abs(minutes - 10080) <= 504 { return "weekly" }
+    return nil
+}
 
 func creationDate(_ path: String) -> Double {
     (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.creationDateKey]))?.creationDate?.timeIntervalSince1970 ?? 0

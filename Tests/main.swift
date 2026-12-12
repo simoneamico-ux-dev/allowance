@@ -181,6 +181,7 @@ if case let .noLimits(a) = parseLive([2: reply(2, ["account": ["type": "apiKey"]
 if case .failed = parseLive([2: reply(2, ["account": ["type": "enterprise-sso"]])]) { check(true, "") } else { check(false, "an unknown account type is a format change, not a sign out") }
 if case .failed = parseLive([2: reply(2, ["user": "renamed field"])]) { check(true, "") } else { check(false, "a missing account field is a format change") }
 if case .failed = parseLive([2: ["id": 2, "error": ["message": "offline"]]]) { check(true, "") } else { check(false, "a Codex error is temporary") }
+check(window(299) == "session" && window(10079) == "weekly" && window(1440) == nil && window(0) == nil, "windows a few minutes off still count, a daily one does not")
 let daily: [String: Any] = ["primary": ["usedPercent": 5, "windowDurationMins": 1440, "resetsAt": t0 + 3600]]
 if case .failed = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": daily])]) { check(true, "") } else { check(false, "an unknown window length is not shown as the 5 hour one") }
 if case .failed = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": ["windows": codexWindows]])]) { check(true, "") } else { check(false, "renamed window fields are a format change, not an expired plan") }
