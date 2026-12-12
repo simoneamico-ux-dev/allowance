@@ -1,0 +1,11 @@
+#!/bin/sh
+# Check meccanici prima di ogni commit: niente em dash, marcatori di lavoro in sospeso o debug nel diff, test verdi
+dash=$(printf '\342\200\224')
+if git diff --cached -U0 | grep '^+' | grep -v '^+++' | grep -q -e "$dash" -e 'TO''DO' -e 'HA''CK'; then
+  echo "pre-commit: il diff contiene un em dash o un marcatore di lavoro in sospeso"
+  exit 1
+fi
+if [ -x Tests/run.sh ] && ! Tests/run.sh >/dev/null; then
+  echo "pre-commit: test rossi, lancia Tests/run.sh per i dettagli"
+  exit 1
+fi
