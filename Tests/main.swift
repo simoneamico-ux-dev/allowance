@@ -455,7 +455,8 @@ for (text, name) in [("{\"statusLine\":{\"type\":\"command\",\"command\":\"/opt/
                      ("{\"statusLine\":{\"type\":\"command\",\"command\":\"/Users/x/allowance-tools/statusline.sh\"}}", "an unrelated script with a similar folder name"),
                      ("{\"statusLine\":{\"type\":\"command\"}}", "a status line in an unknown shape"),
                      ("{\"statusLine\":{\"type\":\"command\",\"command\":\"my-wrapper /Applications/Allowance.app/Contents/Resources/statusline.sh\"}}", "a wrapper around the script"),
-                     ("{\"statusLine\":{\"type\":\"command\",\"command\":\"/usr/bin/env /Applications/Allowance.app/Contents/Resources/statusline.sh\"}}", "a command that runs the script through another program")] {
+                     ("{\"statusLine\":{\"type\":\"command\",\"command\":\"/usr/bin/env /Applications/Allowance.app/Contents/Resources/statusline.sh\"}}", "a command that runs the script through another program"),
+                     ("{\"statusLine\":{\"type\":\"command\",\"command\":\"'/bin/sh' '/Applications/Allowance.app/Contents/Resources/statusline.sh'\"}}", "two quoted words that run the script through a shell")] {
     write(text); fresh(); linkStatusLine(script)
     check(settings() == text, "\(name) is left alone")
     unlinkStatusLine()
@@ -477,6 +478,13 @@ check(statusCommand() == nil && (readJSON(claudeSettings)?["model"] as? String) 
 let spaced = "/Users/x/My Apps/Allowance.app/Contents/Resources/statusline.sh"
 write("{}"); fresh(); linkStatusLine(spaced)
 check(statusCommand() == "'/Users/x/My Apps/Allowance.app/Contents/Resources/statusline.sh'" && isOurScript(statusCommand() ?? ""), "a path with spaces is quoted and still recognized")
+check(isOurScript(shellQuote("/Users/x/Downloads/Allowance 2.app/Contents/Resources/statusline.sh"))
+      && !isOurScript(shellQuote("/Users/x/MyAllowance.app/Contents/Resources/statusline.sh")), "any copy of the app is recognized, another app is not")
+let escaped = "{\"hooks\":{\"x\":\"'/Old/Allowance.app/Contents/Resources/statusline.sh'\"},"
+    + "\"statusLine\":{\"type\":\"command\",\"command\":\"'\\/Old\\/Allowance.app\\/Contents\\/Resources\\/statusline.sh'\"}}"
+write(escaped); fresh(); linkStatusLine(script)
+check(statusCommand() == quoted && ((readJSON(claudeSettings)?["hooks"] as? [String: Any])?["x"] as? String)?.hasPrefix("'/Old/") == true,
+      "with escaped slashes the status line is updated and a hook holding the same text is not")
 
 let nested = "{\n  \"other\": {\"statusLine\": {\"type\": \"command\", \"command\": \"/opt/x.sh\"}},\n  \"statusLine\": {\"type\": \"command\", \"command\": \(jsonString(quoted))}\n}\n"
 write(nested)
@@ -495,6 +503,13 @@ link(to: "settings.json")
 fresh(); linkStatusLine(script)
 check(linkTarget() == "../dotfiles/settings.json" && statusCommand() == quoted, "a symlinked settings file stays a symlink and its target gets the status line")
 check(unlinkStatusLine() && linkTarget() == "../dotfiles/settings.json" && settings() == original, "uninstall through the symlink restores its target")
+fresh(); linkStatusLine(script)
+check(linkedSettings().contains(canonical(dotfiles + "/settings.json")), "the file behind the symlink is remembered too")
+try! original.write(toFile: dotfiles + "/other.json", atomically: true, encoding: .utf8)
+link(to: "other.json")
+check(unlinkEverywhere() && (try? String(contentsOfFile: dotfiles + "/settings.json", encoding: .utf8)) == original,
+      "after the symlink moves elsewhere, uninstall still cleans the file it pointed to")
+link(to: "settings.json")
 link(to: "missing.json")
 fresh(); linkStatusLine(script)
 check(linkTarget() == "../dotfiles/missing.json" && !fm.fileExists(atPath: dotfiles + "/missing.json"), "a symlink pointing nowhere is left alone")
@@ -504,6 +519,9 @@ try! fm.removeItem(atPath: claudeSettings)
 write(original)
 writeSettings("{\"changed\": true}", replacing: "{\"someone\": \"else\"}")
 check(settings() == original, "a file changed by someone else meanwhile is not overwritten")
+try! fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: claudeSettings)
+check(!writeSettings("{\"changed\": true}", replacing: "{}\n"), "a file that cannot be read is not taken for missing settings")
+try! fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: claudeSettings)
 
 // MARK: - Moved configurations
 
@@ -537,6 +555,16 @@ check(!unlinkEverywhere() && statusCommand() == quoted, "a file that cannot be r
 try! "{\n  \"statusLine\": {\"type\": \"command\", \"command\": \(jsonString(quoted))}\n}\n".write(toFile: movedSettings, atomically: true, encoding: .utf8)
 check(unlinkEverywhere() && statusCommand() == nil && readJSON(movedSettings)?["statusLine"] == nil && settings() == original,
       "uninstall clears every file it linked, even without knowing the moved configuration")
+let ours = "{\n  \"statusLine\": {\"type\": \"command\", \"command\": \(jsonString(quoted))}\n}\n"
+write(ours)
+try! ours.write(toFile: movedSettings, atomically: true, encoding: .utf8)
+try! fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: moved)
+let movedFirst = [movedSettings, defaultSettings]
+check(!unlink([defaultSettings, movedSettings]) && settings() == ours && (try? String(contentsOfFile: movedSettings, encoding: .utf8)) == ours,
+      "a write that fails puts back the files already cleaned")
+check(!unlink(movedFirst) && settings() == ours, "whatever the order")
+try! fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: moved)
+check(unlinkEverywhere() && statusCommand() == nil, "once the folder can be written again, the uninstall completes")
 
 for file in (try? fm.contentsOfDirectory(atPath: claudeSessionsDir)) ?? [] { try? fm.removeItem(atPath: claudeSessionsDir + "/" + file) }
 try? fm.removeItem(atPath: store.path("claude"))

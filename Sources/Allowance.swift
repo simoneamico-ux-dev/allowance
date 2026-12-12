@@ -39,7 +39,6 @@ let cacheDir = home + "/.cache/allowance"
 let claudeSessionsDir = cacheDir + "/claude"
 let claudeLiveOff = cacheDir + "/claude-live-off"
 let legacyLaunchAgent = home + "/Library/LaunchAgents/local.allowance.plist"
-let scriptSuffix = "/Allowance.app/Contents/Resources/statusline.sh"
 let maxFileSize = 5_000_000
 let maxToolOutput = 4_000_000
 
@@ -878,15 +877,20 @@ func ringsImage() -> NSImage {
 // Claude Code runs the status line through a shell: the path is quoted so spaces cannot break it
 func shellQuote(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: #"'\''"#) + "'" }
 
+// One quoted word only: '/bin/sh' '/path' is two words, and a command of someone else's
 func unquoted(_ s: String) -> String {
     guard s.count >= 2, s.hasPrefix("'"), s.hasSuffix("'") else { return s }
-    return String(s.dropFirst().dropLast()).replacingOccurrences(of: #"'\''"#, with: "'")
+    let inner = String(s.dropFirst().dropLast())
+    guard !inner.replacingOccurrences(of: #"'\''"#, with: "").contains("'") else { return s }
+    return inner.replacingOccurrences(of: #"'\''"#, with: "'")
 }
 
-// Ownership is a command made only of the bundled script's path: a wrapper or anything around it belongs to someone else
+// Ownership is a command made only of the bundled script's path, in any copy of the app ("Allowance 2.app" too):
+// a wrapper or anything around it belongs to someone else
 func isOurScript(_ command: String) -> Bool {
     let path = unquoted(command)
-    return path.hasPrefix("/") && path.hasSuffix(scriptSuffix) && (command.hasPrefix("'") || !path.contains(" "))
+    guard path.hasPrefix("/"), command.hasPrefix("'") || !path.contains(" ") else { return false }
+    return path.range(of: #"/Allowance[^/]*\.app/Contents/Resources/statusline\.sh$"#, options: .regularExpression) != nil
 }
 
 func jsonString(_ s: String) -> String {
@@ -921,68 +925,112 @@ func settingsText(_ path: String = claudeSettings) -> (text: String, json: [Stri
 @discardableResult
 func writeSettings(_ text: String, replacing original: String, in path: String = claudeSettings) -> Bool {
     guard (try? JSONSerialization.jsonObject(with: Data(text.utf8))) != nil, let target = settingsTarget(path) else { return false }
-    let current = FileManager.default.contents(atPath: target).map { String(decoding: $0, as: UTF8.self) } ?? "{}\n"
+    // A file that appeared meanwhile and cannot be read is not the empty settings I started from
+    let fm = FileManager.default
+    let current = fm.fileExists(atPath: target) ? fm.contents(atPath: target).map { String(decoding: $0, as: UTF8.self) } : "{}\n"
     guard current == original else { return false }
     return (try? text.write(toFile: target, atomically: true, encoding: .utf8)) != nil
 }
 
-// Every settings file that held my status line: a removal by the user is respected there, and the uninstall finds them all
+// Every settings file that held my status line, and the file a symlink pointed to: a removal by the user is respected
+// there, and the uninstall finds them all
 func linkedSettings() -> [String] { prefs.stringArray(forKey: "statusLineSettings") ?? [] }
 
 func rememberLinked(_ path: String) {
-    if !linkedSettings().contains(path) { prefs.set(linkedSettings() + [path], forKey: "statusLineSettings") }
+    var list = linkedSettings()
+    for file in [path, settingsTarget(path)].compactMap({ $0 }) where !list.contains(file) { list.append(file) }
+    prefs.set(list, forKey: "statusLineSettings")
+}
+
+// The text minus nothing but the edit I meant: anything else changed, as by a hook holding the same text, is refused
+func onlyChange(_ text: String, expected: [String: Any]) -> Bool {
+    guard let parsed = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else { return false }
+    return NSDictionary(dictionary: parsed).isEqual(to: expected)
 }
 
 func linkStatusLine(_ script: String) {
     let path = claudeSettings
     guard FileManager.default.fileExists(atPath: claudeHome), let settings = settingsText(path) else { return }
     let command = shellQuote(script)
-    var text = settings.text
+    var expected = settings.json, text: String?
     if let existing = settings.json["statusLine"] {
         // Someone else's status line, or one in a shape I do not know, is left alone
-        guard let current = (existing as? [String: Any])?["command"] as? String, isOurScript(current) else { return }
+        guard var line = existing as? [String: Any], let current = line["command"] as? String, isOurScript(current) else { return }
         rememberLinked(path)
         guard current != command else { return }
-        let old = jsonString(current)
-        guard text.components(separatedBy: old).count == 2 else { return }
-        text = text.replacingOccurrences(of: old, with: jsonString(command))
+        line["command"] = command
+        expected["statusLine"] = line
+        // The file may spell slashes escaped: I try both spellings and keep the one that changes my entry alone
+        for old in [jsonString(current), jsonString(current).replacingOccurrences(of: "/", with: #"\/"#)]
+        where settings.text.components(separatedBy: old).count == 2 {
+            let new = settings.text.replacingOccurrences(of: old, with: jsonString(command))
+            if onlyChange(new, expected: expected) { text = new; break }
+        }
     } else {
         // The user removed it after I added it here: that choice wins
-        guard !linkedSettings().contains(path) else { return }
-        guard let end = text.lastIndex(of: "}") else { return }
-        let body = String(text[..<end]).replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
+        guard !linkedSettings().contains(path), let end = settings.text.lastIndex(of: "}") else { return }
+        let body = String(settings.text[..<end]).replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
         let entry = "\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"command\": \(jsonString(command))\n  }\n"
-        text = body + (body.hasSuffix("{") ? "" : ",") + entry + text[end...]
+        expected["statusLine"] = ["type": "command", "command": command]
+        let new = body + (body.hasSuffix("{") ? "" : ",") + entry + settings.text[end...]
+        if onlyChange(new, expected: expected) { text = new }
     }
-    if writeSettings(text, replacing: settings.text, in: path) { rememberLinked(path) }
+    if let text, writeSettings(text, replacing: settings.text, in: path) { rememberLinked(path) }
 }
 
-// True when no status line of mine is left in the settings
-@discardableResult
-func unlinkStatusLine(_ path: String = claudeSettings) -> Bool {
-    guard FileManager.default.fileExists(atPath: path) else { return true }
-    guard let (text, json) = settingsText(path) else { return false }
-    guard let current = (json["statusLine"] as? [String: Any])?["command"] as? String, isOurScript(current) else { return true }
+enum Unlink {
+    case clean, blocked
+    case edit(target: String, original: String, new: String)
+}
+
+// What removing my entry from one file would write; blocked when it cannot be done safely
+func unlinkPlan(_ path: String) -> Unlink {
+    guard FileManager.default.fileExists(atPath: path) else { return .clean }
+    guard let target = settingsTarget(path), let (text, json) = settingsText(path) else { return .blocked }
+    guard let current = (json["statusLine"] as? [String: Any])?["command"] as? String, isOurScript(current) else { return .clean }
     var expected = json
     expected["statusLine"] = nil
     for pattern in [#",\s*"statusLine"\s*:\s*\{[^{}]*\}"#, #""statusLine"\s*:\s*\{[^{}]*\}\s*,?"#] {
         let new = text.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
-        // Only a result equal to the original minus my entry is written
-        if new != text, let parsed = (try? JSONSerialization.jsonObject(with: Data(new.utf8))) as? [String: Any],
-           NSDictionary(dictionary: parsed).isEqual(to: expected) {
-            return writeSettings(new, replacing: text, in: path)
-        }
+        if new != text, onlyChange(new, expected: expected) { return .edit(target: target, original: text, new: new) }
     }
-    return false
+    return .blocked
 }
 
-// The files I linked, plus the followed and the default ones; nothing is touched unless every one of them can be read
+/*
+ * Every edit is prepared before the first is written, and a write that fails
+ * puts back the ones already made, so the settings never end half cleaned and
+ * "nothing was removed" stays true.
+ */
+func unlink(_ files: [String]) -> Bool {
+    var edits: [(target: String, original: String, new: String)] = []
+    for file in files {
+        switch unlinkPlan(file) {
+        case .blocked: return false
+        case .clean: continue
+        case let .edit(target, original, new):
+            if !edits.contains(where: { $0.target == target }) { edits.append((target, original, new)) }
+        }
+    }
+    for (i, edit) in edits.enumerated() {
+        guard writeSettings(edit.new, replacing: edit.original, in: edit.target) else {
+            for done in edits[..<i].reversed() { writeSettings(done.original, replacing: done.new, in: done.target) }
+            return false
+        }
+    }
+    return true
+}
+
+// True when no status line of mine is left in the settings
+@discardableResult
+func unlinkStatusLine(_ path: String = claudeSettings) -> Bool { unlink([path]) }
+
+// The files I linked, plus the followed and the default ones
 @discardableResult
 func unlinkEverywhere() -> Bool {
     var files = linkedSettings()
     for path in [claudeSettings, home + "/.claude/settings.json"] where !files.contains(path) { files.append(path) }
-    guard files.allSatisfy({ !FileManager.default.fileExists(atPath: $0) || settingsText($0) != nil }) else { return false }
-    return files.map { unlinkStatusLine($0) }.allSatisfy { $0 }
+    return unlink(files)
 }
 
 // Shared by the menu and by `Allowance --uninstall`; false when the status line could not be removed, so the app stays
