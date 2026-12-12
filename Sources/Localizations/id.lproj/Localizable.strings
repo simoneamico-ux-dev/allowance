@@ -16,3 +16,9 @@
 "This item hides in a minute." = "Item ini akan tersembunyi dalam satu menit.";
 "Uninstall failed" = "Gagal menghapus instalan";
 "The Claude Code settings could not be updated, so nothing was removed." = "Pengaturan Claude Code tidak dapat diperbarui, jadi tidak ada yang dihapus.";
+"Checking usage limits…" = "Memeriksa batas penggunaan…";
+"No Internet connection" = "Tidak ada koneksi Internet";
+"Not updated for %@" = "Tidak diperbarui selama %@";
+"Usage on other devices may be higher." = "Penggunaan di perangkat lain mungkin lebih tinggi.";
+"Limits will appear when the connection is back." = "Batas akan muncul saat koneksi kembali.";
+"Not available" = "Tidak tersedia";

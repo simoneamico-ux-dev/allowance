@@ -141,6 +141,13 @@ let sample: [String: Any] = ["session": ["used_percentage": 27], "weekly": ["use
 let currentItem = barImage([Shown(icon: nil, symbol: "*", usage: Usage(sample))])
 let staleItem = barImage([Shown(icon: nil, symbol: "*", usage: Usage(sample), current: false)])
 check(staleItem.size.width < currentItem.size.width - 15, "a reading that is not current shows dashes in place of bars and numbers")
+check(isCurrent(age: 100, offline: true, failed: true), "a reading under five minutes old stays, whatever happens")
+check(isCurrent(age: 3600, offline: false, failed: false) && isCurrent(age: .infinity, offline: false, failed: false),
+      "an old reading stays until a check fails or cannot run: a Mac left idle shows no dashes")
+check(!isCurrent(age: 400, offline: true, failed: false) && !isCurrent(age: 400, offline: false, failed: true),
+      "old, and a check failed or the network is gone: it turns to dashes")
+check(duration(14 * 60 + 20, locale: english) == "14m" && duration(3 * 3600 + 5 * 60, locale: english) == "3h 5m",
+      "the age of a reading reads like the reset times")
 
 // MARK: - Claude account
 

@@ -30,6 +30,7 @@
  * ------------------------------------------------------------------------- */
 
 import Cocoa
+import Network
 import ServiceManagement
 
 // MARK: - Paths
@@ -768,8 +769,7 @@ final class Store {
 func L(_ key: String) -> String { Bundle.main.localizedString(forKey: key, value: key, table: nil) }
 let uiLocale = Locale(identifier: Bundle.main.preferredLocalizations.first ?? "en")
 
-// Claude and ChatGPT both say how long until a reset, not at what time: I do the same
-func resetPhrase(until date: Date, from start: Date = Date(), locale: Locale = uiLocale) -> String {
+func duration(_ seconds: TimeInterval, locale: Locale = uiLocale) -> String {
     var cal = Calendar(identifier: .gregorian)
     cal.locale = locale
     let f = DateComponentsFormatter()
@@ -777,8 +777,27 @@ func resetPhrase(until date: Date, from start: Date = Date(), locale: Locale = u
     f.unitsStyle = .abbreviated
     f.allowedUnits = [.day, .hour, .minute]
     f.maximumUnitCount = 2
-    return String(format: L("resets in %@"), f.string(from: max(60, date.timeIntervalSince(start))) ?? "")
+    return f.string(from: max(60, seconds)) ?? ""
 }
+
+// Claude and ChatGPT both say how long until a reset, not at what time: I do the same
+func resetPhrase(until date: Date, from start: Date = Date(), locale: Locale = uiLocale) -> String {
+    String(format: L("resets in %@"), duration(date.timeIntervalSince(start), locale: locale))
+}
+
+// MARK: - States
+
+/*
+ * A percentage in the menu bar must be one the user can trust. A reading stays
+ * while it is fresh, or while nothing says it went stale: it turns to dashes only
+ * when it is over five minutes old and a check has failed or could not run for
+ * lack of network, so a hiccup never flips it. The last values and their age stay
+ * in the menu.
+ */
+func isCurrent(age: TimeInterval, offline: Bool, failed: Bool) -> Bool { age <= 300 || !(offline || failed) }
+
+// What the rings say when no service has numbers to show
+enum Neutral { case checking, offline, noData }
 
 // MARK: - Drawing
 
@@ -1099,9 +1118,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var lastLive: [String: Date] = [:]
     var screensAsleep = false
     var neutralUntil = Date.distantPast
+    var hiding = false
+    let network = NWPathMonitor()
+    var offline = false
+    // Services whose last live check brought no numbers: once their reading is old, it turns to dashes
+    var failed: Set<String> = []
+    // Every start shows the rings while the first answers arrive, for 30 seconds at most
+    var checking: Set<String> = ["claude", "codex"]
+    let checkingUntil = Date().addingTimeInterval(30)
     var menuOpen = false
-    var menuServices: [String] = []
+    var menuTimer: Timer?
+    var menuComposition = ""
     var rows: [String: (session: NSTextField, weekly: NSTextField)] = [:]
+    var notes: [String: NSTextField] = [:]
     // Measured inside the menu on macOS 27: where the text of "Quit Allowance" starts
     let rowInset: CGFloat = 14
 
@@ -1139,12 +1168,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             follow(saved)
             linkBundledStatusLine()
         }
-        if !prefs.bool(forKey: "launched") {
-            prefs.set(true, forKey: "launched")
-            neutralUntil = Date().addingTimeInterval(60)
-        }
         render()
         resolve { self.refreshAll() }
+        network.pathUpdateHandler = { path in
+            let up = path.status == .satisfied
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.networkChanged(up) } }
+        }
+        network.start(queue: work)
 
         let live = Timer(timeInterval: 120, target: self, selector: #selector(liveTick), userInfo: nil, repeats: true)
         live.tolerance = 20
@@ -1260,6 +1290,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.button?.performClick(nil)
     }
 
+    // macOS says when the network goes and when it comes back: nothing to poll, and a check the moment it returns
+    func networkChanged(_ up: Bool) {
+        guard offline == up else { return }
+        offline = !up
+        if up {
+            if eligible() { refreshAll() }
+        } else {
+            for key in checking { checked(key) }
+        }
+        render()
+    }
+
+    // The start is over once every service has answered; with nothing to show, the rings explain why for a minute
+    func checked(_ key: String) {
+        guard checking.remove(key) != nil, checking.isEmpty, store.visibleServices().isEmpty else { return }
+        neutralUntil = Date().addingTimeInterval(60)
+    }
+
+    var isChecking: Bool { !checking.isEmpty && !offline && Date() < checkingUntil }
+    var neutralKind: Neutral { offline ? .offline : isChecking ? .checking : .noData }
+
+    func current(_ key: String) -> Bool { isCurrent(age: store.age(key), offline: offline, failed: failed.contains(key)) }
+
+    // How old the last numbers are, for the menu and VoiceOver
+    func staleness(_ key: String) -> String {
+        String(format: L("Not updated for %@"), duration(Date().timeIntervalSince(store.usage[key]?.updated ?? Date())))
+    }
+
     // With the screen off or the Mac idle nobody looks at the bar
     func eligible() -> Bool {
         !screensAsleep && CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) < 600
@@ -1287,7 +1345,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func refresh(_ key: String) {
-        guard let tools, !fetching.contains(key) else { return }
+        guard let tools, !offline, !fetching.contains(key) else { return }
         // A tool that moved since I found it: I look for it again instead of failing forever
         if let exe = key == "codex" ? tools.codex : tools.claude, !FileManager.default.isExecutableFile(atPath: exe) {
             resolve()
@@ -1300,7 +1358,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             MainActor.assumeIsolated {
                 guard self.generation == current else { return }
                 self.fetching.remove(key)
+                switch live {
+                case .limits, .noLimits: self.failed.remove(key)
+                case .accountOnly, .failed: self.failed.insert(key)
+                }
                 self.store.apply(live, to: key)
+                self.checked(key)
                 self.render()
             }
         }
@@ -1376,37 +1439,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: Menu bar item
 
     @objc func render() {
-        let shown = sources.compactMap { s in
-            store.usage[s.key].flatMap { $0.visible ? Shown(icon: icons[s.key], symbol: s.symbol, usage: $0) : nil }
+        if !checking.isEmpty && Date() >= checkingUntil {
+            checking.removeAll()
+            if store.visibleServices().isEmpty { neutralUntil = Date().addingTimeInterval(60) }
         }
-        let neutral = shown.isEmpty && neutralUntil > Date()
+        let shown = sources.compactMap { s in
+            store.usage[s.key].flatMap { $0.visible ? Shown(icon: icons[s.key], symbol: s.symbol, usage: $0, current: current(s.key)) : nil }
+        }
+        let neutral = shown.isEmpty && (isChecking || neutralUntil > Date())
         // The status line rewrites its files often: I redraw only when what you see changes
         // A bar going from empty to a hair changes the picture even when the digits still read 0%
         let signature = neutral ? "neutral" : shown.map { s in
-            s.symbol + [s.usage.session, s.usage.weekly].map { pct($0) + (($0?.used ?? 0) > 0 ? "+" : "") }.joined()
+            s.symbol + (s.current ? [s.usage.session, s.usage.weekly].map { pct($0) + (($0?.used ?? 0) > 0 ? "+" : "") }.joined() : "-")
         }.joined()
         if signature != lastDrawn {
             lastDrawn = signature
-            if neutral {
-                item.button?.image = ringsImage()
-                item.button?.setAccessibilityValue(L("No usage data"))
-                item.isVisible = true
-            } else if shown.isEmpty {
-                item.isVisible = false
-            } else {
-                item.button?.image = barImage(shown)
-                item.button?.setAccessibilityValue(shown.map { s in
-                    let name = sources.first { $0.symbol == s.symbol }?.name ?? ""
-                    return "\(name): \(L("5-hour limit")) \(pct(s.usage.session)), \(L("Weekly")) \(pct(s.usage.weekly))"
-                }.joined(separator: ". "))
-                item.isVisible = true
-            }
+            if neutral { show(ringsImage()) } else if shown.isEmpty { hide() } else { show(barImage(shown)) }
         }
-        // A single wake-up, at the next reset or when the neutral item expires
+        item.button?.setAccessibilityValue(neutral ? spoken(neutralKind) : shown.map(spoken).joined(separator: ". "))
+        // A single wake-up: the next reset, the end of the start or of the neutral item, or a reading turning stale
         resetTimer?.invalidate()
         resetTimer = nil
         var next = store.usage.values.flatMap(\.limits).compactMap(\.resets).filter { $0 > Date() }
         if neutralUntil > Date() { next.append(neutralUntil) }
+        if isChecking { next.append(checkingUntil) }
+        for key in sources.map(\.key) where offline || failed.contains(key) {
+            if let stale = store.usage[key]?.updated?.addingTimeInterval(300), stale > Date() { next.append(stale) }
+        }
         if let soonest = next.min() {
             let t = Timer(fireAt: soonest.addingTimeInterval(1), interval: 0, target: self,
                           selector: #selector(render), userInfo: nil, repeats: false)
@@ -1417,35 +1476,123 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updateOpenMenu()
     }
 
+    // A dissolve, the transition Apple keeps even with Reduce Motion: the item fades in, fades out and changes picture softly
+    func show(_ image: NSImage) {
+        guard let button = item.button else { return }
+        hiding = false
+        button.wantsLayer = true
+        if item.isVisible {
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = 0.25
+            button.layer?.add(fade, forKey: "fade")
+            button.image = image
+            NSAnimationContext.runAnimationGroup { $0.duration = 0.25; button.animator().alphaValue = 1 }
+        } else {
+            button.image = image
+            button.alphaValue = 0
+            item.isVisible = true
+            NSAnimationContext.runAnimationGroup { $0.duration = 0.3; button.animator().alphaValue = 1 }
+        }
+    }
+
+    func hide() {
+        guard item.isVisible, !hiding, let button = item.button else { return }
+        hiding = true
+        NSAnimationContext.runAnimationGroup({ $0.duration = 0.3; button.animator().alphaValue = 0 }) {
+            MainActor.assumeIsolated {
+                guard self.hiding else { return }
+                self.hiding = false
+                self.item.isVisible = false
+                button.alphaValue = 1
+            }
+        }
+    }
+
+    func spoken(_ neutral: Neutral) -> String {
+        switch neutral {
+        case .checking: return L("Checking usage limits…")
+        case .offline: return L("No Internet connection")
+        case .noData: return L("No usage data")
+        }
+    }
+
+    func spoken(_ s: Shown) -> String {
+        guard let source = sources.first(where: { $0.symbol == s.symbol }) else { return "" }
+        guard s.current else { return "\(source.name): \(L("Not available")), \(staleness(source.key))" }
+        return "\(source.name): \(L("5-hour limit")) \(pct(s.usage.session)), \(L("Weekly")) \(pct(s.usage.weekly))"
+    }
+
     // MARK: Menu
 
     func menuWillOpen(_ menu: NSMenu) {
         menuOpen = true
         if store.age("codex") > 15 { refresh("codex") }
         if store.age("claude") > 15 { refresh("claude") }
+        // While the menu stays open, ages and reset times move with the clock
+        let t = Timer(timeInterval: 60, repeats: true) { _ in MainActor.assumeIsolated { self.updateOpenMenu() } }
+        RunLoop.main.add(t, forMode: .common)
+        menuTimer = t
     }
 
-    func menuDidClose(_ menu: NSMenu) { menuOpen = false }
+    func menuDidClose(_ menu: NSMenu) {
+        menuOpen = false
+        menuTimer?.invalidate()
+        menuTimer = nil
+    }
 
     var rowFont: NSFont { .monospacedDigitSystemFont(ofSize: NSFont.menuFont(ofSize: 0).pointSize, weight: .regular) }
+
+    // The shape of the menu: an open menu cannot be rebuilt, so when this changes the rows wait for the next opening
+    func composition() -> String {
+        let keys = store.visibleServices()
+        guard !keys.isEmpty else { return "\(neutralKind)" }
+        return keys.map { $0 + (current($0) ? "" : "-") }.joined(separator: ",") + (offline ? " offline" : "")
+    }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         rows = [:]
-        menuServices = store.visibleServices()
-        if menuServices.isEmpty {
-            menu.addItem(textRow(str(L("No usage data"), .systemFont(ofSize: 11, weight: .semibold), .secondaryLabelColor), top: 5, bottom: 3).item)
-            menu.addItem(textRow(str(L("Open Claude Code or Codex with a plan to see the limits here."), rowFont)).item)
-            menu.addItem(textRow(str(L("This item hides in a minute."), rowFont)).item)
+        notes = [:]
+        menuComposition = composition()
+        func header(_ text: String) {
+            menu.addItem(textRow(str(text, .systemFont(ofSize: 11, weight: .semibold), .secondaryLabelColor), top: 5, bottom: 3).item)
         }
-        for key in menuServices {
+        func note(_ text: String) -> NSTextField {
+            let row = textRow(str(text, .systemFont(ofSize: 11), .secondaryLabelColor), top: 1, bottom: 3)
+            menu.addItem(row.item)
+            return row.label
+        }
+        let keys = store.visibleServices()
+        if keys.isEmpty {
+            header(spoken(neutralKind))
+            switch neutralKind {
+            case .checking: break
+            case .offline: menu.addItem(textRow(str(L("Limits will appear when the connection is back."), rowFont)).item)
+            case .noData:
+                menu.addItem(textRow(str(L("Open Claude Code or Codex with a plan to see the limits here."), rowFont)).item)
+                menu.addItem(textRow(str(L("This item hides in a minute."), rowFont)).item)
+            }
+        }
+        // Offline, the cause comes first and a reminder last: other devices may have used the same quota meanwhile
+        let offlineNote = offline && keys.contains { !current($0) }
+        if offlineNote {
+            header(L("No Internet connection"))
+            menu.addItem(.separator())
+        }
+        for (i, key) in keys.enumerated() {
             guard let s = sources.first(where: { $0.key == key }), let u = store.usage[key] else { continue }
-            if !menu.items.isEmpty { menu.addItem(.separator()) }
-            menu.addItem(textRow(str(s.name, .systemFont(ofSize: 11, weight: .semibold), .secondaryLabelColor), top: 5, bottom: 3).item)
+            if i > 0 { menu.addItem(.separator()) }
+            header(s.name)
+            if !current(key) { notes[key] = note(staleness(key)) }
             let session = textRow(info("5-hour limit", u.session)), weekly = textRow(info("Weekly", u.weekly))
             menu.addItem(session.item)
             menu.addItem(weekly.item)
             rows[key] = (session.label, weekly.label)
+        }
+        if offlineNote {
+            menu.addItem(.separator())
+            _ = note(L("Usage on other devices may be higher."))
         }
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: String(format: L("Quit %@"), "Allowance"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
@@ -1459,12 +1606,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // Rebuilding the open menu left a blank gap under "Quit": I only change the text of the rows
     func updateOpenMenu() {
-        guard menuOpen, store.visibleServices() == menuServices else { return }
+        guard menuOpen, composition() == menuComposition else { return }
         for (key, r) in rows {
             guard let u = store.usage[key] else { continue }
             r.session.attributedStringValue = info("5-hour limit", u.session)
             r.weekly.attributedStringValue = info("Weekly", u.weekly)
         }
+        for (key, label) in notes { label.attributedStringValue = str(staleness(key), .systemFont(ofSize: 11), .secondaryLabelColor) }
     }
 
     func info(_ label: String, _ l: Limit?) -> NSAttributedString {

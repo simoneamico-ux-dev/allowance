@@ -16,3 +16,9 @@
 "This item hides in a minute." = "この項目は1分後に非表示になります。";
 "Uninstall failed" = "アンインストールできませんでした";
 "The Claude Code settings could not be updated, so nothing was removed." = "Claude Codeの設定を更新できなかったため、何も削除されていません。";
+"Checking usage limits…" = "使用制限を確認中…";
+"No Internet connection" = "インターネットに接続されていません";
+"Not updated for %@" = "最終更新から%@";
+"Usage on other devices may be higher." = "他のデバイスでの使用量はこれより多い可能性があります。";
+"Limits will appear when the connection is back." = "接続が回復すると、ここに制限が表示されます。";
+"Not available" = "利用できません";

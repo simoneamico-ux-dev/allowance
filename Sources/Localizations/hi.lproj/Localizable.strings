@@ -16,3 +16,9 @@
 "This item hides in a minute." = "यह आइटम एक मिनट में छिप जाएगा।";
 "Uninstall failed" = "अनइंस्टॉल नहीं हो सका";
 "The Claude Code settings could not be updated, so nothing was removed." = "Claude Code की सेटिंग्स अपडेट नहीं हो सकीं, इसलिए कुछ भी नहीं हटाया गया।";
+"Checking usage limits…" = "उपयोग सीमाएँ जाँची जा रही हैं…";
+"No Internet connection" = "इंटरनेट कनेक्शन नहीं है";
+"Not updated for %@" = "%@ से अपडेट नहीं हुआ";
+"Usage on other devices may be higher." = "अन्य डिवाइसों पर उपयोग अधिक हो सकता है।";
+"Limits will appear when the connection is back." = "कनेक्शन वापस आने पर यहाँ सीमाएँ दिखेंगी।";
+"Not available" = "उपलब्ध नहीं";

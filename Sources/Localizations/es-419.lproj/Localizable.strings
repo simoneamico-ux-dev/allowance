@@ -16,3 +16,9 @@
 "This item hides in a minute." = "Este elemento desaparecerá en un minuto.";
 "Uninstall failed" = "No se pudo desinstalar";
 "The Claude Code settings could not be updated, so nothing was removed." = "No se pudieron actualizar los ajustes de Claude Code, así que no se eliminó nada.";
+"Checking usage limits…" = "Verificando los límites de uso…";
+"No Internet connection" = "Sin conexión a Internet";
+"Not updated for %@" = "Sin actualizar desde hace %@";
+"Usage on other devices may be higher." = "El uso en otros dispositivos puede ser mayor.";
+"Limits will appear when the connection is back." = "Los límites aparecerán cuando vuelva la conexión.";
+"Not available" = "No disponible";
