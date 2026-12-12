@@ -145,9 +145,9 @@ let delegateMethods = [#selector(NSMenuDelegate.menuNeedsUpdate(_:)), #selector(
                        #selector(NSMenuDelegate.menuDidClose(_:)),
                        #selector(NSApplicationDelegate.applicationShouldHandleReopen(_:hasVisibleWindows:))]
 check(delegateMethods.allSatisfy { AppDelegate.instancesRespond(to: $0) }, "the delegate methods in every file still reach AppKit")
-check(isCurrent(age: 100, offline: true, failed: true), "a reading under five minutes old stays, whatever happens")
-check(isCurrent(age: 300, offline: true, failed: true) && !isCurrent(age: 300.5, offline: true, failed: false),
-      "five minutes exactly is still current, a moment more is not")
+check(isCurrent(age: 100, offline: true, failures: 2), "a reading under three minutes old stays, whatever happens")
+check(isCurrent(age: 180, offline: true, failures: 2) && !isCurrent(age: 180.5, offline: true, failures: 0),
+      "three minutes exactly is still current, a moment more is not")
 let oneExpired = Usage(["session": ["used_percentage": 50, "resets_at": t0 - 10], "weekly": ["used_percentage": 30, "resets_at": t0 + 86400]])
 check(oneExpired.visible && pct(oneExpired.session) == "0%" && pct(oneExpired.weekly) == "30%",
       "an expired window reads 0% while the other keeps its value")
@@ -155,10 +155,10 @@ let bothExpired = Usage(["session": ["used_percentage": 50, "resets_at": t0 - 10
 check(!bothExpired.visible, "with every window expired the service hides")
 let weekMissing = Usage(["session": ["used_percentage": 0, "resets_at": t0 + 3600]])
 check(weekMissing.visible && pct(weekMissing.session) == "0%" && pct(weekMissing.weekly) == "–", "a zero reads 0%, a missing window reads as a dash")
-check(isCurrent(age: 3600, offline: false, failed: false) && isCurrent(age: .infinity, offline: false, failed: false),
+check(isCurrent(age: 3600, offline: false, failures: 0) && isCurrent(age: .infinity, offline: false, failures: 0),
       "an old reading stays until a check fails or cannot run: a Mac left idle shows no dashes")
-check(!isCurrent(age: 400, offline: true, failed: false) && !isCurrent(age: 400, offline: false, failed: true),
-      "old, and a check failed or the network is gone: it turns to dashes")
+check(!isCurrent(age: 400, offline: true, failures: 0) && !isCurrent(age: 400, offline: false, failures: 2),
+      "old, and two checks in a row failed or the network is gone: it turns to dashes")
 check(duration(14 * 60 + 20, locale: english) == "14m" && duration(3 * 3600 + 5 * 60, locale: english) == "3h 5m",
       "the age of a reading reads like the reset times")
 
@@ -220,11 +220,23 @@ func wake(_ usage: [Service: Usage], neutral: Double = -1, checking: Double? = n
                checkingUntil: checking.map { at.addingTimeInterval($0) }, watched: watched)?.timeIntervalSince(at).rounded()
 }
 check(wake(soon) == 600, "the item wakes at the next reset, an expired one ignored")
-check(wake(soon, watched: [.claude]) == 200 && wake(soon, watched: [.codex]) == 600,
+check(wake(soon, watched: [.claude]) == 80 && wake(soon, watched: [.codex]) == 600,
       "a reading turning stale wakes the item only while its service is watched")
 check(wake(soon, neutral: 60, checking: 30, watched: [.claude]) == 30 && wake(soon, neutral: 60) == 60,
       "the end of the start or of the neutral minute wakes the item when it comes first")
 check(wake([.claude: bothExpired], neutral: -5, checking: -1, watched: [.claude]) == nil, "nothing in the past wakes the item")
+
+check(!checkDue(age: 119, sinceLast: 300, failures: 0) && checkDue(age: 120, sinceLast: 300, failures: 0),
+      "a service is asked again when its numbers turn two minutes old")
+check(!checkDue(age: 30, sinceLast: 599, failures: 0) && checkDue(age: 30, sinceLast: 600, failures: 0),
+      "fresh numbers from the files skip the check, but every ten minutes it runs anyway, for an account switch")
+check(!checkDue(age: 150, sinceLast: 59, failures: 1) && checkDue(age: 185, sinceLast: 60, failures: 1),
+      "a minute after a first failed check it is asked again, even with the numbers past three minutes")
+check(!checkDue(age: 245, sinceLast: 60, failures: 2) && checkDue(age: 305, sinceLast: 120, failures: 2),
+      "after a second failure the checks go back to every two minutes, so a lasting breakage never doubles them")
+// The whole sequence: asked at two minutes and failed, asked again a minute later and failed again
+check(isCurrent(age: 185, offline: false, failures: 1) && !isCurrent(age: 185, offline: false, failures: 2),
+      "one failed check shows no dashes, even past three minutes; the second in a row does")
 
 // MARK: - Claude account
 

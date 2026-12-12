@@ -1,11 +1,24 @@
 /* DESIGN ------------------------------------------------------------------
- * When to ask: FSEvents for the files the tools write, a live check every two
- * minutes while the Mac is in use and the network is there, and right away when
- * the network comes back. A reading begun for folders no longer followed is
- * dropped when it arrives.
+ * When to ask: FSEvents for the files the tools write, a live check when the
+ * numbers turn two minutes old while the Mac is in use and the network is there,
+ * and right away when the network comes back. A reading begun for folders no
+ * longer followed is dropped when it arrives.
  * ------------------------------------------------------------------------- */
 
 import Cocoa
+
+/*
+ * A service is asked again once its numbers turn two minutes old. After a first
+ * failed check one more try comes a minute later, and if that one fails too the
+ * numbers, three minutes old by then, turn to dashes; further tries go back to
+ * every two minutes, so a lasting breakage never doubles the requests. Every ten
+ * minutes it is asked anyway, so an account switch is noticed even while fresh
+ * numbers keep arriving from the files.
+ */
+func checkDue(age: TimeInterval, sinceLast: TimeInterval, failures: Int) -> Bool {
+    if sinceLast >= 600 { return true }
+    return age >= 120 && sinceLast >= (failures == 1 ? 60 : 120)
+}
 
 extension AppDelegate {
     // Asked again every 6 hours, so a change in the shell profile arrives without a restart; an incomplete answer in 15 minutes
@@ -80,7 +93,7 @@ extension AppDelegate {
 
     var isChecking: Bool { !checking.isEmpty && !offline && Date() < checkingUntil }
 
-    func current(_ service: Service) -> Bool { isCurrent(age: store.age(service), offline: offline, failed: failed.contains(service)) }
+    func current(_ service: Service) -> Bool { isCurrent(age: store.age(service), offline: offline, failures: failures[service] ?? 0) }
 
     // With the screen off or the Mac idle nobody looks at the bar
     func eligible() -> Bool {
@@ -97,8 +110,7 @@ extension AppDelegate {
     @objc func liveTick() {
         guard eligible() else { return }
         if Date() >= nextResolve { resolve() }
-        // Fresh readings from files skip the live check, but an account switch must still be noticed within 10 minutes
-        refresh { store.age($0) >= 100 || Date().timeIntervalSince(lastLive[$0] ?? .distantPast) >= 600 }
+        refresh { checkDue(age: store.age($0), sinceLast: Date().timeIntervalSince(lastLive[$0] ?? .distantPast), failures: failures[$0] ?? 0) }
     }
 
     @objc func refreshAll() { refresh { _ in true } }
@@ -123,8 +135,8 @@ extension AppDelegate {
                 guard self.generation == current else { return }
                 self.fetching.remove(service)
                 switch live {
-                case .limits, .noLimits: self.failed.remove(service)
-                case .accountOnly, .failed: self.failed.insert(service)
+                case .limits, .noLimits: self.failures[service] = nil
+                case .accountOnly, .failed: self.failures[service, default: 0] += 1
                 }
                 self.store.apply(live, to: service)
                 self.checked(service)

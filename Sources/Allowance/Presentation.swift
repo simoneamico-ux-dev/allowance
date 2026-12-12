@@ -31,11 +31,12 @@ func resetPhrase(until date: Date, from start: Date = Date(), locale: Locale = u
 /*
  * A percentage in the menu bar must be one the user can trust. A reading stays
  * while it is fresh, or while nothing says it went stale: it turns to dashes only
- * when it is over five minutes old and a check has failed or could not run for
- * lack of network, so a hiccup never flips it. The last values and their age stay
- * in the menu.
+ * when it is over three minutes old and either two checks in a row have failed or
+ * none can run for lack of network, so a single hiccup never flips it. The last
+ * values and their age stay in the menu.
  */
-func isCurrent(age: TimeInterval, offline: Bool, failed: Bool) -> Bool { age <= 300 || !(offline || failed) }
+let staleAfter: TimeInterval = 180
+func isCurrent(age: TimeInterval, offline: Bool, failures: Int) -> Bool { age <= staleAfter || !(offline || failures >= 2) }
 
 // What the rings say when no service has numbers to show
 enum Neutral { case checking, offline, noData }
@@ -116,6 +117,6 @@ func nextRender(after now: Date, usage: [Service: Usage], neutralUntil: Date, ch
     var next = usage.values.flatMap(\.limits).compactMap(\.resets).filter { $0 > now }
     if neutralUntil > now { next.append(neutralUntil) }
     if let checkingUntil, checkingUntil > now { next.append(checkingUntil) }
-    for s in watched { if let stale = usage[s]?.updated?.addingTimeInterval(300), stale > now { next.append(stale) } }
+    for s in watched { if let stale = usage[s]?.updated?.addingTimeInterval(staleAfter), stale > now { next.append(stale) } }
     return next.min()
 }

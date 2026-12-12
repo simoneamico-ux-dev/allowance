@@ -15,17 +15,18 @@
  * CLAUDE_CONFIG_DIR or CODEX_HOME included, and never mix in another one.
  *
  * Anything unexpected is a temporary failure, never a change: an error or an
- * unknown format keeps the numbers I already have. Once they are over five
- * minutes old and a check has failed or the network is gone, the bar shows
- * dashes in their place and the menu says why and how old they are, so an old
- * number never passes for a current one. A service disappears only when its
- * account is gone, when the provider explicitly reports no limits twice in a
+ * unknown format keeps the numbers I already have. Once they are over three
+ * minutes old and a check has failed twice in a row or the network is gone, the
+ * bar shows dashes in their place and the menu says why and how old they are, so
+ * an old number never passes for a current one. A service disappears only when
+ * its account is gone, when the provider explicitly reports no limits twice in a
  * row, or when all its windows have expired.
  *
  * The cost follows a single rule: I listen where I can (FSEvents, no work while
- * idle), I ask only where I must (every 2 minutes while the screen is on and the
- * Mac is in use, plus when the menu opens) and I redraw only when what you see
- * changes. Every tool runs with a hard deadline, off the main thread.
+ * idle), I ask only where I must (when the numbers turn two minutes old while the
+ * screen is on and the Mac is in use, a minute after a failed check, and when the
+ * menu opens) and I redraw only when what you see changes. Every tool runs with a
+ * hard deadline, off the main thread.
  *
  * The app looks after itself: it registers as a login item on first launch and
  * links the Claude Code status line only if none is set, editing nothing it
@@ -60,8 +61,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var hiding = false
     let network = NWPathMonitor()
     var offline = false
-    // Services whose last live check brought no numbers: once their reading is old, it turns to dashes
-    var failed: Set<Service> = []
+    // Live checks in a row that brought no numbers, per service: after two, an old reading turns to dashes
+    var failures: [Service: Int] = [:]
     // Every start shows the rings while the first answers arrive, for 30 seconds at most
     var checking = Set(Service.allCases)
     let checkingUntil = Date().addingTimeInterval(30)
@@ -115,8 +116,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         network.start(queue: work)
 
-        let live = Timer(timeInterval: 120, target: self, selector: #selector(liveTick), userInfo: nil, repeats: true)
-        live.tolerance = 20
+        // Every half minute I only look at the clock: a check runs when the numbers turn two minutes old
+        let live = Timer(timeInterval: 30, target: self, selector: #selector(liveTick), userInfo: nil, repeats: true)
+        live.tolerance = 10
         RunLoop.main.add(live, forMode: .common)
         let nc = NSWorkspace.shared.notificationCenter
         nc.addObserver(self, selector: #selector(woke), name: NSWorkspace.didWakeNotification, object: nil)
@@ -197,7 +199,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.button?.setAccessibilityValue(spoken(state))
         resetTimer?.invalidate()
         resetTimer = nil
-        let watched = Service.allCases.filter { offline || failed.contains($0) }
+        let watched = Service.allCases.filter { offline || failures[$0] != nil }
         if let next = nextRender(after: Date(), usage: store.usage, neutralUntil: neutralUntil,
                                  checkingUntil: isChecking ? checkingUntil : nil, watched: watched) {
             let t = Timer(fireAt: next.addingTimeInterval(1), interval: 0, target: self, selector: #selector(render), userInfo: nil, repeats: false)
