@@ -15,8 +15,8 @@ guard a.count == 3, let src = NSImage(contentsOfFile: a[1]),
       let cg = src.cgImage(forProposedRect: nil, context: nil, hints: nil) else { exit(1) }
 let w = cg.width, h = cg.height
 var px = [UInt8](repeating: 0, count: w * h * 4)
-let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { exit(1) }
 ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
 var minX = w, minY = h, maxX = 0, maxY = 0
 for i in 0..<(w * h) {
@@ -29,13 +29,14 @@ for i in 0..<(w * h) {
     px[i*4] = 0; px[i*4+1] = 0; px[i*4+2] = 0; px[i*4+3] = alpha
     if alpha > 40 { let x = i % w, y = i / w; minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y) }
 }
-let mask = ctx.makeImage()!
+// A monochrome or redesigned icon leaves nothing saturated: I give up and the app shows a symbol instead
+guard maxX > minX, maxY > minY, let mask = ctx.makeImage() else { exit(1) }
 let side = max(maxX - minX, maxY - minY) + 1
-let crop = mask.cropping(to: CGRect(x: minX - (side - (maxX - minX + 1)) / 2, y: minY - (side - (maxY - minY + 1)) / 2, width: side, height: side))!
+guard let crop = mask.cropping(to: CGRect(x: minX - (side - (maxX - minX + 1)) / 2, y: minY - (side - (maxY - minY + 1)) / 2, width: side, height: side)) else { exit(1) }
 let out = 64
-let octx = CGContext(data: nil, width: out, height: out, bitsPerComponent: 8, bytesPerRow: 0,
-                     space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+guard let octx = CGContext(data: nil, width: out, height: out, bitsPerComponent: 8, bytesPerRow: 0,
+                           space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { exit(1) }
 octx.interpolationQuality = .high
 octx.draw(crop, in: CGRect(x: 0, y: 0, width: out, height: out))
-let rep = NSBitmapImageRep(cgImage: octx.makeImage()!)
-try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: a[2]))
+guard let image = octx.makeImage(), let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]),
+      (try? png.write(to: URL(fileURLWithPath: a[2]))) != nil else { exit(1) }

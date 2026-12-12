@@ -39,7 +39,7 @@ chmod +x "$new/Contents/Resources/statusline.sh"
 claude_icon=/Applications/Claude.app/Contents/Resources/TrayIconTemplate@3x.png
 codex_icon=/Applications/ChatGPT.app/Contents/Resources/icon-codex-light.png
 [ -f "$claude_icon" ] && cp "$claude_icon" "$new/Contents/Resources/claude.png"
-[ -f "$codex_icon" ] && swift "$root/Tools/codexicon.swift" "$codex_icon" "$new/Contents/Resources/codex.png"
+[ -f "$codex_icon" ] && { swift "$root/Tools/codexicon.swift" "$codex_icon" "$new/Contents/Resources/codex.png" || echo "Codex logo skipped, the app will show a symbol."; }
 
 swift "$root/Tools/appicon.swift" "$tmp/icon-1024.png"
 mkdir -p "$tmp/AppIcon.iconset"
@@ -59,6 +59,7 @@ cat > "$new/Contents/Info.plist" <<P
   <key>CFBundleExecutable</key><string>Allowance</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
@@ -68,11 +69,17 @@ codesign --force --sign - "$new"
 
 # MARK: replace
 
+# Earlier builds started through a LaunchAgent; the app now registers itself as a login item
 launchctl bootout "gui/$(id -u)/local.allowance" 2>/dev/null || true
-pkill -x Allowance 2>/dev/null || true
+pkill -f "$app/Contents/MacOS/Allowance" 2>/dev/null || true
 sleep 1
 mkdir -p "$HOME/Applications"
-rm -rf "$app"
-mv "$new" "$app"
+# The old app moves aside and comes back if the new one cannot take its place
+[ -d "$app" ] && mv "$app" "$tmp/previous.app"
+if ! mv "$new" "$app"; then
+  [ -d "$tmp/previous.app" ] && mv "$tmp/previous.app" "$app"
+  echo "Install failed, the previous version is back in place."
+  exit 1
+fi
 open "$app"
 echo "Allowance is ready: $app"
