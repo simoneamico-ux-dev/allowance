@@ -1166,8 +1166,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             message(L("Uninstall failed"), L("The Claude Code settings could not be updated, so nothing was removed."))
             return
         }
-        NSWorkspace.shared.recycle([Bundle.main.bundleURL]) { _, _ in
-            DispatchQueue.main.async { NSApp.terminate(nil) }
+        NSWorkspace.shared.recycle([Bundle.main.bundleURL]) { _, error in
+            DispatchQueue.main.async {
+                // The Trash can refuse, on a locked volume say: the app is shown in Finder to drag it there by hand
+                if error != nil { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) }
+                NSApp.terminate(nil)
+            }
         }
     }
 

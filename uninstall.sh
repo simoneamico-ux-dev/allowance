@@ -11,10 +11,13 @@ if [ "$id" != "local.allowance" ]; then
   echo "Allowance.app is not in ~/Applications, nothing to remove."
   exit 1
 fi
-pkill -f "$app/Contents/MacOS/Allowance" 2>/dev/null
+pkill -f "^$app/Contents/MacOS/Allowance\$" 2>/dev/null
 if ! "$app/Contents/MacOS/Allowance" --uninstall; then
   echo "Uninstall failed, the app was left in place."
   exit 1
 fi
-rm -rf "$app"
+if ! rm -rf "$app"; then
+  echo "Settings, login item and cache are cleaned, but the app could not be removed: drag $app to the Trash."
+  exit 1
+fi
 echo "Allowance removed."

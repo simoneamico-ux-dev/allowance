@@ -79,17 +79,20 @@ if [ -d "$app" ]; then
 fi
 # Earlier builds started through a LaunchAgent; the app now registers itself as a login item
 launchctl bootout "gui/$(id -u)/local.allowance" 2>/dev/null || true
-pkill -f "$app/Contents/MacOS/Allowance" 2>/dev/null || true
+# Only the app itself: a process that merely mentions its path is left alone
+pkill -f "^$app/Contents/MacOS/Allowance\$" 2>/dev/null || true
 sleep 1
 mkdir -p "$HOME/Applications"
-# The old app waits next to the new one and comes back if the swap fails
-backup="$HOME/Applications/.Allowance-previous.app"
-rm -rf "$backup"
-[ -d "$app" ] && mv "$app" "$backup"
+# The old app waits in a folder made for this run only, and comes back if the swap fails
+backup=""
+if [ -d "$app" ]; then
+  backup=$(mktemp -d "$HOME/Applications/.Allowance-previous.XXXXXX")
+  mv "$app" "$backup/"
+fi
 if mv "$new" "$app"; then
-  rm -rf "$backup"
+  [ -z "$backup" ] || rm -rf "$backup"
 else
-  [ -d "$backup" ] && mv "$backup" "$app"
+  [ -z "$backup" ] || mv "$backup/Allowance.app" "$app"
   echo "Install failed, the previous version is back in place."
   exit 1
 fi

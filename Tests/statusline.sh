@@ -6,6 +6,8 @@
 # transcript nothing is written. Runs in a temporary folder.
 # ----------------------------------------------------------------------------
 set -e
+# A configuration folder inherited from the shell running the tests must not leak into them
+unset CLAUDE_CONFIG_DIR
 root="$(cd "$(dirname "$0")/.." && pwd)"
 JQ=/usr/bin/jq
 [ -x "$JQ" ] || JQ=$(command -v jq)
