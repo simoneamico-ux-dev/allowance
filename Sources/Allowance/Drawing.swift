@@ -52,9 +52,8 @@ func fillWidth(_ used: Double, track: CGFloat) -> CGFloat {
 
 // What the item shows for one service; a reading that is not current gets dashes instead of bars
 struct Shown {
-    let icon: NSImage?, symbol: String, usage: Usage
+    let service: Service, icon: NSImage?, usage: Usage
     var current = true
-    var color: NSColor = .labelColor
 }
 
 // Colors resolve on every draw, so the item follows a light or dark menu bar on its own
@@ -82,7 +81,7 @@ func barImage(_ list: [Shown]) -> NSImage {
                     return true
                 }.draw(in: iconRect)
             } else {
-                str(s.symbol, .systemFont(ofSize: 13)).draw(at: NSPoint(x: x0, y: (H - 16) / 2))
+                str(s.service.symbol, .systemFont(ofSize: 13)).draw(at: NSPoint(x: x0, y: (H - 16) / 2))
             }
             for (row, l) in [s.usage.session, s.usage.weekly].enumerated() {
                 let y = row == 0 ? H / 2 - lineH + 0.5 : H / 2 - 0.5
@@ -99,7 +98,7 @@ func barImage(_ list: [Shown]) -> NSImage {
                     var fill = track
                     fill.size.width = fillWidth(used, track: barW)
                     let radius = min(2, fill.width / 2)
-                    fillColor(l, service: s.color).setFill()
+                    fillColor(l, service: s.service.color).setFill()
                     NSBezierPath(roundedRect: fill, xRadius: radius, yRadius: radius).fill()
                 }
                 let t = str(pct(l), font)

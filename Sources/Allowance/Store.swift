@@ -8,30 +8,30 @@
 import Foundation
 
 final class Store {
-    var usage: [String: Usage] = [:]
+    var usage: [Service: Usage] = [:]
     // Reports in a row for one account: any other outcome, or another account, starts over
-    var noLimitStreak: [String: (account: String?, count: Int)] = [:]
+    var noLimitStreak: [Service: (account: String?, count: Int)] = [:]
 
-    func path(_ key: String) -> String { cacheDir + "/\(key).json" }
+    func path(_ service: Service) -> String { cacheDir + "/\(service.rawValue).json" }
 
     func load() {
         try? FileManager.default.createDirectory(atPath: claudeSessionsDir, withIntermediateDirectories: true)
         pruneSessions()
         reloadClaude()
-        usage["codex"] = readJSON(path("codex")).map(Usage.init)
+        usage[.codex] = readJSON(path(.codex)).map(Usage.init)
     }
 
     // A clock moved backwards can leave future dated readings: they count as stale, not as fresh
-    func age(_ key: String) -> TimeInterval {
-        guard let t = usage[key]?.updated else { return .infinity }
+    func age(_ service: Service) -> TimeInterval {
+        guard let t = usage[service]?.updated else { return .infinity }
         let a = Date().timeIntervalSince(t)
         return a < -300 ? .infinity : a
     }
 
-    func visibleServices() -> [String] { sources.map(\.key).filter { usage[$0]?.visible ?? false } }
+    func visibleServices() -> [Service] { Service.allCases.filter { usage[$0]?.visible ?? false } }
 
     // A cutoff set while the clock ran ahead would reject every new session until the clock caught up
-    func cutoff(_ key: String) -> Double { min(readJSON(path(key))?["accountSince"] as? Double ?? 0, now()) }
+    func cutoff(_ service: Service) -> Double { min(readJSON(path(service))?["accountSince"] as? Double ?? 0, now()) }
 
     /*
      * Claude readings come from my live file and from one snapshot per Claude Code
@@ -45,9 +45,9 @@ final class Store {
      * future, left by a clock that ran ahead, never outranks the present.
      */
     func reloadClaude() {
-        let live = readJSON(path("claude"))
+        let live = readJSON(path(.claude))
         // stat gives whole seconds, so a session started in the very second of a switch still counts
-        let since = cutoff("claude").rounded(.down), latest = now() + 300
+        let since = cutoff(.claude).rounded(.down), latest = now() + 300
         let followed = canonical(claudeHome)
         var readings = live.map { [$0] } ?? []
         let files = (try? FileManager.default.contentsOfDirectory(atPath: claudeSessionsDir)) ?? []
@@ -63,13 +63,13 @@ final class Store {
         }
         readings.removeAll { ($0["observed"] as? Double ?? 0) > latest }
         readings.sort { ($0["observed"] as? Double ?? 0) > ($1["observed"] as? Double ?? 0) }
-        guard let newest = readings.first else { usage["claude"] = nil; return }
-        if newest["empty"] as? Bool == true { usage["claude"] = Usage(newest); return }
+        guard let newest = readings.first else { usage[.claude] = nil; return }
+        if newest["empty"] as? Bool == true { usage[.claude] = Usage(newest); return }
         var merged: [String: Any] = ["updated": readings.compactMap { $0["updated"] as? Double }.max() ?? 0]
         for key in ["session", "weekly"] {
             if let w = readings.first(where: { Limit($0[key]) != nil })?[key] { merged[key] = w }
         }
-        usage["claude"] = Usage(merged)
+        usage[.claude] = Usage(merged)
     }
 
     func pruneSessions() {
@@ -81,15 +81,15 @@ final class Store {
         }
     }
 
-    func apply(_ live: Live, to key: String) {
-        let stored = readJSON(path(key))
+    func apply(_ live: Live, to service: Service) {
+        let stored = readJSON(path(service))
         let storedAccount = stored?["account"] as? String
         // Only a known account replaced or signed out is a change, so the first run keeps its sessions
         let changed = { (account: String?) -> Bool in storedAccount != nil && storedAccount != account }
-        let since = { (account: String?) -> Double in changed(account) ? now() : self.cutoff(key) }
+        let since = { (account: String?) -> Double in changed(account) ? now() : self.cutoff(service) }
         var streak = 0
-        if case let .noLimits(account) = live, let last = noLimitStreak[key], last.account == account { streak = last.count }
-        noLimitStreak[key] = nil
+        if case let .noLimits(account) = live, let last = noLimitStreak[service], last.account == account { streak = last.count }
+        noLimitStreak[service] = nil
         switch live {
         case .failed:
             return
@@ -98,44 +98,44 @@ final class Store {
             if let account { data["account"] = account }
             data["accountSince"] = since(account)
             data["observed"] = now()
-            save(data, as: key)
+            save(data, as: service)
         case let .noLimits(account):
             // A provider can misreport once: I hide on the second report in a row, or at once when signed out or the account changed
-            noLimitStreak[key] = (account, streak + 1)
+            noLimitStreak[service] = (account, streak + 1)
             guard account == nil || changed(account) || streak + 1 >= 2 else { return }
             var empty: [String: Any] = ["updated": now(), "observed": now(), "empty": true, "accountSince": since(account)]
             if let account { empty["account"] = account }
-            save(empty, as: key)
+            save(empty, as: service)
         case let .accountOnly(account):
             guard account != storedAccount else { return }
             // A switch drops the old numbers until the new account's arrive; a first account is only remembered
             if changed(account) {
-                save(["updated": now(), "observed": now(), "empty": true, "account": account, "accountSince": since(account)], as: key)
+                save(["updated": now(), "observed": now(), "empty": true, "account": account, "accountSince": since(account)], as: service)
             } else {
                 var data = stored ?? [:]
                 data["account"] = account
-                save(data, as: key)
+                save(data, as: service)
             }
         }
     }
 
     func storeCodex(_ json: [String: Any], from file: String) {
-        let stored = readJSON(path("codex")) ?? [:]
-        guard creationDate(file) >= cutoff("codex") else { return }
+        let stored = readJSON(path(.codex)) ?? [:]
+        guard creationDate(file) >= cutoff(.codex) else { return }
         let old = stored["updated"] as? Double ?? 0, seen = json["updated"] as? Double ?? 0
         let hiddenSince = stored["empty"] as? Bool == true ? stored["observed"] as? Double ?? 0 : 0
         guard seen > old || old > now() + 300, seen > hiddenSince else { return }
         var json = json
         for k in ["account", "accountSince"] { if let v = stored[k] { json[k] = v } }
         json["observed"] = seen
-        save(json, as: "codex")
+        save(json, as: .codex)
     }
 
-    func save(_ json: [String: Any], as key: String) {
+    func save(_ json: [String: Any], as service: Service) {
         try? FileManager.default.createDirectory(atPath: cacheDir, withIntermediateDirectories: true)
         if let data = try? JSONSerialization.data(withJSONObject: json) {
-            try? data.write(to: URL(fileURLWithPath: path(key)), options: .atomic)
+            try? data.write(to: URL(fileURLWithPath: path(service)), options: .atomic)
         }
-        if key == "claude" { reloadClaude() } else { usage[key] = Usage(json) }
+        if service == .claude { reloadClaude() } else { usage[service] = Usage(json) }
     }
 }

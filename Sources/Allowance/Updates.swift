@@ -67,25 +67,25 @@ extension AppDelegate {
         if up {
             if eligible() { refreshAll() }
         } else {
-            for key in checking { checked(key) }
+            for service in checking { checked(service) }
         }
         render()
     }
 
     // The start is over once every service has answered; with nothing to show, the rings explain why for a minute
-    func checked(_ key: String) {
-        guard checking.remove(key) != nil, checking.isEmpty, store.visibleServices().isEmpty else { return }
+    func checked(_ service: Service) {
+        guard checking.remove(service) != nil, checking.isEmpty, store.visibleServices().isEmpty else { return }
         neutralUntil = Date().addingTimeInterval(60)
     }
 
     var isChecking: Bool { !checking.isEmpty && !offline && Date() < checkingUntil }
     var neutralKind: Neutral { offline ? .offline : isChecking ? .checking : .noData }
 
-    func current(_ key: String) -> Bool { isCurrent(age: store.age(key), offline: offline, failed: failed.contains(key)) }
+    func current(_ service: Service) -> Bool { isCurrent(age: store.age(service), offline: offline, failed: failed.contains(service)) }
 
     // How old the last numbers are, for the menu and VoiceOver
-    func staleness(_ key: String) -> String {
-        String(format: L("Not updated for %@"), duration(Date().timeIntervalSince(store.usage[key]?.updated ?? Date())))
+    func staleness(_ service: Service) -> String {
+        String(format: L("Not updated for %@"), duration(Date().timeIntervalSince(store.usage[service]?.updated ?? Date())))
     }
 
     // With the screen off or the Mac idle nobody looks at the bar
@@ -104,43 +104,43 @@ extension AppDelegate {
         guard eligible() else { return }
         if Date() >= nextResolve { resolve() }
         // Fresh readings from files skip the live check, but an account switch must still be noticed within 10 minutes
-        for key in ["codex", "claude"] where store.age(key) >= 100 || Date().timeIntervalSince(lastLive[key] ?? .distantPast) >= 600 {
-            refresh(key)
+        for service in [Service.codex, .claude] where store.age(service) >= 100 || Date().timeIntervalSince(lastLive[service] ?? .distantPast) >= 600 {
+            refresh(service)
         }
     }
 
     @objc func refreshAll() {
-        refresh("codex")
-        refresh("claude")
+        refresh(.codex)
+        refresh(.claude)
     }
 
-    func refresh(_ key: String) {
-        guard let tools, !offline, !fetching.contains(key) else { return }
+    func refresh(_ service: Service) {
+        guard let tools, !offline, !fetching.contains(service) else { return }
         // A tool that moved since I found it: I look for it again instead of failing forever
-        if let exe = key == "codex" ? tools.codex : tools.claude, !FileManager.default.isExecutableFile(atPath: exe) {
+        if let exe = service == .codex ? tools.codex : tools.claude, !FileManager.default.isExecutableFile(atPath: exe) {
             resolve()
             return
         }
-        lastLive[key] = Date()
-        fetching.insert(key)
-        let fetch = key == "codex" ? fetchCodexLive : fetchClaudeLive, current = generation
+        lastLive[service] = Date()
+        fetching.insert(service)
+        let fetch = service == .codex ? fetchCodexLive : fetchClaudeLive, current = generation
         fetch(tools) { live in
             MainActor.assumeIsolated {
                 guard self.generation == current else { return }
-                self.fetching.remove(key)
+                self.fetching.remove(service)
                 switch live {
-                case .limits, .noLimits: self.failed.remove(key)
-                case .accountOnly, .failed: self.failed.insert(key)
+                case .limits, .noLimits: self.failed.remove(service)
+                case .accountOnly, .failed: self.failed.insert(service)
                 }
-                self.store.apply(live, to: key)
-                self.checked(key)
+                self.store.apply(live, to: service)
+                self.checked(service)
                 self.render()
             }
         }
     }
 
     func rescanCodex() {
-        let dir = codexDir, since = store.cutoff("codex"), current = generation
+        let dir = codexDir, since = store.cutoff(.codex), current = generation
         work.async {
             let found = latestCodex(in: dir, after: since)
             DispatchQueue.main.async {

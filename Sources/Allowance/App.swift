@@ -44,31 +44,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var tools: Tools?
     var resolving = false
     var nextResolve = Date.distantFuture
-    var icons: [String: NSImage] = [:]
+    var icons: [Service: NSImage] = [:]
     var stream: FSEventStreamRef?
     var following: Homes?
     // Bumped when the followed folders change: a reading begun before is dropped on arrival
     var generation = 0
     var resetTimer: Timer?
     var lastDrawn = ""
-    var fetching: Set<String> = []
+    var fetching: Set<Service> = []
     var lastAutoRefresh = Date.distantPast
-    var lastLive: [String: Date] = [:]
+    var lastLive: [Service: Date] = [:]
     var screensAsleep = false
     var neutralUntil = Date.distantPast
     var hiding = false
     let network = NWPathMonitor()
     var offline = false
     // Services whose last live check brought no numbers: once their reading is old, it turns to dashes
-    var failed: Set<String> = []
+    var failed: Set<Service> = []
     // Every start shows the rings while the first answers arrive, for 30 seconds at most
-    var checking: Set<String> = ["claude", "codex"]
+    var checking = Set(Service.allCases)
     let checkingUntil = Date().addingTimeInterval(30)
     var menuOpen = false
     var menuTimer: Timer?
     var menuComposition = ""
-    var rows: [String: (session: NSTextField, weekly: NSTextField)] = [:]
-    var notes: [String: NSTextField] = [:]
+    var rows: [Service: (session: NSTextField, weekly: NSTextField)] = [:]
+    var notes: [Service: NSTextField] = [:]
     // Measured inside the menu on macOS 27: where the text of "Quit Allowance" starts
     let rowInset: CGFloat = 14
 
@@ -87,9 +87,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         setupLoginItem()
-        for s in sources {
-            if let url = Bundle.main.url(forResource: s.key, withExtension: "png"), let img = NSImage(contentsOf: url) {
-                icons[s.key] = trimmed(img)
+        for service in Service.allCases {
+            if let url = Bundle.main.url(forResource: service.rawValue, withExtension: "png"), let img = NSImage(contentsOf: url) {
+                icons[service] = trimmed(img)
             }
         }
         item.autosaveName = "allowance"
@@ -181,16 +181,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             checking.removeAll()
             if store.visibleServices().isEmpty { neutralUntil = Date().addingTimeInterval(60) }
         }
-        let shown = sources.compactMap { s in
-            store.usage[s.key].flatMap {
-                $0.visible ? Shown(icon: icons[s.key], symbol: s.symbol, usage: $0, current: current(s.key), color: s.color) : nil
-            }
+        let shown = Service.allCases.compactMap { service in
+            store.usage[service].flatMap { $0.visible ? Shown(service: service, icon: icons[service], usage: $0, current: current(service)) : nil }
         }
         let neutral = shown.isEmpty && (isChecking || neutralUntil > Date())
         // The status line rewrites its files often: I redraw only when what you see changes
         // A bar going from empty to a hair changes the picture even when the digits still read 0%
         let signature = neutral ? "neutral" : shown.map { s in
-            s.symbol + (s.current ? [s.usage.session, s.usage.weekly].map { pct($0) + (($0?.used ?? 0) > 0 ? "+" : "") }.joined() : "-")
+            s.service.rawValue + (s.current ? [s.usage.session, s.usage.weekly].map { pct($0) + (($0?.used ?? 0) > 0 ? "+" : "") }.joined() : "-")
         }.joined()
         if signature != lastDrawn {
             lastDrawn = signature
@@ -203,8 +201,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var next = store.usage.values.flatMap(\.limits).compactMap(\.resets).filter { $0 > Date() }
         if neutralUntil > Date() { next.append(neutralUntil) }
         if isChecking { next.append(checkingUntil) }
-        for key in sources.map(\.key) where offline || failed.contains(key) {
-            if let stale = store.usage[key]?.updated?.addingTimeInterval(300), stale > Date() { next.append(stale) }
+        for service in Service.allCases where offline || failed.contains(service) {
+            if let stale = store.usage[service]?.updated?.addingTimeInterval(300), stale > Date() { next.append(stale) }
         }
         if let soonest = next.min() {
             let t = Timer(fireAt: soonest.addingTimeInterval(1), interval: 0, target: self,
@@ -258,9 +256,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func spoken(_ s: Shown) -> String {
-        guard let source = sources.first(where: { $0.symbol == s.symbol }) else { return "" }
-        guard s.current else { return "\(source.name): \(L("Not available")), \(staleness(source.key))" }
-        return "\(source.name): \(L("5-hour limit")) \(pct(s.usage.session)), \(L("Weekly")) \(pct(s.usage.weekly))"
+        guard s.current else { return "\(s.service.name): \(L("Not available")), \(staleness(s.service))" }
+        return "\(s.service.name): \(L("5-hour limit")) \(pct(s.usage.session)), \(L("Weekly")) \(pct(s.usage.weekly))"
     }
 }
 

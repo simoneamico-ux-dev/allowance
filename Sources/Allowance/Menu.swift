@@ -9,8 +9,7 @@ import Cocoa
 extension AppDelegate: NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
         menuOpen = true
-        if store.age("codex") > 15 { refresh("codex") }
-        if store.age("claude") > 15 { refresh("claude") }
+        for service in [Service.codex, .claude] where store.age(service) > 15 { refresh(service) }
         // While the menu stays open, ages and reset times move with the clock
         let t = Timer(timeInterval: 60, repeats: true) { _ in MainActor.assumeIsolated { self.updateOpenMenu() } }
         RunLoop.main.add(t, forMode: .common)
@@ -29,7 +28,7 @@ extension AppDelegate: NSMenuDelegate {
     func composition() -> String {
         let keys = store.visibleServices()
         guard !keys.isEmpty else { return "\(neutralKind)" }
-        return keys.map { $0 + (current($0) ? "" : "-") }.joined(separator: ",") + (offline ? " offline" : "")
+        return keys.map { $0.rawValue + (current($0) ? "" : "-") }.joined(separator: ",") + (offline ? " offline" : "")
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -62,15 +61,15 @@ extension AppDelegate: NSMenuDelegate {
             header(L("No Internet connection"))
             menu.addItem(.separator())
         }
-        for (i, key) in keys.enumerated() {
-            guard let s = sources.first(where: { $0.key == key }), let u = store.usage[key] else { continue }
+        for (i, service) in keys.enumerated() {
+            guard let u = store.usage[service] else { continue }
             if i > 0 { menu.addItem(.separator()) }
-            header(s.name)
-            if !current(key) { notes[key] = note(staleness(key)) }
+            header(service.name)
+            if !current(service) { notes[service] = note(staleness(service)) }
             let session = textRow(info("5-hour limit", u.session)), weekly = textRow(info("Weekly", u.weekly))
             menu.addItem(session.item)
             menu.addItem(weekly.item)
-            rows[key] = (session.label, weekly.label)
+            rows[service] = (session.label, weekly.label)
         }
         if offlineNote {
             menu.addItem(.separator())
