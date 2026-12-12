@@ -1,26 +1,43 @@
 /* DESIGN ------------------------------------------------------------------
  * Tests for the Allowance logic: parsing /usage, Codex replies, session files,
- * account switches and edits to the Claude Code settings.
+ * snapshots per session, account switches and edits to the Claude Code settings.
  *
- * I chose dependency-free tests compiled together with Allowance.swift: they run
- * in a temporary folder (ALLOWANCE_HOME, set by run.sh), so they never touch real
- * data. Every case comes from a behavior actually observed.
+ * I chose dependency-free tests compiled together with Allowance.swift. They run
+ * only inside a temporary folder (ALLOWANCE_HOME, set by run.sh) and refuse to
+ * start otherwise, so they can never touch real data. Every case comes from a
+ * behavior actually observed or from a failure found in review.
  * ------------------------------------------------------------------------- */
 
 import Foundation
+import AppKit
+
+guard let testHome = ProcessInfo.processInfo.environment["ALLOWANCE_HOME"], !testHome.isEmpty,
+      testHome != NSHomeDirectoryForUser(NSUserName()) else {
+    print("Refusing to run: set ALLOWANCE_HOME to a temporary folder, as Tests/run.sh does")
+    exit(2)
+}
 
 var passed = 0, failed = 0
 func check(_ ok: Bool, _ name: String) {
     if ok { passed += 1 } else { failed += 1; print("FAILED: \(name)") }
 }
 
-let now = Date().timeIntervalSince1970
+let t0 = now()
 let fm = FileManager.default
-try? fm.createDirectory(atPath: cacheDir, withIntermediateDirectories: true)
+try? fm.createDirectory(atPath: claudeSessionsDir, withIntermediateDirectories: true)
 try? fm.createDirectory(atPath: home + "/.claude", withIntermediateDirectories: true)
+try? fm.createDirectory(atPath: codexDir, withIntermediateDirectories: true)
+let prefsDomain = ProcessInfo.processInfo.processName
+UserDefaults.standard.removePersistentDomain(forName: prefsDomain)
 
 func percent(_ json: [String: Any]?, _ window: String) -> Double? {
     (json?[window] as? [String: Any])?["used_percentage"] as? Double
+}
+func writeJSON(_ object: Any, to path: String) {
+    try! JSONSerialization.data(withJSONObject: object).write(to: URL(fileURLWithPath: path))
+}
+func windows(_ s: Double, _ w: Double) -> [String: Any] {
+    ["session": ["used_percentage": s, "resets_at": t0 + 3600], "weekly": ["used_percentage": w, "resets_at": t0 + 86400]]
 }
 
 // MARK: - Claude /usage
@@ -42,136 +59,213 @@ check((parseClaudeUsage("Current session: 0% used")?["session"] as? [String: Any
 var rome = Calendar(identifier: .gregorian)
 rome.timeZone = TimeZone(identifier: "Europe/Rome")!
 if let d = parseReset("Jan 2 at 10am", zone: "Europe/Rome") {
-    let t = d.timeIntervalSince1970
-    check(t > now - 86400 && t < now + 367 * 86400, "a reset without a year falls within the next twelve months")
+    check(d.timeIntervalSince1970 > t0 - 86400 && d.timeIntervalSince1970 < t0 + 367 * 86400, "a reset without a year falls within the next twelve months")
     check(rome.component(.month, from: d) == 1 && rome.component(.hour, from: d) == 10, "reset on January 2 at 10")
 } else {
     check(false, "reset with date and hour without minutes")
 }
 if let d = parseReset("11:05pm", zone: "Europe/Rome") {
-    check(d.timeIntervalSince1970 > now - 60 && d.timeIntervalSince1970 < now + 86400, "a reset with only the time falls within a day")
+    check(d.timeIntervalSince1970 > t0 - 60 && d.timeIntervalSince1970 < t0 + 86400, "a reset with only the time falls within a day")
 } else {
     check(false, "reset with only the time")
 }
 
-// MARK: - Reset phrase
+func claudeReply(_ fields: [String: Any]) -> Data {
+    try! JSONSerialization.data(withJSONObject: ["type": "result", "result": usageText, "is_error": false, "num_turns": 0].merging(fields) { $1 })
+}
+if case let .limits(d, account) = claudeLive(from: claudeReply([:]), status: 0, account: "A") {
+    check(account == "A" && percent(d, "session") == 15, "a clean /usage reply gives the limits")
+} else {
+    check(false, "a clean /usage reply gives the limits")
+}
+if case .failed = claudeLive(from: claudeReply(["is_error": true]), status: 0, account: "A") { check(true, "") } else { check(false, "an error reply is a temporary failure") }
+if case .failed = claudeLive(from: claudeReply(["num_turns": NSNull()]), status: 0, account: "A") { check(true, "") } else { check(false, "a reply without num_turns is not trusted") }
+if case .failed = claudeLive(from: claudeReply([:]), status: 1, account: "A") { check(true, "") } else { check(false, "a non-zero exit is a temporary failure") }
+if case .failed = claudeLive(from: claudeReply(["result": "Something new"]), status: 0, account: "A") { check(true, "") } else { check(false, "unknown wording keeps the numbers, it does not hide the service") }
+if case .failed = claudeLive(from: claudeReply(["num_turns": 1]), status: 0, account: "A") {
+    check(fm.fileExists(atPath: claudeLiveOff), "a reply that went through the model turns the live check off")
+} else {
+    check(false, "a reply that went through the model is rejected")
+}
+try? fm.removeItem(atPath: claudeLiveOff)
+
+// MARK: - Numbers and words
 
 let english = Locale(identifier: "en_US")
-check(resetPhrase(until: Date(timeIntervalSince1970: now + 4 * 3600 + 20 * 60 + 30), from: Date(timeIntervalSince1970: now), locale: english) == "resets in 4h 20m", "reset in hours and minutes")
-check(resetPhrase(until: Date(timeIntervalSince1970: now + 3 * 86400 + 21 * 3600), from: Date(timeIntervalSince1970: now), locale: english) == "resets in 3d 21h", "reset in days and hours")
-check(resetPhrase(until: Date(timeIntervalSince1970: now + 10), from: Date(timeIntervalSince1970: now), locale: english) == "resets in 1m", "a reset under a minute away still reads one minute")
+let start = Date(timeIntervalSince1970: t0)
+check(resetPhrase(until: start.addingTimeInterval(4 * 3600 + 20 * 60 + 30), from: start, locale: english) == "resets in 4h 20m", "reset in hours and minutes")
+check(resetPhrase(until: start.addingTimeInterval(3 * 86400 + 21 * 3600), from: start, locale: english) == "resets in 3d 21h", "reset in days and hours")
+check(resetPhrase(until: start.addingTimeInterval(10), from: start, locale: english) == "resets in 1m", "a reset under a minute away still reads one minute")
+check(Limit(["used_percentage": 1e30]) == nil, "an absurd percentage is rejected instead of crashing")
+check(Limit(["used_percentage": -5]) == nil, "a negative percentage is rejected")
+check(Limit(["used_percentage": 42, "resets_at": t0 + 1000 * 86400])?.resets == nil, "a reset years away is ignored")
+let almost = Limit(["used_percentage": 89.6, "resets_at": t0 + 3600])
+check(pct(almost) == "90%" && color(almost) == .systemRed, "the red threshold matches the rounded digits")
 
 // MARK: - Codex replies
 
 func reply(_ id: Int, _ result: Any) -> [String: Any] { ["id": id, "result": result] }
 let chatgpt = reply(2, ["account": ["type": "chatgpt", "email": "user@example.com", "planType": "plus"], "userId": "user-1"])
-let windows = reply(3, ["rateLimits": [
-    "primary": ["usedPercent": 12, "windowDurationMins": 300, "resetsAt": now + 3600],
-    "secondary": ["usedPercent": 40, "windowDurationMins": 10080, "resetsAt": now + 86400],
-]])
-if case let .limits(d, account) = parseLive(account: chatgpt, limits: windows) {
+let codexWindows: [String: Any] = [
+    "primary": ["usedPercent": 12, "windowDurationMins": 300, "resetsAt": t0 + 3600],
+    "secondary": ["usedPercent": 40, "windowDurationMins": 10080, "resetsAt": t0 + 86400],
+]
+if case let .limits(d, account) = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": codexWindows])]) {
     check(account == "user-1", "Codex account from the user id")
-    check(percent(d, "session") == 12, "5 hour window as session")
-    check(percent(d, "weekly") == 40, "7 day window as week")
+    check(percent(d, "session") == 12 && percent(d, "weekly") == 40, "5 hour and 7 day windows recognized")
 } else {
     check(false, "Codex limits recognized")
 }
-if case let .noLimits(a) = parseLive(account: reply(2, ["account": NSNull()]), limits: nil) {
-    check(a == nil, "Codex without an account")
+let premium: [String: Any] = ["limitId": "premium", "primary": ["usedPercent": 99, "windowDurationMins": 300, "resetsAt": t0 + 3600]]
+if case let .limits(d, _) = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": premium, "rateLimitsByLimitId": ["codex": codexWindows]])]) {
+    check(percent(d, "session") == 12, "the codex bucket wins over another bucket")
 } else {
-    check(false, "Codex without an account has no limits")
+    check(false, "the codex bucket is found by id")
 }
-if case let .noLimits(a) = parseLive(account: reply(2, ["account": ["type": "apiKey"]]), limits: nil) {
-    check(a == nil, "Codex with an API key")
+if case .failed = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": premium])]) { check(true, "") } else { check(false, "only another bucket is a format change") }
+if case let .noLimits(a) = parseLive([2: reply(2, ["account": NSNull()])]) { check(a == nil, "Codex signed out") } else { check(false, "Codex signed out has no limits") }
+if case let .noLimits(a) = parseLive([2: reply(2, ["account": ["type": "apiKey"]])]) { check(a == nil, "Codex with an API key") } else { check(false, "Codex with an API key has no plan limits") }
+if case .failed = parseLive([2: reply(2, ["account": ["type": "enterprise-sso"]])]) { check(true, "") } else { check(false, "an unknown account type is a format change, not a sign out") }
+if case .failed = parseLive([2: reply(2, ["user": "renamed field"])]) { check(true, "") } else { check(false, "a missing account field is a format change") }
+if case .failed = parseLive([2: ["id": 2, "error": ["message": "offline"]]]) { check(true, "") } else { check(false, "a Codex error is temporary") }
+let daily: [String: Any] = ["primary": ["usedPercent": 5, "windowDurationMins": 1440, "resetsAt": t0 + 3600]]
+if case .failed = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": daily])]) { check(true, "") } else { check(false, "an unknown window length is not shown as the 5 hour one") }
+if case let .noLimits(a) = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": ["primary": NSNull(), "secondary": NSNull()]])]) {
+    check(a == "user-1", "signed in without limits")
 } else {
-    check(false, "Codex with an API key has no plan limits")
+    check(false, "explicitly no windows means no limits")
 }
-if case .failed = parseLive(account: ["id": 2, "error": ["message": "offline"]], limits: nil) {
-    check(true, "Codex error")
-} else {
-    check(false, "a Codex error is temporary, not a change")
-}
-if case let .noLimits(a) = parseLive(account: chatgpt, limits: reply(3, ["rateLimits": [String: Any]()])) {
-    check(a == "user-1", "account without limits")
-} else {
-    check(false, "signed in account without limits")
-}
+let replyLines: [String] = [#"{"id":1,"result":{}}"#, #"{"method":"note"}"#, #"{"id":3,"result":{"x":1}}"#]
+let lines = Data((replyLines.joined(separator: "\n") + "\n").utf8)
+check(Set(replies(in: lines).keys) == [1, 3], "replies are matched by id")
 
 // MARK: - Codex session files
 
-let rollout = cacheDir + "/rollout-test.jsonl"
-let withTime = #"{"timestamp":"2026-12-01T10:00:00.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":30.0,"window_minutes":300,"resets_at":1797000000},"secondary":{"used_percent":50.0,"window_minutes":10080,"resets_at":1797500000}}}}"#
-let withoutTime = #"{"type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":99.0,"window_minutes":300,"resets_at":1797000000}}}}"#
-try! (withTime + "\n" + withoutTime + "\n").write(toFile: rollout, atomically: true, encoding: .utf8)
-let fromFile = codexLimits(in: rollout)
-check(percent(fromFile, "session") == 30, "an event without a time is ignored")
-check(fromFile?["updated"] as? Double == parseDate("2026-12-01T10:00:00.000Z")?.timeIntervalSince1970, "the age of the reading is the event time")
-
-// MARK: - Account switches
-
-func limits(_ s: Double, _ w: Double, updated: Double = now) -> [String: Any] {
-    ["session": ["used_percentage": s, "resets_at": now + 3600], "weekly": ["used_percentage": w, "resets_at": now + 86400], "updated": updated]
+func event(_ time: String?, _ pct: Double, minutes: Int = 300, limit: String? = "codex") -> String {
+    var line = "{"
+    if let time { line += #""timestamp":"\#(time)","# }
+    line += #""type":"event_msg","payload":{"type":"token_count","rate_limits":{"#
+    if let limit { line += #""limit_id":"\#(limit)","# }
+    line += #""primary":{"used_percent":\#(pct),"window_minutes":\#(minutes),"resets_at":\#(Int(t0) + 3600)}}}}"#
+    return line
 }
-let store = Store()
-func saved(_ key: String) -> [String: Any] { readJSON(store.path(key)) ?? [:] }
+let rollout = codexDir + "/rollout-a.jsonl"
+try! [event("2026-12-01T10:00:00.000Z", 30), event(nil, 99), event("2026-12-01T11:00:00.000Z", 77, limit: "premium"),
+      event("2026-12-01T12:00:00.000Z", 55, minutes: 1440)].joined(separator: "\n").write(toFile: rollout, atomically: true, encoding: .utf8)
+let fromFile = codexLimits(in: rollout)
+check(percent(fromFile, "session") == 30, "events without a time, from other buckets or with unknown windows are skipped")
+check(fromFile?["updated"] as? Double == parseDate("2026-12-01T10:00:00.000Z")?.timeIntervalSince1970, "the age of the reading is the event time")
+let resumed = codexDir + "/rollout-b.jsonl"
+try! event("2026-11-20T10:00:00.000Z", 10).write(toFile: resumed, atomically: true, encoding: .utf8)
+try! fm.setAttributes([.modificationDate: Date()], ofItemAtPath: resumed)
+try! fm.setAttributes([.modificationDate: Date().addingTimeInterval(-600)], ofItemAtPath: rollout)
+check(latestCodex(after: 0)?.json["updated"] as? Double == parseDate("2026-12-01T10:00:00.000Z")?.timeIntervalSince1970,
+      "the newest event wins over the most recently modified file")
 
-store.save(limits(80, 50).merging(["account": "A"]) { $1 }, as: "claude")
-store.apply(.limits(limits(10, 20), account: "A"), to: "claude")
-check(percent(saved("claude"), "session") == 10, "same account: numbers updated")
-check(saved("claude")["observed"] != nil, "a live reading is marked as observed now")
+// MARK: - Snapshots and accounts
+
+let store = Store()
+func session(_ name: String, _ s: Double, _ w: Double?, observed: Double, started: Double) {
+    var j: [String: Any] = ["session": ["used_percentage": s, "resets_at": t0 + 3600], "updated": observed, "observed": observed, "started": started]
+    if let w { j["weekly"] = ["used_percentage": w, "resets_at": t0 + 86400] }
+    writeJSON(j, to: claudeSessionsDir + "/\(name).json")
+}
+session("old", 10, 70, observed: t0 - 200, started: t0 - 9000)
+session("new", 20, nil, observed: t0 - 100, started: t0 - 500)
+store.reloadClaude()
+check(store.usage["claude"]?.session?.percent == 20, "the newest session snapshot wins")
+check(store.usage["claude"]?.weekly?.percent == 70, "a window the newest snapshot lacks comes from the next one")
+
+store.apply(.limits(windows(30, 80).merging(["updated": t0]) { $1 }, account: "A"), to: "claude")
+check(store.usage["claude"]?.session?.percent == 30, "a live reading beats older session snapshots")
+check(store.cutoff("claude") == 0, "the first account seen sets no cutoff, so running sessions still count")
 store.apply(.failed, to: "claude")
-check(percent(saved("claude"), "session") == 10, "temporary error: numbers unchanged")
-store.apply(.limits(["session": ["used_percentage": 3.0], "updated": now], account: "B"), to: "claude")
-check(saved("claude")["account"] as? String == "B" && percent(saved("claude"), "weekly") == nil, "different account: the old numbers are dropped")
+check(store.usage["claude"]?.session?.percent == 30, "a temporary failure keeps the numbers")
+
+store.apply(.limits(["session": ["used_percentage": 3.0], "updated": now()], account: "B"), to: "claude")
+check(store.cutoff("claude") >= t0, "a new account sets a cutoff")
+session("before-switch", 90, 90, observed: now() + 50, started: t0 - 1000)
+store.reloadClaude()
+check(store.usage["claude"]?.session?.percent == 3, "a session started before the account switch is ignored")
+
 store.apply(.noLimits(account: "B"), to: "claude")
-check(store.usage["claude"]?.visible == true, "first confirmation without limits: still visible")
+check(store.usage["claude"]?.visible == true, "first report without limits: still visible")
 store.apply(.noLimits(account: "B"), to: "claude")
-check(store.usage["claude"]?.visible == false, "second confirmation without limits: hidden")
-store.apply(.limits(limits(5, 6), account: "B"), to: "claude")
+check(store.usage["claude"]?.visible == false, "second report without limits: hidden")
+store.apply(.limits(windows(5, 6).merging(["updated": now()]) { $1 }, account: "B"), to: "claude")
 check(store.usage["claude"]?.visible == true, "limits again: shown again")
 store.apply(.noLimits(account: nil), to: "claude")
-check(store.usage["claude"]?.visible == false, "no account: hidden at once")
+check(store.usage["claude"]?.visible == false, "signed out: hidden at once")
+session("after-signout", 7, 8, observed: now() + 100, started: now() + 1)
+store.reloadClaude()
+check(store.usage["claude"]?.session?.percent == 7, "a session started after signing in again shows up")
 
-store.save(limits(1, 2).merging(["account": "X"]) { $1 }, as: "codex")
-store.storeCodex(limits(7, 9, updated: now + 5))
-check(percent(saved("codex"), "session") == 7 && saved("codex")["account"] as? String == "X", "newer reading from Codex files, same account")
-store.storeCodex(limits(99, 99, updated: now - 3600))
-check(percent(saved("codex"), "session") == 7, "an older reading from Codex files is ignored")
+store.save(windows(1, 2).merging(["account": "X", "updated": t0]) { $1 }, as: "codex")
+store.storeCodex(windows(7, 9).merging(["updated": t0 + 5]) { $1 }, from: rollout)
+check(store.usage["codex"]?.session?.percent == 7 && readJSON(store.path("codex"))?["account"] as? String == "X", "a newer Codex event keeps the account")
+store.storeCodex(windows(99, 99).merging(["updated": t0 - 3600]) { $1 }, from: rollout)
+check(store.usage["codex"]?.session?.percent == 7, "an older Codex event is ignored")
+var future = readJSON(store.path("codex"))!
+future["accountSince"] = now() + 100
+writeJSON(future, to: store.path("codex"))
+store.storeCodex(windows(50, 50).merging(["updated": t0 + 10]) { $1 }, from: rollout)
+check(store.usage["codex"]?.session?.percent == 7, "a Codex log from before the account switch is ignored")
+store.save(windows(1, 2).merging(["updated": now() + 3600]) { $1 }, as: "codex")
+check(store.age("codex") == .infinity, "a reading dated in the future counts as stale")
 
 // MARK: - Claude Code settings
 
 let script = "/Applications/Allowance.app/Contents/Resources/statusline.sh"
+let quoted = shellQuote(script)
 func settings() -> String { (try? String(contentsOfFile: claudeSettings, encoding: .utf8)) ?? "" }
 func statusCommand() -> String? { ((readJSON(claudeSettings) ?? [:])["statusLine"] as? [String: Any])?["command"] as? String }
 func write(_ text: String) { try! text.write(toFile: claudeSettings, atomically: true, encoding: .utf8) }
+func fresh() { UserDefaults.standard.removeObject(forKey: "statusLineLinked") }
 
 try? fm.removeItem(atPath: claudeSettings)
-linkStatusLine(script)
-check(statusCommand() == script, "missing file: status line added")
+fresh(); linkStatusLine(script)
+check(statusCommand() == quoted, "missing file: status line added with a quoted path")
 
 let original = "{\n  \"model\": \"opus\",\n  \"theme\": \"dark\"\n}\n"
-write(original)
-linkStatusLine(script)
-check(statusCommand() == script && settings().hasPrefix("{\n  \"model\": \"opus\",\n  \"theme\": \"dark\",\n  \"statusLine\""), "added at the end, the rest untouched")
+write(original); fresh(); linkStatusLine(script)
+check(statusCommand() == quoted && settings().hasPrefix("{\n  \"model\": \"opus\",\n  \"theme\": \"dark\",\n  \"statusLine\""), "added at the end, the rest untouched")
 unlinkStatusLine()
 check(settings() == original, "uninstall: the file is back as it was")
-
-let someoneElse = "{\"statusLine\":{\"type\":\"command\",\"command\":\"/opt/altra.sh\"}}"
-write(someoneElse)
 linkStatusLine(script)
-check(settings() == someoneElse, "someone else's status line is left alone")
-unlinkStatusLine()
-check(settings() == someoneElse, "uninstall leaves someone else's status line alone")
+check(settings() == original, "a status line the user removed is not added back")
 
-write("{\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"command\": \"~/.local/share/allowance/statusline.sh\"\n  },\n  \"model\": \"opus\"\n}\n")
-linkStatusLine(script)
-check(statusCommand() == script && (readJSON(claudeSettings)?["model"] as? String) == "opus", "earlier copy: path updated")
+for (text, name) in [("{\"statusLine\":{\"type\":\"command\",\"command\":\"/opt/other.sh\"}}", "someone else's status line"),
+                     ("{\"statusLine\":{\"type\":\"command\",\"command\":\"/Users/x/allowance-tools/statusline.sh\"}}", "an unrelated script with a similar folder name"),
+                     ("{\"statusLine\":{\"type\":\"command\"}}", "a status line in an unknown shape")] {
+    write(text); fresh(); linkStatusLine(script)
+    check(settings() == text, "\(name) is left alone")
+    unlinkStatusLine()
+    check(settings() == text, "uninstall leaves \(name) alone")
+}
+
+let unreadable = Data([0x7B, 0xFF, 0xFE, 0x7D])
+try! unreadable.write(to: URL(fileURLWithPath: claudeSettings))
+fresh(); linkStatusLine(script)
+check(fm.contents(atPath: claudeSettings) == unreadable, "a settings file that cannot be read is never replaced")
+
+write("{\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"command\": \"/Users/x/Desktop/Allowance.app/Contents/Resources/statusline.sh\"\n  },\n  \"model\": \"opus\"\n}\n")
+fresh(); linkStatusLine(script)
+check(statusCommand() == quoted && (readJSON(claudeSettings)?["model"] as? String) == "opus", "an earlier copy of the app: path updated")
 unlinkStatusLine()
 check(statusCommand() == nil && (readJSON(claudeSettings)?["model"] as? String) == "opus", "uninstall with the status line as the first key")
 
-write("{}")
-linkStatusLine(script)
-check(statusCommand() == script, "empty file: status line added")
+let spaced = "/Users/x/My Apps/Allowance.app/Contents/Resources/statusline.sh"
+write("{}"); fresh(); linkStatusLine(spaced)
+check(statusCommand() == "'/Users/x/My Apps/Allowance.app/Contents/Resources/statusline.sh'" && isOurScript(statusCommand() ?? ""), "a path with spaces is quoted and still recognized")
 
+let nested = "{\n  \"other\": {\"statusLine\": {\"type\": \"command\", \"command\": \"/opt/x.sh\"}},\n  \"statusLine\": {\"type\": \"command\", \"command\": \(jsonString(quoted))}\n}\n"
+write(nested); unlinkStatusLine()
+check(settings() == nested || (readJSON(claudeSettings)?["other"] as? [String: Any])?["statusLine"] != nil, "uninstall never removes a nested entry that is not mine")
+
+write(original)
+writeSettings("{\"changed\": true}", replacing: "{\"someone\": \"else\"}")
+check(settings() == original, "a file changed by someone else meanwhile is not overwritten")
+
+UserDefaults.standard.removePersistentDomain(forName: prefsDomain)
 print("\(passed) tests passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

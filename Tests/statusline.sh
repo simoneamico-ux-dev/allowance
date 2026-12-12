@@ -1,37 +1,41 @@
 #!/bin/sh
 # DESIGN ---------------------------------------------------------------------
-# Status line tests: a session idle for hours must not write old limits over the
-# ones from an active session. Runs in a temporary folder.
+# Status line tests: each session writes its own snapshot, a reading older than
+# the one saved never overwrites it, and without a session or a transcript
+# nothing is written. Runs in a temporary folder.
 # ----------------------------------------------------------------------------
 set -e
 root="$(cd "$(dirname "$0")/.." && pwd)"
+JQ=/usr/bin/jq
+[ -x "$JQ" ] || JQ=$(command -v jq)
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 statusline="$root/Sources/statusline.sh"
-touch -t 202001010000 "$tmp/idle.jsonl"
-touch "$tmp/active.jsonl"
+dir="$tmp/.cache/allowance/claude"
+touch "$tmp/one.jsonl" "$tmp/two.jsonl"
 
 input() {
-  printf '{"transcript_path":"%s","rate_limits":{"five_hour":{"used_percentage":%s,"resets_at":1797088800},"seven_day":{"used_percentage":%s,"resets_at":1797426000}}}' "$1" "$2" "$3"
+  printf '{"session_id":"%s","transcript_path":"%s","rate_limits":{"five_hour":{"used_percentage":%s,"resets_at":1797088800},"seven_day":{"used_percentage":%s,"resets_at":1797426000}}}' "$1" "$2" "$3" "$4"
 }
-session() { /usr/bin/jq -r '.session.used_percentage' "$tmp/.cache/ai-usage/claude.json"; }
+session() { "$JQ" -r '.session.used_percentage' "$dir/$1.json" 2>/dev/null || echo none; }
 passed=0
 failed=0
 expect() {
   if [ "$1" = "$2" ]; then passed=$((passed + 1)); else failed=$((failed + 1)); echo "FAILED: $3 (expected $2, got $1)"; fi
 }
 
-input "$tmp/active.jsonl" 19 76 | HOME="$tmp" "$statusline"
-expect "$(session)" 19 "an active session writes its limits"
-input "$tmp/idle.jsonl" 13 75 | HOME="$tmp" "$statusline"
-expect "$(session)" 19 "an idle session does not write old limits"
-# stat has one second resolution: I wait so the transcript really is newer
-sleep 1
-touch "$tmp/active.jsonl"
-input "$tmp/active.jsonl" 21 76 | HOME="$tmp" "$statusline"
-expect "$(session)" 21 "the active session updates when limits rise"
-input /inesistente 50 50 | HOME="$tmp" "$statusline"
-expect "$(session)" 21 "no transcript, no write"
+input one "$tmp/one.jsonl" 19 76 | HOME="$tmp" "$statusline"
+expect "$(session one)" 19 "a session writes its own snapshot"
+input two "$tmp/two.jsonl" 13 75 | HOME="$tmp" "$statusline"
+expect "$(session one)/$(session two)" 19/13 "two sessions never share a file"
+expect "$("$JQ" -r 'has("observed") and has("started")' "$dir/one.json")" true "a snapshot records when it was observed and when its session started"
+# stat has one second resolution: an older transcript is simulated by moving its time back
+touch -t 202001010000 "$tmp/one.jsonl"
+input one "$tmp/one.jsonl" 5 5 | HOME="$tmp" "$statusline"
+expect "$(session one)" 19 "an older reading never overwrites a newer one"
+input "" "$tmp/one.jsonl" 50 50 | HOME="$tmp" "$statusline"
+input three /missing 50 50 | HOME="$tmp" "$statusline"
+expect "$(ls "$dir" | wc -l | tr -d ' ')" 2 "no session or no transcript, no write"
 
 echo "$passed tests passed, $failed failed"
 [ "$failed" -eq 0 ]
