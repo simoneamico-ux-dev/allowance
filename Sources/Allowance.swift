@@ -15,7 +15,10 @@
  * CLAUDE_CONFIG_DIR or CODEX_HOME included, and never mix in another one.
  *
  * Anything unexpected is a temporary failure, never a change: an error or an
- * unknown format keeps the numbers I already have. A service disappears only
+ * unknown format keeps the numbers I already have, and once they are over five
+ * minutes old the bar shows a dash in their place while the menu says why and
+ * how old they are, so an old number never passes for a current one. A service
+ * disappears only
  * when its account is gone, when the provider explicitly reports no limits
  * twice in a row, or when all its windows have expired.
  *
