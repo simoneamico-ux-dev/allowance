@@ -15,7 +15,7 @@
 - Subscriptions come and go. Sign out and that service leaves the bar at once; let a plan lapse and it leaves after a second confirmation, so a network hiccup is never mistaken for a cancelled plan. It comes back on its own.
 - Several Claude Code sessions at once. The most recent observation wins, so an idle session cannot overwrite fresh numbers with old ones.
 - Resets on time. When a window resets the percentage drops to zero without waiting for new data.
-- Your language. The menu follows the language of your Mac in the eleven languages Claude speaks, with Claude's own wording for the limits and macOS wording for Quit and Cancel. Anything else falls back to English.
+- Translated into 11 languages. The menu follows the language of your Mac: English, Italian, French, German, Spanish (Spain and Latin America), Brazilian Portuguese, Japanese, Korean, Hindi and Indonesian, the same languages Claude speaks. The limits use Claude's own wording, Quit and Cancel use the macOS one, and any other language falls back to English.
 - Near-zero cost. Measured idle: under 0.05 s of CPU per minute and about 20 MB of memory. File changes arrive through FSEvents, live checks run every two minutes only while the screen is on and the Mac is in use, and the item is redrawn only when a number changes. A full hour of use stays under 1% of one core.
 - Your settings stay yours. The Claude Code status line is linked only if none is set, with a minimal edit that keeps the file's formatting and is written only if the result is still valid JSON.
 - A safety net on Claude. `/usage` is a local command; if it ever started going through the model, the app would notice from the first reply and stop asking.
