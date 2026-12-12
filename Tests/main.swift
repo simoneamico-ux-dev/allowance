@@ -366,6 +366,11 @@ check(store.usage["codex"]?.visible == true, "numbers from the logs only, then o
 store.apply(.noLimits(account: "Y"), to: "codex")
 check(store.usage["codex"]?.visible == false && store.cutoff("codex") == 0, "second report: hidden, and the first account seen sets no cutoff")
 store.apply(.limits(windows(3, 4).merging(["updated": now()]) { $1 }, account: "Y"), to: "codex")
+store.apply(.noLimits(account: "Y"), to: "codex")
+store.apply(.failed, to: "codex")
+store.apply(.noLimits(account: "Y"), to: "codex")
+check(store.usage["codex"]?.visible == true, "a failure between two reports without limits starts the count over")
+store.apply(.limits(windows(3, 4).merging(["updated": now()]) { $1 }, account: "Y"), to: "codex")
 store.apply(.noLimits(account: "Z"), to: "codex")
 check(store.usage["codex"]?.visible == false && store.cutoff("codex") > 0, "another account without limits: hidden at once, with a cutoff")
 
@@ -513,9 +518,37 @@ snapshot("unknown-config", 45, config: nil, folder: workHome + "/projects/p", ob
 check(store.usage["claude"]?.session?.percent == 45, "a transcript in the followed folder is enough when the configuration is unknown")
 snapshot("transcripts-moved", 52, config: workHome, folder: canonical(home) + "/elsewhere/p", observed: now() - 10)
 check(store.usage["claude"]?.session?.percent == 52, "running with the followed configuration is enough, wherever the transcript lives")
-snapshot("earlier-build", 33, config: nil, folder: nil, observed: now())
-check(store.usage["claude"]?.session?.percent == 33, "a snapshot written before these were recorded still counts")
+snapshot("nested", 61, config: workHome + "/nested", folder: workHome + "/nested/projects/p", observed: now() - 8)
+check(store.usage["claude"]?.session?.percent == 52, "a configuration nested inside the followed one is another one")
+snapshot("conflict", 62, config: baseHome, folder: workHome + "/projects/p", observed: now() - 6)
+check(store.usage["claude"]?.session?.percent == 52, "when the configuration is known, it decides alone")
+snapshot("earlier-build", 33, config: nil, folder: nil, observed: now() - 4)
+check(store.usage["claude"]?.session?.percent == 52, "a snapshot from an earlier build is not taken for a moved configuration")
 homes = Homes()
+store.reloadClaude()
+check(store.usage["claude"]?.session?.percent == 33, "a snapshot from an earlier build still counts for the default configuration")
+snapshot("from-the-future", 99, config: baseHome, folder: baseHome + "/projects/p", observed: now() + 3600)
+check(store.usage["claude"]?.session?.percent == 33, "a reading dated in the future never outranks the present")
+snapshot("far-future", 98, config: baseHome, folder: baseHome + "/projects/p", observed: now() + 3 * 86400)
+store.pruneSessions()
+check(!fm.fileExists(atPath: claudeSessionsDir + "/far-future.json") && fm.fileExists(atPath: claudeSessionsDir + "/from-the-future.json"),
+      "a reading days in the future is removed, a slightly early one waits")
+writeJSON(["accountSince": now() + 3600, "observed": now() - 100, "updated": now() - 100], to: store.path("claude"))
+writeJSON(["session": ["used_percentage": 44.0, "resets_at": t0 + 3600], "updated": now(), "observed": now() + 2, "started": now() + 1,
+           "config": baseHome], to: claudeSessionsDir + "/after-clock-fix.json")
+store.reloadClaude()
+check(store.cutoff("claude") <= now() && store.usage["claude"]?.session?.percent == 44, "a cutoff set while the clock ran ahead does not reject new sessions")
+let fractional = now() - 50.6
+writeJSON(["accountSince": fractional, "observed": now() - 100, "updated": now() - 100], to: store.path("claude"))
+var sameSecond: [String: Any] = ["session": ["used_percentage": 46.0, "resets_at": t0 + 3600], "updated": now(), "observed": now() + 10,
+                                 "started": fractional.rounded(.down), "config": baseHome]
+writeJSON(sameSecond, to: claudeSessionsDir + "/same-second.json")
+store.reloadClaude()
+check(store.usage["claude"]?.session?.percent == 46, "a session started in the same second as the switch still counts")
+sameSecond["started"] = fractional.rounded(.down) - 1
+writeJSON(sameSecond, to: claudeSessionsDir + "/same-second.json")
+store.reloadClaude()
+check(store.usage["claude"]?.session?.percent != 46, "a session started the second before the switch does not")
 
 prefs.removePersistentDomain(forName: prefsDomain)
 print("\(passed) tests passed, \(failed) failed")
