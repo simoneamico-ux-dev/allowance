@@ -334,6 +334,24 @@ write(nested)
 check(unlinkStatusLine() && statusCommand() == nil && (readJSON(claudeSettings)?["other"] as? [String: Any])?["statusLine"] != nil,
       "uninstall removes my top level entry and keeps a nested one that is not mine")
 
+let dotfiles = home + "/dotfiles"
+func link(to target: String) {
+    try? fm.removeItem(atPath: claudeSettings)
+    try! fm.createSymbolicLink(atPath: claudeSettings, withDestinationPath: "../dotfiles/" + target)
+}
+func linkTarget() -> String? { try? fm.destinationOfSymbolicLink(atPath: claudeSettings) }
+try! fm.createDirectory(atPath: dotfiles, withIntermediateDirectories: true)
+try! original.write(toFile: dotfiles + "/settings.json", atomically: true, encoding: .utf8)
+link(to: "settings.json")
+fresh(); linkStatusLine(script)
+check(linkTarget() == "../dotfiles/settings.json" && statusCommand() == quoted, "a symlinked settings file stays a symlink and its target gets the status line")
+check(unlinkStatusLine() && linkTarget() == "../dotfiles/settings.json" && settings() == original, "uninstall through the symlink restores its target")
+link(to: "missing.json")
+fresh(); linkStatusLine(script)
+check(linkTarget() == "../dotfiles/missing.json" && !fm.fileExists(atPath: dotfiles + "/missing.json"), "a symlink pointing nowhere is left alone")
+check(unlinkStatusLine() && linkTarget() == "../dotfiles/missing.json", "uninstall leaves a symlink pointing nowhere alone")
+try! fm.removeItem(atPath: claudeSettings)
+
 write(original)
 writeSettings("{\"changed\": true}", replacing: "{\"someone\": \"else\"}")
 check(settings() == original, "a file changed by someone else meanwhile is not overwritten")

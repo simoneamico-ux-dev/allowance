@@ -763,12 +763,22 @@ func jsonString(_ s: String) -> String {
     return String(String(decoding: data, as: UTF8.self).dropFirst().dropLast())
 }
 
+// A settings file kept as a symlink, as dotfile managers do, stays one: I work on the file it points to.
+// A link that points nowhere counts as a file I cannot read
+func settingsTarget() -> String? {
+    guard (try? FileManager.default.destinationOfSymbolicLink(atPath: claudeSettings)) != nil else { return claudeSettings }
+    guard let resolved = realpath(claudeSettings, nil) else { return nil }
+    defer { free(resolved) }
+    return String(cString: resolved)
+}
+
 // A missing file means empty settings; a file I cannot read must never be replaced
 func settingsText() -> (text: String, json: [String: Any])? {
+    guard let target = settingsTarget() else { return nil }
     var text = "{}\n"
-    if FileManager.default.fileExists(atPath: claudeSettings) {
-        guard let size = (try? FileManager.default.attributesOfItem(atPath: claudeSettings))?[.size] as? NSNumber,
-              size.intValue <= maxFileSize, let data = FileManager.default.contents(atPath: claudeSettings),
+    if FileManager.default.fileExists(atPath: target) {
+        guard let size = (try? FileManager.default.attributesOfItem(atPath: target))?[.size] as? NSNumber,
+              size.intValue <= maxFileSize, let data = FileManager.default.contents(atPath: target),
               let t = String(data: data, encoding: .utf8) else { return nil }
         text = t
     }
@@ -779,10 +789,10 @@ func settingsText() -> (text: String, json: [String: Any])? {
 // I edit the text instead of reserializing, and write only if nobody changed the file meanwhile
 @discardableResult
 func writeSettings(_ text: String, replacing original: String) -> Bool {
-    guard (try? JSONSerialization.jsonObject(with: Data(text.utf8))) != nil else { return false }
-    let current = FileManager.default.contents(atPath: claudeSettings).map { String(decoding: $0, as: UTF8.self) } ?? "{}\n"
+    guard (try? JSONSerialization.jsonObject(with: Data(text.utf8))) != nil, let target = settingsTarget() else { return false }
+    let current = FileManager.default.contents(atPath: target).map { String(decoding: $0, as: UTF8.self) } ?? "{}\n"
     guard current == original else { return false }
-    return (try? text.write(toFile: claudeSettings, atomically: true, encoding: .utf8)) != nil
+    return (try? text.write(toFile: target, atomically: true, encoding: .utf8)) != nil
 }
 
 func linkStatusLine(_ script: String) {
