@@ -69,15 +69,27 @@ codesign --force --sign - "$new"
 
 # MARK: replace
 
+# Something else at this path is not mine to replace
+if [ -d "$app" ]; then
+  id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null)
+  if [ "$id" != "local.allowance" ]; then
+    echo "$app belongs to another app, so I left it alone."
+    exit 1
+  fi
+fi
 # Earlier builds started through a LaunchAgent; the app now registers itself as a login item
 launchctl bootout "gui/$(id -u)/local.allowance" 2>/dev/null || true
 pkill -f "$app/Contents/MacOS/Allowance" 2>/dev/null || true
 sleep 1
 mkdir -p "$HOME/Applications"
-# The old app moves aside and comes back if the new one cannot take its place
-[ -d "$app" ] && mv "$app" "$tmp/previous.app"
-if ! mv "$new" "$app"; then
-  [ -d "$tmp/previous.app" ] && mv "$tmp/previous.app" "$app"
+# The old app waits next to the new one and comes back if the swap fails
+backup="$HOME/Applications/.Allowance-previous.app"
+rm -rf "$backup"
+[ -d "$app" ] && mv "$app" "$backup"
+if mv "$new" "$app"; then
+  rm -rf "$backup"
+else
+  [ -d "$backup" ] && mv "$backup" "$app"
   echo "Install failed, the previous version is back in place."
   exit 1
 fi
