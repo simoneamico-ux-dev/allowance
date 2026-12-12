@@ -115,6 +115,26 @@ check(fillWidth(0, track: 20) == 0 && fillWidth(0.5, track: 20) == 1.5 && fillWi
 let almost = Limit(["used_percentage": 89.6, "resets_at": t0 + 3600])
 check(pct(almost) == "90%" && color(almost) == .systemRed, "the red threshold matches the rounded digits")
 
+// MARK: - Running tools
+
+func runTool(_ exe: String, _ args: [String], deadline: TimeInterval) -> (data: Data, status: Int32?, seconds: Double)? {
+    var result: (Data, Int32?)?
+    let started = Date()
+    let run = ToolRun(exe, args, path: "/usr/bin:/bin") { data, status in result = (data, status) }
+    guard run.start(deadline: deadline) else { return nil }
+    while result == nil && Date().timeIntervalSince(started) < deadline + 5 { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    return result.map { ($0.0, $0.1, Date().timeIntervalSince(started)) }
+}
+let echoed = runTool("/bin/echo", ["hello"], deadline: 5)
+check(echoed.map { String(decoding: $0.data, as: UTF8.self) == "hello\n" && $0.status == 0 } ?? false, "a tool's output and exit status come back")
+let flood = runTool("/usr/bin/yes", [], deadline: 10)
+check(flood.map { $0.status == nil && $0.data.count > maxToolOutput } ?? false, "endless output stops at the cap without crashing")
+let stuck = runTool("/bin/sleep", ["30"], deadline: 0.5)
+check(stuck.map { $0.status == nil && $0.seconds < 2 } ?? false, "a tool that hangs is cut off at the deadline")
+let broken = Pipe()
+try? broken.fileHandleForReading.close()
+check((try? broken.fileHandleForWriting.write(contentsOf: Data("x".utf8))) == nil, "a write to a tool that already exited fails instead of killing the app")
+
 // MARK: - Codex replies
 
 func reply(_ id: Int, _ result: Any) -> [String: Any] { ["id": id, "result": result] }

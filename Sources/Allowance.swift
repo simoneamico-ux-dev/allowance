@@ -132,6 +132,8 @@ struct Tools {
 
 // Runs a command line tool with a hard deadline; done runs once, on the main queue, even if the tool hangs
 final class ToolRun: @unchecked Sendable {
+    // A write to a tool that already exited must fail as an error instead of killing the app with SIGPIPE
+    private static let ignoreBrokenPipes: Void = { signal(SIGPIPE, SIG_IGN) }()
     private let process = Process(), input = Pipe(), output = Pipe()
     private let queue = DispatchQueue(label: "local.allowance.tool")
     private var buffer = Data(), eof = false, status: Int32?, over = false
@@ -141,6 +143,7 @@ final class ToolRun: @unchecked Sendable {
 
     init(_ executable: String, _ arguments: [String], path: String, cwd: String? = nil, interactive: Bool = false,
          done: @escaping (Data, Int32?) -> Void) {
+        _ = ToolRun.ignoreBrokenPipes
         self.done = done
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
@@ -155,8 +158,18 @@ final class ToolRun: @unchecked Sendable {
     }
 
     func start(deadline: TimeInterval) -> Bool {
-        output.fileHandleForReading.readabilityHandler = { handle in
-            let chunk = handle.availableData
+        /*
+         * availableData raises an Objective-C exception, which Swift cannot catch,
+         * when the descriptor fails under it. read() reports the same condition as a
+         * return value, and the descriptor is never closed while a read can run: it
+         * closes with the pipe, when the runner goes away.
+         */
+        let fd = output.fileHandleForReading.fileDescriptor
+        output.fileHandleForReading.readabilityHandler = { _ in
+            var bytes = [UInt8](repeating: 0, count: 65_536)
+            let n = read(fd, &bytes, bytes.count)
+            if n < 0 && (errno == EINTR || errno == EAGAIN) { return }
+            let chunk = n > 0 ? Data(bytes[0..<n]) : Data()
             self.queue.async { self.received(chunk) }
         }
         process.terminationHandler = { p in self.queue.async { self.status = p.terminationStatus; self.check() } }
@@ -194,7 +207,6 @@ final class ToolRun: @unchecked Sendable {
         process.terminationHandler = nil
         onOutput = nil
         closeInput()
-        try? output.fileHandleForReading.close()
         // A tool that ignores SIGTERM gets SIGKILL after a short grace, so nothing piles up
         if process.isRunning {
             process.terminate()
