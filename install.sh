@@ -32,6 +32,7 @@ new="$tmp/Allowance.app"
 mkdir -p "$new/Contents/MacOS" "$new/Contents/Resources"
 lipo -create -output "$new/Contents/MacOS/Allowance" "$tmp/arm64" "$tmp/x86_64"
 cp "$root/Sources/statusline.sh" "$new/Contents/Resources/statusline.sh"
+cp -R "$root/Sources/Localizations/"*.lproj "$new/Contents/Resources/"
 chmod +x "$new/Contents/Resources/statusline.sh"
 
 # The logos are not in the repository: I take them from the installed apps, and without them the app shows a symbol
@@ -53,6 +54,7 @@ cat > "$new/Contents/Info.plist" <<P
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>CFBundleIdentifier</key><string>local.allowance</string>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>CFBundleName</key><string>Allowance</string>
   <key>CFBundleExecutable</key><string>Allowance</string>
   <key>CFBundlePackageType</key><string>APPL</string>

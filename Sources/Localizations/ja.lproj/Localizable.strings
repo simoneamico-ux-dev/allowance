@@ -1,0 +1,13 @@
+/* Usage terms follow Claude's own wording; Cancel and Quit follow macOS. */
+
+"5-hour limit" = "5時間制限";
+"Weekly" = "週間";
+"resets in %@" = "%@後にリセット";
+"Quit %@" = "%@を終了";
+"Uninstall %@…" = "%@をアンインストール…";
+"Cancel" = "キャンセル";
+"Uninstall" = "アンインストール";
+"Uninstall %@?" = "%@をアンインストールしますか?";
+"This removes the login item, the Claude Code status line linked by %@ and the cached data, then moves the app to the Trash." = "ログイン項目、%@が設定したClaude Codeのステータスライン、キャッシュデータを削除してから、アプリをゴミ箱に入れます。";
+"Move %@ to the Applications folder" = "%@を“アプリケーション”フォルダに移動してください";
+"Drag %@.app to Applications and open it from there, so it can start on its own at every login." = "%@.appを“アプリケーション”にドラッグしてそこから開くと、ログインのたびに自動で起動できます。";

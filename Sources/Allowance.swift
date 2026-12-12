@@ -366,6 +366,24 @@ final class Store {
     }
 }
 
+// MARK: - Language
+
+// Terms come from Localizations/<lang>.lproj, matched by macOS to the Mac's language; English is the fallback
+func L(_ key: String) -> String { Bundle.main.localizedString(forKey: key, value: key, table: nil) }
+let uiLocale = Locale(identifier: Bundle.main.preferredLocalizations.first ?? "en")
+
+// Claude and ChatGPT both say how long until a reset, not at what time: I do the same
+func resetPhrase(until date: Date, from now: Date = Date(), locale: Locale = uiLocale) -> String {
+    var cal = Calendar(identifier: .gregorian)
+    cal.locale = locale
+    let f = DateComponentsFormatter()
+    f.calendar = cal
+    f.unitsStyle = .abbreviated
+    f.allowedUnits = [.day, .hour, .minute]
+    f.maximumUnitCount = 2
+    return String(format: L("resets in %@"), f.string(from: max(60, date.timeIntervalSince(now))) ?? "")
+}
+
 // MARK: - Drawing
 
 func pct(_ l: Limit?) -> String { l.map { "\(Int($0.used.rounded()))%" } ?? "–" }
@@ -516,8 +534,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         // A downloaded app opened in place runs from a temporary copy: registering it for login would be useless
         if Bundle.main.bundlePath.contains("/AppTranslocation/") {
-            message("Move Allowance to the Applications folder",
-                    "Drag Allowance.app to Applications and open it from there, so it can start on its own at every login.")
+            message(String(format: L("Move %@ to the Applications folder"), "Allowance"),
+                    String(format: L("Drag %@.app to Applications and open it from there, so it can start on its own at every login."), "Allowance"))
             NSApp.terminate(nil)
             return
         }
@@ -568,15 +586,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         alert.informativeText = text
         if let confirm {
             alert.addButton(withTitle: confirm)
-            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: L("Cancel"))
         }
         return alert.runModal() == .alertFirstButtonReturn
     }
 
     @objc func uninstall() {
-        guard message("Uninstall Allowance?",
-                      "This removes the login item, the Claude Code status line linked by Allowance and the cached data, then moves the app to the Trash.",
-                      confirm: "Uninstall") else { return }
+        guard message(String(format: L("Uninstall %@?"), "Allowance"),
+                      String(format: L("This removes the login item, the Claude Code status line linked by %@ and the cached data, then moves the app to the Trash."), "Allowance"),
+                      confirm: L("Uninstall")) else { return }
         try? FileManager.default.removeItem(atPath: launchAgent)
         unlinkStatusLine()
         try? FileManager.default.removeItem(atPath: cacheDir)
@@ -694,15 +712,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let s = sources.first(where: { $0.key == key }), let u = store.usage[key] else { continue }
             if !menu.items.isEmpty { menu.addItem(.separator()) }
             menu.addItem(textRow(str(s.name, .systemFont(ofSize: 11, weight: .semibold), .secondaryLabelColor), top: 5, bottom: 3).item)
-            let session = textRow(info("Session", u.session)), weekly = textRow(info("Week", u.weekly))
+            let session = textRow(info("5-hour limit", u.session)), weekly = textRow(info("Weekly", u.weekly))
             menu.addItem(session.item)
             menu.addItem(weekly.item)
             rows[key] = (session.label, weekly.label)
         }
         menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Quit Allowance", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.addItem(NSMenuItem(title: String(format: L("Quit %@"), "Allowance"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         // Alternate item: it replaces "Quit" while Option is held
-        let remove = NSMenuItem(title: "Uninstall Allowance…", action: #selector(uninstall), keyEquivalent: "q")
+        let remove = NSMenuItem(title: String(format: L("Uninstall %@…"), "Allowance"), action: #selector(uninstall), keyEquivalent: "q")
         remove.keyEquivalentModifierMask = [.command, .option]
         remove.isAlternate = true
         remove.target = self
@@ -714,28 +732,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard menuOpen, store.visibleServices() == menuServices else { return }
         for (key, r) in rows {
             guard let u = store.usage[key] else { continue }
-            r.session.attributedStringValue = info("Session", u.session)
-            r.weekly.attributedStringValue = info("Week", u.weekly)
+            r.session.attributedStringValue = info("5-hour limit", u.session)
+            r.weekly.attributedStringValue = info("Weekly", u.weekly)
         }
     }
 
     func info(_ label: String, _ l: Limit?) -> NSAttributedString {
-        var text = "\(label): \(pct(l))"
-        if let r = l?.resets, r > Date() {
-            let time = DateFormatter()
-            time.setLocalizedDateFormatFromTemplate("jmm")
-            var when = "at " + time.string(from: r)
-            let cal = Calendar.current
-            if cal.isDateInTomorrow(r) {
-                when = "tomorrow " + when
-            } else if !cal.isDateInToday(r) {
-                let day = DateFormatter()
-                day.locale = Locale(identifier: "en_US_POSIX")
-                day.setLocalizedDateFormatFromTemplate("EEE")
-                when = day.string(from: r) + " " + when
-            }
-            text += " (resets \(when))"
-        }
+        var text = "\(L(label)): \(pct(l))"
+        if let r = l?.resets, r > Date() { text += " (\(resetPhrase(until: r)))" }
         return str(text, .monospacedDigitSystemFont(ofSize: NSFont.menuFont(ofSize: 0).pointSize, weight: .regular))
     }
 

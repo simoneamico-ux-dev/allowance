@@ -54,6 +54,13 @@ if let d = parseReset("11:05pm", zone: "Europe/Rome") {
     check(false, "reset with only the time")
 }
 
+// MARK: - Reset phrase
+
+let english = Locale(identifier: "en_US")
+check(resetPhrase(until: Date(timeIntervalSince1970: now + 4 * 3600 + 20 * 60 + 30), from: Date(timeIntervalSince1970: now), locale: english) == "resets in 4h 20m", "reset in hours and minutes")
+check(resetPhrase(until: Date(timeIntervalSince1970: now + 3 * 86400 + 21 * 3600), from: Date(timeIntervalSince1970: now), locale: english) == "resets in 3d 21h", "reset in days and hours")
+check(resetPhrase(until: Date(timeIntervalSince1970: now + 10), from: Date(timeIntervalSince1970: now), locale: english) == "resets in 1m", "a reset under a minute away still reads one minute")
+
 // MARK: - Codex replies
 
 func reply(_ id: Int, _ result: Any) -> [String: Any] { ["id": id, "result": result] }

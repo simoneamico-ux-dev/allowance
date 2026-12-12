@@ -8,3 +8,11 @@ swiftc -typecheck "$root/Sources/Allowance.swift" "$root/Sources/main.swift"
 swiftc "$root/Sources/Allowance.swift" "$root/Tests/main.swift" -o "$tmp/tests"
 ALLOWANCE_HOME="$tmp/home" "$tmp/tests"
 sh "$root/Tests/statusline.sh"
+
+# Every language must translate the same keys as English, with the same number of %@ placeholders
+shape() { plutil -convert json -o - "$1" | /usr/bin/jq -c 'with_entries(.value |= ([match("%@"; "g")] | length))'; }
+base=$(shape "$root/Sources/Localizations/en.lproj/Localizable.strings")
+for f in "$root"/Sources/Localizations/*.lproj/Localizable.strings; do
+  [ "$(shape "$f")" = "$base" ] || { echo "FAILED: $f differs from English in keys or placeholders"; exit 1; }
+done
+echo "$(ls -d "$root"/Sources/Localizations/*.lproj | wc -l | tr -d ' ') languages consistent"

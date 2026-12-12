@@ -1,0 +1,13 @@
+/* Usage terms follow Claude's own wording; Cancel and Quit follow macOS. */
+
+"5-hour limit" = "Límite de 5 horas";
+"Weekly" = "Semanal";
+"resets in %@" = "se reinicia en %@";
+"Quit %@" = "Salir de %@";
+"Uninstall %@…" = "Desinstalar %@…";
+"Cancel" = "Cancelar";
+"Uninstall" = "Desinstalar";
+"Uninstall %@?" = "¿Desinstalar %@?";
+"This removes the login item, the Claude Code status line linked by %@ and the cached data, then moves the app to the Trash." = "Se eliminarán el ítem de inicio de sesión, la línea de estado de Claude Code vinculada por %@ y los datos en caché, y la app se moverá a la papelera.";
+"Move %@ to the Applications folder" = "Mueve %@ a la carpeta Aplicaciones";
+"Drag %@.app to Applications and open it from there, so it can start on its own at every login." = "Arrastra %@.app a Aplicaciones y ábrela desde allí para que se inicie sola en cada inicio de sesión.";
