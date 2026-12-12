@@ -18,8 +18,9 @@ in=$(cat)
 session=$(printf '%s' "$in" | "$JQ" -r '.session_id // empty' 2>/dev/null | tr -cd 'A-Za-z0-9-')
 transcript=$(printf '%s' "$in" | "$JQ" -r '.transcript_path // empty' 2>/dev/null)
 [ -n "$session" ] || exit 0
-seen=$(stat -f %m "$transcript" 2>/dev/null) || exit 0
-started=$(stat -f %B "$transcript" 2>/dev/null) || exit 0
+# The BSD stat by full path: a GNU stat first in PATH (Homebrew coreutils, Nix) reads -f differently
+seen=$(/usr/bin/stat -f %m "$transcript" 2>/dev/null) || exit 0
+started=$(/usr/bin/stat -f %B "$transcript" 2>/dev/null) || exit 0
 dir="$HOME/.cache/allowance/claude"
 out="$dir/$session.json"
 old="$out"
