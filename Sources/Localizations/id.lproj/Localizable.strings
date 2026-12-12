@@ -11,3 +11,6 @@
 "This removes the login item, the Claude Code status line linked by %@ and the cached data, then moves the app to the Trash." = "Ini akan menghapus item login, baris status Claude Code yang ditautkan oleh %@, dan data cache, lalu memindahkan app ke Tong Sampah.";
 "Move %@ to the Applications folder" = "Pindahkan %@ ke folder Aplikasi";
 "Drag %@.app to Applications and open it from there, so it can start on its own at every login." = "Seret %@.app ke Aplikasi dan buka dari sana agar dapat berjalan sendiri setiap kali Anda masuk.";
+"No usage data" = "Tidak ada data penggunaan";
+"Open Claude Code or Codex with a plan to see the limits here." = "Buka Claude Code atau Codex dengan paket untuk melihat batasnya di sini.";
+"This item hides in a minute." = "Item ini akan tersembunyi dalam satu menit.";

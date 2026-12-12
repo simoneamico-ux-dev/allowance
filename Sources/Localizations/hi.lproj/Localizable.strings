@@ -11,3 +11,6 @@
 "This removes the login item, the Claude Code status line linked by %@ and the cached data, then moves the app to the Trash." = "इससे लॉगिन आइटम, %@ द्वारा जोड़ी गई Claude Code स्टेटस लाइन और कैश किया गया डेटा हट जाएगा, फिर ऐप ट्रैश में चला जाएगा।";
 "Move %@ to the Applications folder" = "%@ को ऐप्लिकेशन फ़ोल्डर में ले जाएँ";
 "Drag %@.app to Applications and open it from there, so it can start on its own at every login." = "%@.app को ऐप्लिकेशन में ड्रैग करें और वहीं से खोलें, ताकि यह हर लॉगिन पर अपने आप शुरू हो सके।";
+"No usage data" = "उपयोग का कोई डेटा नहीं";
+"Open Claude Code or Codex with a plan to see the limits here." = "यहाँ सीमाएँ देखने के लिए किसी प्लान के साथ Claude Code या Codex खोलें।";
+"This item hides in a minute." = "यह आइटम एक मिनट में छिप जाएगा।";

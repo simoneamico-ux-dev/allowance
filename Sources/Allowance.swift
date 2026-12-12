@@ -1,41 +1,50 @@
 /* DESIGN ------------------------------------------------------------------
  * Allowance shows the Claude and Codex usage limits in the menu bar: for each
- * service its logo, the 5 hour session on top and the week below, each with a
- * small bar and the percentage, in red from 90% up.
+ * service its logo, the 5 hour window on top and the weekly window below, each
+ * with a small bar and the percentage, in red from 90% up.
  *
- * I chose never to touch tokens. I ask the tools themselves for the numbers
- * (`claude -p "/usage"` and `codex app-server`), which also see usage from other
- * devices and resets granted by the provider, and I collect them for free from
- * the files they write while you use them (the Claude Code status line and the
- * Codex sessions). Everything ends up in two files in ~/.cache/ai-usage, and
- * between two readings the most recently observed one always wins, so a session
- * idle for hours cannot write old numbers over new ones.
+ * I chose never to handle credentials. I ask the tools themselves for the
+ * numbers (`claude -p "/usage"` and `codex app-server`), which also see usage
+ * from other devices and resets granted by the provider, and I collect them for
+ * free from the files they write while you use them: the Claude Code status
+ * line, one snapshot file per session, and the Codex session logs. Between two
+ * readings the most recently observed one wins. When the account changes I set
+ * a cutoff, so readings from sessions started before it are ignored.
+ *
+ * Anything unexpected is a temporary failure, never a change: an error or an
+ * unknown format keeps the numbers I already have. A service disappears only
+ * when its account is gone, when the provider explicitly reports no limits
+ * twice in a row, or when all its windows have expired.
  *
  * The cost follows a single rule: I listen where I can (FSEvents, no work while
  * idle), I ask only where I must (every 2 minutes while the screen is on and the
- * Mac is in use, plus when the menu opens) and I redraw only when a visible
- * number changes.
+ * Mac is in use, plus when the menu opens) and I redraw only when what you see
+ * changes. Every tool runs with a hard deadline, off the main thread.
  *
- * The app looks after itself: it installs on first launch, follows account
- * switches, hides a service when its plan ends and shows it again when it comes
- * back.
+ * The app looks after itself: it registers as a login item on first launch and
+ * links the Claude Code status line only if none is set, editing nothing it
+ * does not own and respecting later choices made by the user.
  * ------------------------------------------------------------------------- */
 
 import Cocoa
+import ServiceManagement
 
 // MARK: - Paths
 
 // Tests point ALLOWANCE_HOME at a temporary folder
 let home = ProcessInfo.processInfo.environment["ALLOWANCE_HOME"] ?? FileManager.default.homeDirectoryForCurrentUser.path
-let cacheDir = home + "/.cache/ai-usage"
-let codexDir = home + "/.codex/sessions"
-let claudeBin = home + "/.local/bin/claude"
-let claudeSettings = home + "/.claude/settings.json"
-let launchAgent = home + "/Library/LaunchAgents/local.allowance.plist"
+let cacheDir = home + "/.cache/allowance"
+let claudeSessionsDir = cacheDir + "/claude"
 let claudeLiveOff = cacheDir + "/claude-live-off"
-let searchPath = "\(home)/.local/bin:\(home)/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+let codexDir = home + "/.codex/sessions"
+let claudeConfig = home + "/.claude.json"
+let claudeSettings = home + "/.claude/settings.json"
+let legacyLaunchAgent = home + "/Library/LaunchAgents/local.allowance.plist"
+let scriptSuffix = "/Allowance.app/Contents/Resources/statusline.sh"
+let maxFileSize = 5_000_000
+let maxToolOutput = 4_000_000
 
-// The native binary costs half as much as the Node wrapper; without it I fall back to `codex` from PATH
+// The native binary costs half as much as the Node wrapper
 #if arch(arm64)
 let codexPlatform = "darwin-arm64/vendor/aarch64-apple-darwin"
 #else
@@ -53,10 +62,16 @@ struct Limit {
     var expired: Bool { resets.map { $0 <= Date() } ?? false }
     var used: Double { expired ? 0 : percent }
 
+    // A damaged file must never reach Int(): out of range values count as missing
     init?(_ any: Any?) {
-        guard let d = any as? [String: Any], let p = d["used_percentage"] as? Double else { return nil }
+        guard let d = any as? [String: Any], let p = (d["used_percentage"] as? NSNumber)?.doubleValue,
+              p.isFinite, p >= 0, p <= 1000 else { return nil }
         percent = p
-        resets = (d["resets_at"] as? Double).map { Date(timeIntervalSince1970: $0) }
+        if let r = (d["resets_at"] as? NSNumber)?.doubleValue, r.isFinite, abs(r - Date().timeIntervalSince1970) < 400 * 86400 {
+            resets = Date(timeIntervalSince1970: r)
+        } else {
+            resets = nil
+        }
     }
 }
 
@@ -66,7 +81,7 @@ struct Usage {
     init(_ json: [String: Any]) {
         session = Limit(json["session"])
         weekly = Limit(json["weekly"])
-        updated = (json["updated"] as? Double).map { Date(timeIntervalSince1970: $0) }
+        updated = (json["updated"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
     }
 
     var limits: [Limit] { [session, weekly].compactMap { $0 } }
@@ -81,7 +96,8 @@ enum Live {
 }
 
 func readJSON(_ path: String) -> [String: Any]? {
-    guard let data = FileManager.default.contents(atPath: path) else { return nil }
+    guard let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? NSNumber,
+          size.intValue <= maxFileSize, let data = FileManager.default.contents(atPath: path) else { return nil }
     return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
 }
 
@@ -94,7 +110,115 @@ func parseDate(_ s: String?) -> Date? {
     return f.date(from: s)
 }
 
-func window(_ minutes: Double) -> String { minutes > 1440 ? "weekly" : "session" }
+// Only the two windows both providers document; another bucket, a daily one say, is ignored rather than mislabeled
+func window(_ minutes: Double) -> String? { minutes == 300 ? "session" : minutes == 10080 ? "weekly" : nil }
+
+func creationDate(_ path: String) -> Double {
+    (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.creationDateKey]))?.creationDate?.timeIntervalSince1970 ?? 0
+}
+
+func now() -> Double { Date().timeIntervalSince1970 }
+
+// MARK: - Tools
+
+struct Tools {
+    var path = "/usr/bin:/bin:/usr/sbin:/sbin"
+    var claude: String?
+    var codex: String?
+}
+
+// Runs a command line tool with a hard deadline; done runs once, on the main queue, even if the tool hangs
+final class ToolRun: @unchecked Sendable {
+    private let process = Process(), input = Pipe(), output = Pipe()
+    private let queue = DispatchQueue(label: "local.allowance.tool")
+    private var buffer = Data(), eof = false, status: Int32?, over = false
+    private let done: (Data, Int32?) -> Void
+    var onOutput: ((ToolRun, Data) -> Void)?
+
+    init(_ executable: String, _ arguments: [String], path: String, cwd: String? = nil, interactive: Bool = false,
+         done: @escaping (Data, Int32?) -> Void) {
+        self.done = done
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = path
+        process.environment = env
+        if let cwd { process.currentDirectoryURL = URL(fileURLWithPath: cwd) }
+        process.qualityOfService = .utility
+        process.standardInput = interactive ? input : FileHandle.nullDevice
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+    }
+
+    func start(deadline: TimeInterval) -> Bool {
+        output.fileHandleForReading.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            self.queue.async { self.received(chunk) }
+        }
+        process.terminationHandler = { p in self.queue.async { self.status = p.terminationStatus; self.check() } }
+        do { try process.run() } catch {
+            output.fileHandleForReading.readabilityHandler = nil
+            process.terminationHandler = nil
+            return false
+        }
+        queue.asyncAfter(deadline: .now() + deadline) { self.end() }
+        return true
+    }
+
+    func write(_ text: String) { try? input.fileHandleForWriting.write(contentsOf: Data(text.utf8)) }
+    func closeInput() { try? input.fileHandleForWriting.close() }
+
+    private func received(_ chunk: Data) {
+        guard !over else { return }
+        if chunk.isEmpty {
+            eof = true
+            output.fileHandleForReading.readabilityHandler = nil
+            check()
+            return
+        }
+        buffer.append(chunk)
+        if buffer.count > maxToolOutput { end(); return }
+        onOutput?(self, buffer)
+    }
+
+    private func check() { if eof && status != nil { end() } }
+
+    private func end() {
+        guard !over else { return }
+        over = true
+        output.fileHandleForReading.readabilityHandler = nil
+        process.terminationHandler = nil
+        onOutput = nil
+        closeInput()
+        if process.isRunning { process.terminate() }
+        let data = buffer, code = status
+        DispatchQueue.main.async { self.done(data, code) }
+    }
+}
+
+/*
+ * A login item starts with a bare PATH, so tools installed through Homebrew, npm
+ * or a version manager would not be found. I ask the user's shell once, with a
+ * deadline, and fall back to the usual locations.
+ */
+func resolveTools(_ done: @escaping (Tools) -> Void) {
+    let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+    let script = #"printf '\n@path=%s\n' "$PATH"; printf '@claude=%s\n' "$(command -v claude)"; printf '@codex=%s\n' "$(command -v codex)""#
+    let finish = { (data: Data) in
+        var tools = Tools(path: "\(home)/.local/bin:\(home)/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
+        for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
+            if line.hasPrefix("@path=/") { tools.path = String(line.dropFirst(6)) }
+            if line.hasPrefix("@claude=/") { tools.claude = String(line.dropFirst(8)) }
+            if line.hasPrefix("@codex=/") { tools.codex = String(line.dropFirst(7)) }
+        }
+        let fm = FileManager.default
+        if tools.claude == nil, fm.isExecutableFile(atPath: home + "/.local/bin/claude") { tools.claude = home + "/.local/bin/claude" }
+        if fm.isExecutableFile(atPath: codexNative) { tools.codex = codexNative }
+        done(tools)
+    }
+    let run = ToolRun(shell, ["-ilc", script], path: "/usr/bin:/bin") { data, _ in finish(data) }
+    if !run.start(deadline: 5) { finish(Data()) }
+}
 
 // MARK: - Codex
 
@@ -108,12 +232,13 @@ func codexLimits(in path: String) -> [String: Any]? {
     for line in String(decoding: data, as: UTF8.self).split(separator: "\n").reversed()
     where line.contains("\"rate_limits\"") {
         guard let obj = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
-              let rl = (obj["payload"] as? [String: Any])?["rate_limits"] as? [String: Any] else { continue }
+              let rl = (obj["payload"] as? [String: Any])?["rate_limits"] as? [String: Any],
+              (rl["limit_id"] as? String ?? "codex") == "codex" else { continue }
         var out: [String: Any] = [:]
         for key in ["primary", "secondary"] {
-            guard let w = rl[key] as? [String: Any], let p = w["used_percent"] as? Double else { continue }
-            let minutes = w["window_minutes"] as? Double ?? (key == "primary" ? 300 : 10080)
-            out[window(minutes)] = ["used_percentage": p, "resets_at": w["resets_at"] ?? NSNull()]
+            guard let w = rl[key] as? [String: Any], let p = w["used_percent"] as? NSNumber,
+                  let minutes = (w["window_minutes"] as? NSNumber)?.doubleValue, let name = window(minutes) else { continue }
+            out[name] = ["used_percentage": p, "resets_at": w["resets_at"] ?? NSNull()]
         }
         // The event time is the age of the reading: without it I cannot tell whether it is old
         guard !out.isEmpty, let seen = parseDate(obj["timestamp"] as? String) else { continue }
@@ -123,81 +248,75 @@ func codexLimits(in path: String) -> [String: Any]? {
     return nil
 }
 
-func latestCodex() -> [String: Any]? {
+// A resumed old session can be the most recently modified file and still hold an older event: I compare event times
+func latestCodex(after cutoff: Double) -> (file: String, json: [String: Any])? {
     guard let e = FileManager.default.enumerator(at: URL(fileURLWithPath: codexDir),
                                                  includingPropertiesForKeys: [.contentModificationDateKey]) else { return nil }
     var files: [(Date, String)] = []
     for case let url as URL in e where url.pathExtension == "jsonl" {
         files.append(((try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast, url.path))
     }
-    for (_, path) in files.sorted(by: { $0.0 > $1.0 }).prefix(10) {
-        if let r = codexLimits(in: path) { return r }
-    }
-    return nil
+    return files.sorted { $0.0 > $1.0 }.prefix(10)
+        .filter { creationDate($0.1) >= cutoff }
+        .compactMap { f in codexLimits(in: f.1).map { (file: f.1, json: $0) } }
+        .max { ($0.json["updated"] as? Double ?? 0) < ($1.json["updated"] as? Double ?? 0) }
 }
 
-func fetchCodexLive(_ done: @escaping (Live) -> Void) {
-    let p = Process()
-    p.qualityOfService = .utility
-    if FileManager.default.isExecutableFile(atPath: codexNative) {
-        p.executableURL = URL(fileURLWithPath: codexNative)
-        p.arguments = ["app-server"]
-    } else {
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        p.arguments = ["codex", "app-server"]
+func replies(in data: Data) -> [Int: [String: Any]] {
+    var out: [Int: [String: Any]] = [:]
+    for line in data.split(separator: 0x0A) {
+        guard let obj = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
+              let id = (obj["id"] as? NSNumber)?.intValue else { continue }
+        out[id] = obj
     }
-    var env = ProcessInfo.processInfo.environment
-    env["PATH"] = searchPath
-    p.environment = env
-    let input = Pipe(), output = Pipe()
-    p.standardInput = input
-    p.standardOutput = output
-    p.standardError = FileHandle.nullDevice
-    do { try p.run() } catch { done(.failed); return }
-    let requests = [
-        #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"allowance","version":"1"}}}"#,
-        #"{"jsonrpc":"2.0","method":"initialized"}"#,
-        #"{"jsonrpc":"2.0","id":2,"method":"account/read","params":{}}"#,
-        #"{"jsonrpc":"2.0","id":3,"method":"account/rateLimits/read"}"#,
-    ].joined(separator: "\n") + "\n"
-    input.fileHandleForWriting.write(Data(requests.utf8))
-    DispatchQueue.global().asyncAfter(deadline: .now() + 20) { if p.isRunning { p.terminate() } }
-    DispatchQueue.global().async {
-        var buffer = Data(), replies: [Int: [String: Any]] = [:]
-        while replies.count < 2 {
-            let chunk = output.fileHandleForReading.availableData
-            if chunk.isEmpty { break }
-            buffer.append(chunk)
-            while let nl = buffer.firstIndex(of: 0x0A) {
-                let line = buffer.subdata(in: buffer.startIndex..<nl)
-                buffer.removeSubrange(buffer.startIndex...nl)
-                guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
-                      let id = (obj["id"] as? NSNumber)?.intValue, id == 2 || id == 3 else { continue }
-                replies[id] = obj
-            }
+    return out
+}
+
+func fetchCodexLive(_ tools: Tools, _ done: @escaping (Live) -> Void) {
+    guard let exe = tools.codex else { done(.failed); return }
+    let run = ToolRun(exe, ["app-server"], path: tools.path, interactive: true) { data, _ in
+        done(parseLive(replies(in: data)))
+    }
+    var sentRequests = false
+    // The protocol wants the initialize reply before anything else
+    run.onOutput = { run, buffer in
+        let r = replies(in: buffer)
+        if r[1] != nil && !sentRequests {
+            sentRequests = true
+            run.write([#"{"jsonrpc":"2.0","method":"initialized"}"#,
+                       #"{"jsonrpc":"2.0","id":2,"method":"account/read","params":{}}"#,
+                       #"{"jsonrpc":"2.0","id":3,"method":"account/rateLimits/read"}"#].joined(separator: "\n") + "\n")
         }
-        // app-server exits on its own once stdin closes; terminate is only the safety net
-        try? input.fileHandleForWriting.close()
-        DispatchQueue.global().asyncAfter(deadline: .now() + 3) { if p.isRunning { p.terminate() } }
-        done(parseLive(account: replies[2], limits: replies[3]))
+        // app-server exits on its own once stdin closes
+        if r[2] != nil && r[3] != nil { run.closeInput() }
     }
+    guard run.start(deadline: 20) else { done(.failed); return }
+    run.write(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"allowance","version":"1"}}}"# + "\n")
 }
 
-func parseLive(account: [String: Any]?, limits: [String: Any]?) -> Live {
-    guard let acc = account?["result"] as? [String: Any] else { return .failed }
-    // With no account, or with an API key, there are no plan limits to show
-    guard let a = acc["account"] as? [String: Any], a["type"] as? String == "chatgpt" else { return .noLimits(account: nil) }
+func parseLive(_ r: [Int: [String: Any]]) -> Live {
+    guard let acc = r[2]?["result"] as? [String: Any], acc.keys.contains("account") else { return .failed }
+    if acc["account"] is NSNull { return .noLimits(account: nil) }
+    guard let a = acc["account"] as? [String: Any], let type = a["type"] as? String else { return .failed }
+    // These sign-in methods have no plan limits; an unknown type is a format change, not a sign out
+    if ["apiKey", "amazonBedrock", "gcp"].contains(type) { return .noLimits(account: nil) }
+    guard type == "chatgpt" else { return .failed }
     let id = acc["userId"] as? String ?? a["email"] as? String
-    guard let res = limits?["result"] as? [String: Any] else { return .failed }
-    var out: [String: Any] = [:]
-    let rl = res["rateLimits"] as? [String: Any] ?? [:]
+    guard let res = r[3]?["result"] as? [String: Any] else { return .failed }
+    let bucket = (res["rateLimitsByLimitId"] as? [String: Any])?["codex"] as? [String: Any]
+        ?? (res["rateLimits"] as? [String: Any]).flatMap { ($0["limitId"] as? String ?? "codex") == "codex" ? $0 : nil }
+    guard let rl = bucket else { return .failed }
+    var out: [String: Any] = [:], sawWindow = false
     for key in ["primary", "secondary"] {
-        guard let w = rl[key] as? [String: Any], let p = (w["usedPercent"] as? NSNumber)?.doubleValue else { continue }
-        let minutes = (w["windowDurationMins"] as? NSNumber)?.doubleValue ?? (key == "primary" ? 300 : 10080)
-        out[window(minutes)] = ["used_percentage": p, "resets_at": w["resetsAt"] ?? NSNull()]
+        guard let w = rl[key] as? [String: Any] else { continue }
+        sawWindow = true
+        guard let p = w["usedPercent"] as? NSNumber, let minutes = (w["windowDurationMins"] as? NSNumber)?.doubleValue,
+              let name = window(minutes) else { continue }
+        out[name] = ["used_percentage": p, "resets_at": w["resetsAt"] ?? NSNull()]
     }
-    if out.isEmpty { return .noLimits(account: id) }
-    out["updated"] = Date().timeIntervalSince1970
+    // Windows I do not recognize are a format change; no windows at all is an explicit "no limits"
+    if out.isEmpty { return sawWindow ? .failed : .noLimits(account: id) }
+    out["updated"] = now()
     return .limits(out, account: id)
 }
 
@@ -205,16 +324,16 @@ func parseLive(account: [String: Any]?, limits: [String: Any]?) -> Live {
 
 // readable is false while Claude Code is rewriting the file: that must not look like a sign out
 func claudeAccount() -> (readable: Bool, id: String?) {
-    guard let j = readJSON(home + "/.claude.json") else { return (false, nil) }
+    guard let j = readJSON(claudeConfig) else { return (false, nil) }
     return (true, (j["oauthAccount"] as? [String: Any])?["accountUuid"] as? String)
 }
 
-func fetchClaudeLive(_ done: @escaping (Live) -> Void) {
+func fetchClaudeLive(_ tools: Tools, _ done: @escaping (Live) -> Void) {
     let account = claudeAccount()
-    if !account.readable { done(.failed); return }
+    guard account.readable else { done(.failed); return }
     guard let id = account.id else { done(.noLimits(account: nil)); return }
-    let p = Process()
-    p.qualityOfService = .utility
+    guard let exe = tools.claude else { done(.failed); return }
+    try? FileManager.default.createDirectory(atPath: cacheDir, withIntermediateDirectories: true)
     /*
      * --no-session-persistence keeps every request out of the --resume list.
      * --bare would be lighter but does not read the subscription login, and
@@ -222,36 +341,25 @@ func fetchClaudeLive(_ done: @escaping (Live) -> Void) {
      */
     let args = ["-p", "/usage", "--output-format", "json", "--no-session-persistence",
                 "--strict-mcp-config", "--setting-sources", "project"]
-    if FileManager.default.isExecutableFile(atPath: claudeBin) {
-        p.executableURL = URL(fileURLWithPath: claudeBin)
-        p.arguments = args
-    } else {
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        p.arguments = ["claude"] + args
+    let run = ToolRun(exe, args, path: tools.path, cwd: cacheDir) { data, status in
+        done(claudeLive(from: data, status: status, account: id))
     }
-    var env = ProcessInfo.processInfo.environment
-    env["PATH"] = searchPath
-    p.environment = env
-    p.currentDirectoryURL = URL(fileURLWithPath: cacheDir)
-    let output = Pipe()
-    p.standardInput = FileHandle.nullDevice
-    p.standardOutput = output
-    p.standardError = FileHandle.nullDevice
-    do { try p.run() } catch { done(.failed); return }
-    DispatchQueue.global().asyncAfter(deadline: .now() + 30) { if p.isRunning { p.terminate() } }
-    DispatchQueue.global().async {
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let text = obj["result"] as? String else { done(.failed); return }
-        // /usage is a local command: if it ever went through the model it would spend the limits, so I stop
-        if ((obj["num_turns"] as? NSNumber)?.intValue ?? 0) != 0 {
-            FileManager.default.createFile(atPath: claudeLiveOff, contents: nil)
-            done(.failed)
-            return
-        }
-        if let limits = parseClaudeUsage(text) { done(.limits(limits, account: id)) } else { done(.noLimits(account: id)) }
+    if !run.start(deadline: 30) { done(.failed) }
+}
+
+func claudeLive(from data: Data, status: Int32?, account: String) -> Live {
+    guard status == 0, let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+          obj["is_error"] as? Bool == false, let text = obj["result"] as? String,
+          let turns = (obj["num_turns"] as? NSNumber)?.intValue else { return .failed }
+    // /usage is a local command: if it ever went through the model it would spend the limits, so I stop asking
+    if turns != 0 {
+        try? FileManager.default.createDirectory(atPath: cacheDir, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: claudeLiveOff, contents: nil)
+        return .failed
     }
+    // Wording I do not recognize keeps the numbers I have; a lapsed plan shows up as its windows expire
+    guard let limits = parseClaudeUsage(text) else { return .failed }
+    return .limits(limits, account: account)
 }
 
 // Lines like "Current session: 15% used · ... · resets Dec 12 at 4:20pm (Europe/Rome)"
@@ -269,7 +377,7 @@ func parseClaudeUsage(_ text: String) -> [String: Any]? {
         out[key] = w
     }
     if out.isEmpty { return nil }
-    out["updated"] = Date().timeIntervalSince1970
+    out["updated"] = now()
     return out
 }
 
@@ -282,18 +390,18 @@ func parseReset(_ s: String, zone: String) -> Date? {
     f.pmSymbol = "pm"
     var cal = Calendar(identifier: .gregorian)
     cal.timeZone = f.timeZone
-    let now = Date(), year = cal.component(.year, from: now)
+    let current = Date(), year = cal.component(.year, from: current)
     for fmt in ["MMM d 'at' h:mma yyyy", "MMM d 'at' ha yyyy"] {
         f.dateFormat = fmt
         if let d = f.date(from: "\(s) \(year)") {
-            return d < now.addingTimeInterval(-86400) ? cal.date(byAdding: .year, value: 1, to: d) : d
+            return d < current.addingTimeInterval(-86400) ? cal.date(byAdding: .year, value: 1, to: d) : d
         }
     }
     for fmt in ["h:mma", "ha"] {
         f.dateFormat = fmt
         if let t = f.date(from: s) {
             let hm = cal.dateComponents([.hour, .minute], from: t)
-            if let d = cal.nextDate(after: now.addingTimeInterval(-60), matching: hm, matchingPolicy: .nextTime) { return d }
+            if let d = cal.nextDate(after: current.addingTimeInterval(-60), matching: hm, matchingPolicy: .nextTime) { return d }
         }
     }
     return nil
@@ -305,20 +413,65 @@ final class Store {
     var usage: [String: Usage] = [:]
     var noLimitStreak: [String: Int] = [:]
 
-    func load() {
-        for s in sources { if let j = readJSON(path(s.key)) { usage[s.key] = Usage(j) } }
-    }
-
     func path(_ key: String) -> String { cacheDir + "/\(key).json" }
 
+    func load() {
+        try? FileManager.default.createDirectory(atPath: claudeSessionsDir, withIntermediateDirectories: true)
+        pruneSessions()
+        reloadClaude()
+        usage["codex"] = readJSON(path("codex")).map(Usage.init)
+    }
+
+    // A clock moved backwards can leave future dated readings: they count as stale, not as fresh
     func age(_ key: String) -> TimeInterval {
-        usage[key]?.updated.map { Date().timeIntervalSince($0) } ?? .infinity
+        guard let t = usage[key]?.updated else { return .infinity }
+        let a = Date().timeIntervalSince(t)
+        return a < -300 ? .infinity : a
     }
 
     func visibleServices() -> [String] { sources.map(\.key).filter { usage[$0]?.visible ?? false } }
 
+    func cutoff(_ key: String) -> Double { readJSON(path(key))?["accountSince"] as? Double ?? 0 }
+
+    /*
+     * Claude readings come from my live file and from one snapshot per Claude Code
+     * session. The newest observation wins, and a window it lacks comes from the
+     * next newest reading that has it. An explicit "no limits" from the live check
+     * wins outright, so a signed out service stays hidden.
+     */
+    func reloadClaude() {
+        let live = readJSON(path("claude"))
+        let since = live?["accountSince"] as? Double ?? 0
+        var readings = live.map { [$0] } ?? []
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: claudeSessionsDir)) ?? []
+        for file in files where file.hasSuffix(".json") {
+            if let j = readJSON(claudeSessionsDir + "/" + file), (j["started"] as? Double ?? 0) >= since { readings.append(j) }
+        }
+        readings.sort { ($0["observed"] as? Double ?? 0) > ($1["observed"] as? Double ?? 0) }
+        guard let newest = readings.first else { usage["claude"] = nil; return }
+        if newest["empty"] as? Bool == true { usage["claude"] = Usage(newest); return }
+        var merged: [String: Any] = ["updated": readings.compactMap { $0["updated"] as? Double }.max() ?? 0]
+        for key in ["session", "weekly"] {
+            if let w = readings.first(where: { Limit($0[key]) != nil })?[key] { merged[key] = w }
+        }
+        usage["claude"] = Usage(merged)
+    }
+
+    func pruneSessions() {
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: claudeSessionsDir)) ?? []
+        for file in files where file.hasSuffix(".json") {
+            let p = claudeSessionsDir + "/" + file
+            if (readJSON(p)?["observed"] as? Double ?? 0) < now() - 8 * 86400 { try? FileManager.default.removeItem(atPath: p) }
+        }
+    }
+
     func apply(_ live: Live, to key: String) {
-        let stored = readJSON(path(key))?["account"] as? String
+        let stored = readJSON(path(key))
+        let storedAccount = stored?["account"] as? String
+        // A cutoff only when a known account is replaced or signed out, so the first run keeps its sessions
+        let since = { (account: String?) -> Double in
+            storedAccount != nil && storedAccount != account ? now() : stored?["accountSince"] as? Double ?? 0
+        }
         switch live {
         case .failed:
             return
@@ -326,43 +479,37 @@ final class Store {
             noLimitStreak[key] = 0
             var data = data
             if let account { data["account"] = account }
-            if key == "claude" && stored == account { data = mergedClaude(data) }
-            // A live reading is as recent as it gets: no idle status line can beat it
-            data["observed"] = Date().timeIntervalSince1970
+            data["accountSince"] = since(account)
+            data["observed"] = now()
             save(data, as: key)
         case let .noLimits(account):
-            // A temporary error is not a change: I hide on the second confirmation, or at once if the account changed
+            // A provider can misreport once: I hide on the second confirmation, or at once if the account changed
             noLimitStreak[key, default: 0] += 1
-            guard account == nil || stored != account || noLimitStreak[key, default: 0] >= 2 else { return }
-            let now = Date().timeIntervalSince1970
-            var empty: [String: Any] = ["updated": now, "observed": now]
+            guard account == nil || storedAccount != account || noLimitStreak[key, default: 0] >= 2 else { return }
+            var empty: [String: Any] = ["updated": now(), "observed": now(), "empty": true, "accountSince": since(account)]
             if let account { empty["account"] = account }
             save(empty, as: key)
         }
     }
 
-    // The status line writes the same file: I merge and keep the known reset time when this reading lacks it
-    func mergedClaude(_ json: [String: Any]) -> [String: Any] {
-        var merged = readJSON(path("claude")) ?? [:]
-        for (k, v) in json {
-            if var w = v as? [String: Any], w["resets_at"] == nil,
-               let r = (merged[k] as? [String: Any])?["resets_at"] { w["resets_at"] = r; merged[k] = w } else { merged[k] = v }
-        }
-        return merged
-    }
-
-    func storeCodex(_ json: [String: Any]) {
+    func storeCodex(_ json: [String: Any], from file: String) {
+        let stored = readJSON(path("codex")) ?? [:]
+        guard creationDate(file) >= stored["accountSince"] as? Double ?? 0 else { return }
+        let old = stored["updated"] as? Double ?? 0, seen = json["updated"] as? Double ?? 0
+        let hiddenSince = stored["empty"] as? Bool == true ? stored["observed"] as? Double ?? 0 : 0
+        guard seen > old || old > now() + 300, seen > hiddenSince else { return }
         var json = json
-        if let old = usage["codex"]?.updated, let upd = Usage(json).updated, upd <= old { return }
-        if let account = readJSON(path("codex"))?["account"] { json["account"] = account }
+        for k in ["account", "accountSince"] { if let v = stored[k] { json[k] = v } }
+        json["observed"] = seen
         save(json, as: "codex")
     }
 
     func save(_ json: [String: Any], as key: String) {
-        usage[key] = Usage(json)
+        try? FileManager.default.createDirectory(atPath: cacheDir, withIntermediateDirectories: true)
         if let data = try? JSONSerialization.data(withJSONObject: json) {
             try? data.write(to: URL(fileURLWithPath: path(key)), options: .atomic)
         }
+        if key == "claude" { reloadClaude() } else { usage[key] = Usage(json) }
     }
 }
 
@@ -373,7 +520,7 @@ func L(_ key: String) -> String { Bundle.main.localizedString(forKey: key, value
 let uiLocale = Locale(identifier: Bundle.main.preferredLocalizations.first ?? "en")
 
 // Claude and ChatGPT both say how long until a reset, not at what time: I do the same
-func resetPhrase(until date: Date, from now: Date = Date(), locale: Locale = uiLocale) -> String {
+func resetPhrase(until date: Date, from start: Date = Date(), locale: Locale = uiLocale) -> String {
     var cal = Calendar(identifier: .gregorian)
     cal.locale = locale
     let f = DateComponentsFormatter()
@@ -381,13 +528,15 @@ func resetPhrase(until date: Date, from now: Date = Date(), locale: Locale = uiL
     f.unitsStyle = .abbreviated
     f.allowedUnits = [.day, .hour, .minute]
     f.maximumUnitCount = 2
-    return String(format: L("resets in %@"), f.string(from: max(60, date.timeIntervalSince(now))) ?? "")
+    return String(format: L("resets in %@"), f.string(from: max(60, date.timeIntervalSince(start))) ?? "")
 }
 
 // MARK: - Drawing
 
-func pct(_ l: Limit?) -> String { l.map { "\(Int($0.used.rounded()))%" } ?? "–" }
-func color(_ l: Limit?) -> NSColor { (l?.used ?? 0) >= 90 ? .systemRed : .labelColor }
+func rounded(_ l: Limit?) -> Int? { l.map { Int(min($0.used, 999).rounded()) } }
+func pct(_ l: Limit?) -> String { rounded(l).map { "\($0)%" } ?? "–" }
+// The threshold reads the rounded number, so the color always matches the digits on screen
+func color(_ l: Limit?) -> NSColor { (rounded(l) ?? 0) >= 90 ? .systemRed : .labelColor }
 func str(_ s: String, _ f: NSFont, _ c: NSColor = .labelColor) -> NSAttributedString {
     NSAttributedString(string: s, attributes: [.font: f, .foregroundColor: c])
 }
@@ -397,8 +546,8 @@ func trimmed(_ img: NSImage) -> NSImage {
     guard let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return img }
     let w = cg.width, h = cg.height
     var px = [UInt8](repeating: 0, count: w * h * 4)
-    let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-                        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return img }
     ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
     var minX = w, minY = h, maxX = -1, maxY = -1
     for y in 0..<h { for x in 0..<w where px[(y * w + x) * 4 + 3] > 20 {
@@ -454,72 +603,127 @@ func barImage(_ list: [(icon: NSImage?, symbol: String, usage: Usage)]) -> NSIma
     }
 }
 
+// The app icon in miniature, shown while there is nothing to report
+func ringsImage() -> NSImage {
+    let img = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { r in
+        for inset in [1.5, 5.0] as [CGFloat] {
+            let p = NSBezierPath(ovalIn: r.insetBy(dx: inset, dy: inset))
+            p.lineWidth = 2
+            NSColor.black.setStroke()
+            p.stroke()
+        }
+        return true
+    }
+    img.isTemplate = true
+    return img
+}
+
 // MARK: - Installation
+
+// Claude Code runs the status line through a shell: the path is quoted so spaces cannot break it
+func shellQuote(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: #"'\''"#) + "'" }
+
+func unquoted(_ s: String) -> String {
+    guard s.count >= 2, s.hasPrefix("'"), s.hasSuffix("'") else { return s }
+    return String(s.dropFirst().dropLast()).replacingOccurrences(of: #"'\''"#, with: "'")
+}
+
+// Ownership is the exact bundled script, never a guess from a folder name
+func isOurScript(_ command: String) -> Bool { unquoted(command).hasSuffix(scriptSuffix) }
 
 func jsonString(_ s: String) -> String {
     let data = (try? JSONSerialization.data(withJSONObject: [s], options: .withoutEscapingSlashes)) ?? Data()
     return String(String(decoding: data, as: UTF8.self).dropFirst().dropLast())
 }
 
-// Also recognizes the script of an earlier copy in another folder, so the path gets updated
-func isAllowanceScript(_ command: String) -> Bool {
-    let path = (command as NSString).expandingTildeInPath
-    return (path as NSString).lastPathComponent == "statusline.sh" && path.lowercased().contains("allowance")
-}
-
+// A missing file means empty settings; a file I cannot read must never be replaced
 func settingsText() -> (text: String, json: [String: Any])? {
-    let text = (try? String(contentsOfFile: claudeSettings, encoding: .utf8)) ?? "{}\n"
+    var text = "{}\n"
+    if FileManager.default.fileExists(atPath: claudeSettings) {
+        guard let size = (try? FileManager.default.attributesOfItem(atPath: claudeSettings))?[.size] as? NSNumber,
+              size.intValue <= maxFileSize, let data = FileManager.default.contents(atPath: claudeSettings),
+              let t = String(data: data, encoding: .utf8) else { return nil }
+        text = t
+    }
     guard let json = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else { return nil }
     return (text, json)
 }
 
-// I edit the text instead of reserializing, so the order and spacing of the file stay the user's
-func writeSettings(_ text: String) {
+// I edit the text instead of reserializing, and write only if nobody changed the file meanwhile
+func writeSettings(_ text: String, replacing original: String) {
     guard (try? JSONSerialization.jsonObject(with: Data(text.utf8))) != nil else { return }
+    let current = FileManager.default.contents(atPath: claudeSettings).map { String(decoding: $0, as: UTF8.self) } ?? "{}\n"
+    guard current == original else { return }
     try? text.write(toFile: claudeSettings, atomically: true, encoding: .utf8)
 }
 
 func linkStatusLine(_ script: String) {
     guard FileManager.default.fileExists(atPath: home + "/.claude"), let settings = settingsText() else { return }
+    let command = shellQuote(script)
     var text = settings.text
-    if let current = (settings.json["statusLine"] as? [String: Any])?["command"] as? String {
-        // Someone else's status line is left alone
-        guard (current as NSString).expandingTildeInPath != script, isAllowanceScript(current) else { return }
+    if let existing = settings.json["statusLine"] {
+        // Someone else's status line, or one in a shape I do not know, is left alone
+        guard let current = (existing as? [String: Any])?["command"] as? String, isOurScript(current), current != command else { return }
         let old = jsonString(current)
         guard text.components(separatedBy: old).count == 2 else { return }
-        text = text.replacingOccurrences(of: old, with: jsonString(script))
+        text = text.replacingOccurrences(of: old, with: jsonString(command))
     } else {
+        // The user removed it after I added it once: that choice wins
+        guard !UserDefaults.standard.bool(forKey: "statusLineLinked") else { return }
         guard let end = text.lastIndex(of: "}") else { return }
         let body = String(text[..<end]).replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
-        let entry = "\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"command\": \(jsonString(script))\n  }\n"
+        let entry = "\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"command\": \(jsonString(command))\n  }\n"
         text = body + (body.hasSuffix("{") ? "" : ",") + entry + text[end...]
     }
-    writeSettings(text)
+    writeSettings(text, replacing: settings.text)
+    UserDefaults.standard.set(true, forKey: "statusLineLinked")
 }
 
 func unlinkStatusLine() {
     guard let (text, json) = settingsText(),
-          let current = (json["statusLine"] as? [String: Any])?["command"] as? String, isAllowanceScript(current) else { return }
+          let current = (json["statusLine"] as? [String: Any])?["command"] as? String, isOurScript(current) else { return }
+    var expected = json
+    expected["statusLine"] = nil
     for pattern in [#",\s*"statusLine"\s*:\s*\{[^{}]*\}"#, #""statusLine"\s*:\s*\{[^{}]*\}\s*,?"#] {
         let new = text.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
-        if new != text, (try? JSONSerialization.jsonObject(with: Data(new.utf8))) as? [String: Any] != nil {
-            writeSettings(new)
+        // Only a result equal to the original minus my entry is written
+        if new != text, let parsed = (try? JSONSerialization.jsonObject(with: Data(new.utf8))) as? [String: Any],
+           NSDictionary(dictionary: parsed).isEqual(to: expected) {
+            writeSettings(new, replacing: text)
             return
         }
     }
 }
 
+// Shared by the menu and by `Allowance --uninstall`
+func uninstallEverything() {
+    try? SMAppService.mainApp.unregister()
+    if NSDictionary(contentsOfFile: legacyLaunchAgent)?["Label"] as? String == "local.allowance" {
+        try? FileManager.default.removeItem(atPath: legacyLaunchAgent)
+    }
+    unlinkStatusLine()
+    try? FileManager.default.removeItem(atPath: cacheDir)
+    UserDefaults.standard.removePersistentDomain(forName: "local.allowance")
+}
+
 // MARK: - App
+
+let reopenNotification = Notification.Name("local.allowance.reopen")
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let store = Store()
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    let work = DispatchQueue(label: "local.allowance.work", qos: .utility)
+    var tools: Tools?
+    var resolvedAt = Date.distantPast
     var icons: [String: NSImage] = [:]
     var stream: FSEventStreamRef?
     var resetTimer: Timer?
     var lastDrawn = ""
     var fetching: Set<String> = []
+    var lastAutoRefresh = Date.distantPast
     var screensAsleep = false
+    var neutralUntil = Date.distantPast
     var menuOpen = false
     var menuServices: [String] = []
     var rows: [String: (session: NSTextField, weekly: NSTextField)] = [:]
@@ -527,8 +731,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let rowInset: CGFloat = 14
 
     func applicationDidFinishLaunching(_ note: Notification) {
-        // Started at login and then double clicked: one instance is enough
+        // Started at login and then double clicked: the running copy shows itself and this one leaves
         if NSRunningApplication.runningApplications(withBundleIdentifier: "local.allowance").contains(where: { $0 != .current }) {
+            DistributedNotificationCenter.default().postNotificationName(reopenNotification, object: nil, deliverImmediately: true)
             NSApp.terminate(nil)
             return
         }
@@ -539,8 +744,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.terminate(nil)
             return
         }
-        selfInstall()
-        try? FileManager.default.createDirectory(atPath: cacheDir, withIntermediateDirectories: true)
+        setupLoginItem()
+        if let script = Bundle.main.path(forResource: "statusline", ofType: "sh") { linkStatusLine(script) }
         for s in sources {
             if let url = Bundle.main.url(forResource: s.key, withExtension: "png"), let img = NSImage(contentsOf: url) {
                 icons[s.key] = trimmed(img)
@@ -548,6 +753,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         item.autosaveName = "allowance"
         item.button?.imagePosition = .imageOnly
+        item.button?.setAccessibilityLabel("Allowance")
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.delegate = self
@@ -555,27 +761,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.isVisible = false
 
         store.load()
-        if let scanned = latestCodex() { store.storeCodex(scanned) }
+        if !UserDefaults.standard.bool(forKey: "launched") {
+            UserDefaults.standard.set(true, forKey: "launched")
+            neutralUntil = Date().addingTimeInterval(60)
+        }
         render()
         watch()
-        refreshAll()
+        rescanCodex()
+        resolve { self.refreshAll() }
+
         let live = Timer(timeInterval: 120, target: self, selector: #selector(liveTick), userInfo: nil, repeats: true)
         live.tolerance = 20
         RunLoop.main.add(live, forMode: .common)
         let nc = NSWorkspace.shared.notificationCenter
-        nc.addObserver(self, selector: #selector(refreshAll), name: NSWorkspace.didWakeNotification, object: nil)
+        nc.addObserver(self, selector: #selector(woke), name: NSWorkspace.didWakeNotification, object: nil)
         nc.addObserver(self, selector: #selector(screensSlept), name: NSWorkspace.screensDidSleepNotification, object: nil)
         nc.addObserver(self, selector: #selector(screensWoke), name: NSWorkspace.screensDidWakeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(clockChanged), name: .NSSystemClockDidChange, object: nil)
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(reopened), name: reopenNotification, object: nil)
     }
 
-    func selfInstall() {
-        if let exe = Bundle.main.executablePath,
-           (NSDictionary(contentsOfFile: launchAgent)?["ProgramArguments"] as? [String]) != [exe] {
-            try? FileManager.default.createDirectory(atPath: home + "/Library/LaunchAgents", withIntermediateDirectories: true)
-            let plist: NSDictionary = ["Label": "local.allowance", "ProgramArguments": [exe], "RunAtLoad": true]
-            plist.write(toFile: launchAgent, atomically: true)
+    // Registered once; afterwards the switch in System Settings > Login Items belongs to the user
+    func setupLoginItem() {
+        if NSDictionary(contentsOfFile: legacyLaunchAgent)?["Label"] as? String == "local.allowance" {
+            try? FileManager.default.removeItem(atPath: legacyLaunchAgent)
         }
-        if let script = Bundle.main.path(forResource: "statusline", ofType: "sh") { linkStatusLine(script) }
+        let d = UserDefaults.standard
+        guard !d.bool(forKey: "loginItemRegistered") else { return }
+        if (try? SMAppService.mainApp.register()) != nil || SMAppService.mainApp.status == .enabled {
+            d.set(true, forKey: "loginItemRegistered")
+        }
     }
 
     @discardableResult
@@ -595,9 +810,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard message(String(format: L("Uninstall %@?"), "Allowance"),
                       String(format: L("This removes the login item, the Claude Code status line linked by %@ and the cached data, then moves the app to the Trash."), "Allowance"),
                       confirm: L("Uninstall")) else { return }
-        try? FileManager.default.removeItem(atPath: launchAgent)
-        unlinkStatusLine()
-        try? FileManager.default.removeItem(atPath: cacheDir)
+        uninstallEverything()
         NSWorkspace.shared.recycle([Bundle.main.bundleURL]) { _, _ in
             DispatchQueue.main.async { NSApp.terminate(nil) }
         }
@@ -605,13 +818,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: Updates
 
-    @objc func screensSlept() { screensAsleep = true }
-    @objc func screensWoke() { screensAsleep = false; refreshAll() }
+    func resolve(_ then: @escaping () -> Void = {}) {
+        resolvedAt = Date()
+        resolveTools { tools in
+            MainActor.assumeIsolated {
+                self.tools = tools
+                then()
+            }
+        }
+    }
 
-    // With the screen off or the Mac idle nobody looks at the bar, and while you use a service the reading already arrives for free
+    @objc func screensSlept() { screensAsleep = true }
+    @objc func screensWoke() { screensAsleep = false; refreshIfEligible() }
+    @objc func woke() { refreshIfEligible() }
+
+    @objc func clockChanged() {
+        store.load()
+        render()
+        refreshIfEligible()
+    }
+
+    @objc func reopened() {
+        if store.visibleServices().isEmpty { neutralUntil = Date().addingTimeInterval(60) }
+        render()
+        item.button?.performClick(nil)
+    }
+
+    // With the screen off or the Mac idle nobody looks at the bar
+    func eligible() -> Bool {
+        !screensAsleep && CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) < 600
+    }
+
+    func refreshIfEligible() {
+        guard eligible(), Date().timeIntervalSince(lastAutoRefresh) > 30 else { return }
+        lastAutoRefresh = Date()
+        refreshAll()
+    }
+
+    // While you use a service the reading already arrives for free; a missing tool is looked for again every 6 hours
     @objc func liveTick() {
-        let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
-        guard !screensAsleep && idle < 600 else { return }
+        guard eligible() else { return }
+        if (tools?.claude == nil || tools?.codex == nil) && Date().timeIntervalSince(resolvedAt) > 6 * 3600 { resolve() }
         if store.age("codex") >= 100 { refresh("codex") }
         if store.age("claude") >= 100 { refresh("claude") }
     }
@@ -622,45 +869,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func refresh(_ key: String) {
-        guard !fetching.contains(key) else { return }
+        guard let tools, !fetching.contains(key) else { return }
         if key == "claude" && FileManager.default.fileExists(atPath: claudeLiveOff) { return }
         fetching.insert(key)
         let fetch = key == "codex" ? fetchCodexLive : fetchClaudeLive
-        fetch { live in
+        fetch(tools) { live in
+            MainActor.assumeIsolated {
+                self.fetching.remove(key)
+                self.store.apply(live, to: key)
+                self.render()
+            }
+        }
+    }
+
+    func rescanCodex() {
+        let since = store.cutoff("codex")
+        work.async {
+            let found = latestCodex(after: since)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    self.fetching.remove(key)
-                    self.store.apply(live, to: key)
+                    if let found { self.store.storeCodex(found.json, from: found.file) }
                     self.render()
-                    self.updateOpenMenu()
                 }
             }
         }
     }
 
     func watch() {
+        try? FileManager.default.createDirectory(atPath: claudeSessionsDir, withIntermediateDirectories: true)
         var ctx = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
                                        retain: nil, release: nil, copyDescription: nil)
-        let callback: FSEventStreamCallback = { _, info, _, paths, _, _ in
+        let callback: FSEventStreamCallback = { _, info, count, paths, flags, _ in
             let me = Unmanaged<AppDelegate>.fromOpaque(info!).takeUnretainedValue()
             let list = unsafeBitCast(paths, to: NSArray.self) as? [String] ?? []
-            MainActor.assumeIsolated { me.changed(list) }
+            let lost = UInt32(kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagRootChanged)
+            let rescan = (0..<count).contains { flags[$0] & lost != 0 }
+            MainActor.assumeIsolated { me.changed(list, rescan: rescan) }
         }
         let flags = kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagIgnoreSelf
         guard let s = FSEventStreamCreate(nil, callback, &ctx, [cacheDir, codexDir] as CFArray,
                                           FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 5,
                                           FSEventStreamCreateFlags(flags)) else { return }
         FSEventStreamSetDispatchQueue(s, .main)
-        FSEventStreamStart(s)
+        guard FSEventStreamStart(s) else { FSEventStreamRelease(s); return }
         stream = s
     }
 
-    func changed(_ paths: [String]) {
-        if paths.contains(where: { $0.hasSuffix("/claude.json") }), let c = readJSON(store.path("claude")) {
-            store.usage["claude"] = Usage(c)
+    func changed(_ paths: [String], rescan: Bool) {
+        // Events were dropped or a folder was replaced: I read everything again
+        if rescan {
+            store.load()
+            rescanCodex()
+        } else if paths.contains(where: { $0.hasPrefix(claudeSessionsDir) || $0.hasSuffix("/claude.json") }) {
+            store.reloadClaude()
         }
-        for file in Set(paths.filter { $0.hasSuffix(".jsonl") && $0.contains("/.codex/sessions/") }) {
-            if let r = codexLimits(in: file) { store.storeCodex(r) }
+        let logs = Set(paths.filter { $0.hasSuffix(".jsonl") && $0.contains("/.codex/sessions/") })
+        if !logs.isEmpty {
+            work.async {
+                let found = logs.compactMap { file in codexLimits(in: file).map { (file, $0) } }
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        for (file, json) in found { self.store.storeCodex(json, from: file) }
+                        self.render()
+                    }
+                }
+            }
         }
         render()
     }
@@ -671,27 +944,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let shown = sources.compactMap { s in
             store.usage[s.key].flatMap { $0.visible ? (icon: icons[s.key], symbol: s.symbol, usage: $0) : nil }
         }
-        // The status line rewrites the file often: I redraw only when what you see changes
-        let signature = shown.map { "\($0.symbol)\(pct($0.usage.session))\(pct($0.usage.weekly))" }.joined()
+        let neutral = shown.isEmpty && neutralUntil > Date()
+        // The status line rewrites its files often: I redraw only when what you see changes
+        let signature = neutral ? "neutral" : shown.map { "\($0.symbol)\(pct($0.usage.session))\(pct($0.usage.weekly))" }.joined()
         if signature != lastDrawn {
             lastDrawn = signature
-            if shown.isEmpty {
+            if neutral {
+                item.button?.image = ringsImage()
+                item.button?.setAccessibilityValue(L("No usage data"))
+                item.isVisible = true
+            } else if shown.isEmpty {
                 item.isVisible = false
             } else {
                 item.button?.image = barImage(shown)
+                item.button?.setAccessibilityValue(shown.map { s in
+                    let name = sources.first { $0.symbol == s.symbol }?.name ?? ""
+                    return "\(name): \(L("5-hour limit")) \(pct(s.usage.session)), \(L("Weekly")) \(pct(s.usage.weekly))"
+                }.joined(separator: ". "))
                 item.isVisible = true
             }
         }
-        // A single wake-up at the next reset, to zero the percentage or hide the service
+        // A single wake-up, at the next reset or when the neutral item expires
         resetTimer?.invalidate()
         resetTimer = nil
-        if let next = store.usage.values.flatMap(\.limits).compactMap(\.resets).filter({ $0 > Date() }).min() {
-            let t = Timer(fireAt: next.addingTimeInterval(1), interval: 0, target: self,
+        var next = store.usage.values.flatMap(\.limits).compactMap(\.resets).filter { $0 > Date() }
+        if neutralUntil > Date() { next.append(neutralUntil) }
+        if let soonest = next.min() {
+            let t = Timer(fireAt: soonest.addingTimeInterval(1), interval: 0, target: self,
                           selector: #selector(render), userInfo: nil, repeats: false)
             t.tolerance = 30
             RunLoop.main.add(t, forMode: .common)
             resetTimer = t
         }
+        updateOpenMenu()
     }
 
     // MARK: Menu
@@ -704,10 +989,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuDidClose(_ menu: NSMenu) { menuOpen = false }
 
+    var rowFont: NSFont { .monospacedDigitSystemFont(ofSize: NSFont.menuFont(ofSize: 0).pointSize, weight: .regular) }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         rows = [:]
         menuServices = store.visibleServices()
+        if menuServices.isEmpty {
+            menu.addItem(textRow(str(L("No usage data"), .systemFont(ofSize: 11, weight: .semibold), .secondaryLabelColor), top: 5, bottom: 3).item)
+            menu.addItem(textRow(str(L("Open Claude Code or Codex with a plan to see the limits here."), rowFont)).item)
+            menu.addItem(textRow(str(L("This item hides in a minute."), rowFont)).item)
+        }
         for key in menuServices {
             guard let s = sources.first(where: { $0.key == key }), let u = store.usage[key] else { continue }
             if !menu.items.isEmpty { menu.addItem(.separator()) }
@@ -740,7 +1032,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func info(_ label: String, _ l: Limit?) -> NSAttributedString {
         var text = "\(L(label)): \(pct(l))"
         if let r = l?.resets, r > Date() { text += " (\(resetPhrase(until: r)))" }
-        return str(text, .monospacedDigitSystemFont(ofSize: NSFont.menuFont(ofSize: 0).pointSize, weight: .regular))
+        return str(text, rowFont)
     }
 
     // On macOS 27 disabled items are dimmed even with an explicit color: a view does not highlight and stays readable

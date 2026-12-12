@@ -11,3 +11,6 @@
 "This removes the login item, the Claude Code status line linked by %@ and the cached data, then moves the app to the Trash." = "Cela supprime l'ouverture à la connexion, la ligne d'état de Claude Code liée par %@ et les données en cache, puis place l'app dans la corbeille.";
 "Move %@ to the Applications folder" = "Placez %@ dans le dossier Applications";
 "Drag %@.app to Applications and open it from there, so it can start on its own at every login." = "Faites glisser %@.app dans Applications et ouvrez-la depuis cet emplacement pour qu'elle démarre d'elle-même à chaque connexion.";
+"No usage data" = "Aucune donnée d'utilisation";
+"Open Claude Code or Codex with a plan to see the limits here." = "Ouvrez Claude Code ou Codex avec un forfait pour voir les limites ici.";
+"This item hides in a minute." = "Cet élément disparaîtra dans une minute.";

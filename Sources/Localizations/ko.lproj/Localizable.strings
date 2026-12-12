@@ -11,3 +11,6 @@
 "This removes the login item, the Claude Code status line linked by %@ and the cached data, then moves the app to the Trash." = "로그인 항목, %@이(가) 연결한 Claude Code 상태 표시줄과 캐시된 데이터를 제거한 다음 앱을 휴지통으로 이동합니다.";
 "Move %@ to the Applications folder" = "%@을(를) 응용 프로그램 폴더로 이동하십시오";
 "Drag %@.app to Applications and open it from there, so it can start on its own at every login." = "%@.app을 응용 프로그램으로 드래그한 다음 그곳에서 열면 로그인할 때마다 자동으로 시작됩니다.";
+"No usage data" = "사용량 데이터 없음";
+"Open Claude Code or Codex with a plan to see the limits here." = "요금제가 있는 Claude Code 또는 Codex를 열면 여기에 한도가 표시됩니다.";
+"This item hides in a minute." = "이 항목은 1분 후에 사라집니다.";

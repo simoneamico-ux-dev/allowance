@@ -1,31 +1,37 @@
 #!/bin/sh
 # DESIGN ---------------------------------------------------------------------
-# Claude Code status line: saves the usage limits to ~/.cache/ai-usage/claude.json
-# for Allowance and prints nothing, so the status line stays empty.
+# Claude Code status line: saves the usage limits this session sees to
+# ~/.cache/allowance/claude/<session>.json for Allowance and prints nothing, so
+# the status line stays empty.
 #
-# With several sessions open, each one knows the limits from its own last reply,
-# even hours old. I chose to let the most recent observation win: the age of a
-# reading is the last write time of the session transcript, and Allowance marks
-# the readings it fetches live as observed now. I rewrite the file only when the
-# numbers change, or at most every 5 minutes, so Allowance rarely wakes up.
+# I chose one file per session: each session knows the limits from its own last
+# reply, even hours old, and no two sessions ever compete for the same file.
+# The age of a reading is the last write time of the session transcript, and its
+# start time lets Allowance ignore sessions from before an account change.
+# Within a session I rewrite only when the numbers change, or every 5 minutes.
 # ----------------------------------------------------------------------------
 
 # jq ships in /usr/bin since macOS 15; without it I do nothing and Allowance still asks for the numbers every 2 minutes
 JQ=/usr/bin/jq
 [ -x "$JQ" ] || JQ=$(command -v jq) || exit 0
 in=$(cat)
-out="$HOME/.cache/ai-usage/claude.json"
-[ -s "$out" ] || { mkdir -p "${out%/*}"; echo '{}' > "$out"; }
+session=$(printf '%s' "$in" | "$JQ" -r '.session_id // empty' 2>/dev/null | tr -cd 'A-Za-z0-9-')
 transcript=$(printf '%s' "$in" | "$JQ" -r '.transcript_path // empty' 2>/dev/null)
+[ -n "$session" ] || exit 0
 seen=$(stat -f %m "$transcript" 2>/dev/null) || exit 0
-new=$(printf '%s' "$in" | "$JQ" -c --slurpfile old "$out" --argjson seen "$seen" '
+started=$(stat -f %B "$transcript" 2>/dev/null) || exit 0
+dir="$HOME/.cache/allowance/claude"
+out="$dir/$session.json"
+old="$out"
+[ -f "$out" ] || old=/dev/null
+new=$(printf '%s' "$in" | "$JQ" -c --slurpfile old "$old" --argjson seen "$seen" --argjson started "$started" '
   ($old[0] // {}) as $o
   | ((.rate_limits // {}) | {session: .five_hour, weekly: .seven_day} | with_entries(select(.value != null))) as $n
   | select($n | length > 0)
-  | select($seen > ($o.observed // 0))
-  | ($o * $n) as $m
+  | select($seen >= ($o.observed // 0))
   | (now | floor) as $now
-  | select(($m | del(.updated, .observed)) != ($o | del(.updated, .observed)) or $now - ($o.updated // 0) >= 300)
-  | $m + {updated: $now, observed: $seen}' 2>/dev/null) || exit 0
+  | select($n != ($o | del(.updated, .observed, .started)) or $now - ($o.updated // 0) >= 300)
+  | $n + {updated: $now, observed: $seen, started: $started}' 2>/dev/null) || exit 0
 [ -n "$new" ] || exit 0
+mkdir -p "$dir"
 printf '%s\n' "$new" > "$out.$$" && mv "$out.$$" "$out"
