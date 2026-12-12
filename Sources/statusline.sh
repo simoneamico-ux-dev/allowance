@@ -10,7 +10,9 @@
 # start time lets Allowance ignore sessions from before an account change. Its
 # folder, and the configuration the session runs with, say which Claude Code
 # configuration, and so which account, it is from.
-# Within a session I rewrite only when the numbers change, or every 5 minutes.
+# Within a session I rewrite only when the numbers change or the transcript moved
+# on by a minute: a session left idle writes nothing, so its numbers age as they
+# really do.
 # ----------------------------------------------------------------------------
 
 # jq ships in /usr/bin since macOS 15; without it I do nothing and Allowance still asks for the numbers every 2 minutes
@@ -34,9 +36,8 @@ new=$(printf '%s' "$in" | "$JQ" -c --slurpfile old "$old" --argjson seen "$seen"
   | ((.rate_limits // {}) | {session: .five_hour, weekly: .seven_day} | with_entries(select(.value != null))) as $n
   | select($n | length > 0)
   | select($seen >= ($o.observed // 0))
-  | (now | floor) as $now
-  | select($n != ($o | del(.updated, .observed, .started, .folder, .config)) or $now - ($o.updated // 0) >= 300)
-  | $n + {updated: $now, observed: $seen, started: $started, folder: $folder}
+  | select($n != ($o | del(.updated, .observed, .started, .folder, .config)) or $seen - ($o.observed // 0) >= 60)
+  | $n + {updated: $seen, observed: $seen, started: $started, folder: $folder}
     + (if $config == "" then {} else {config: $config} end)' 2>/dev/null) || exit 0
 [ -n "$new" ] || exit 0
 mkdir -p "$dir"

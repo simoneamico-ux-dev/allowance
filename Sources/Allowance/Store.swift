@@ -50,7 +50,8 @@ final class Store {
         readings.sort { ($0["observed"] as? Double ?? 0) > ($1["observed"] as? Double ?? 0) }
         guard let newest = readings.first else { usage[.claude] = nil; return }
         if newest["empty"] as? Bool == true { usage[.claude] = Usage(newest); return }
-        var merged: [String: Any] = ["updated": readings.compactMap { $0["updated"] as? Double }.max() ?? 0]
+        // Their age is the newest observation: a status line run alone, as Claude Code does for idle sessions, saw nothing new
+        var merged: [String: Any] = ["updated": readings.compactMap { $0["observed"] as? Double }.max() ?? 0]
         for key in ["session", "weekly"] {
             if let w = readings.first(where: { Limit($0[key]) != nil })?[key] { merged[key] = w }
         }

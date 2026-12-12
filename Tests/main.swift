@@ -751,6 +751,14 @@ sameSecond["started"] = fractional.rounded(.down) - 1
 writeJSON(sameSecond, to: claudeSessionsDir + "/same-second.json")
 store.reloadClaude()
 check(store.usage[.claude]?.session?.percent != 46, "a session started the second before the switch does not")
+for file in (try? fm.contentsOfDirectory(atPath: claudeSessionsDir)) ?? [] { try? fm.removeItem(atPath: claudeSessionsDir + "/" + file) }
+try? fm.removeItem(atPath: store.path(.claude))
+// An earlier status line stamped its idle session with the time it ran, ten minutes after its last reply
+writeJSON(["session": ["used_percentage": 30.0, "resets_at": t0 + 3600], "updated": now(), "observed": now() - 600, "started": now() - 900,
+           "config": baseHome], to: claudeSessionsDir + "/idle.json")
+store.reloadClaude()
+check(store.usage[.claude]?.session?.percent == 30 && store.age(.claude) > 590 && store.age(.claude) < 610,
+      "a status line run alone does not make old numbers fresh: their age is when they were seen")
 
 prefs.removePersistentDomain(forName: prefsDomain)
 print("\(passed) tests passed, \(failed) failed")
