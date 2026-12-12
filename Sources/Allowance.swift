@@ -351,10 +351,76 @@ func parseLive(_ r: [Int: [String: Any]]) -> Live {
 
 // MARK: - Claude
 
+enum ConfigValue {
+    case object([String: Any]), null, missing, unreadable
+}
+
+/*
+ * ~/.claude.json grows with project history and can pass 10 MB, so I do not
+ * build the whole tree: one pass tracks strings and nesting, finds the key at the
+ * top level and parses only its value. A document that does not close is being
+ * rewritten, so a key it lacks is unreadable rather than missing.
+ */
+func topLevelValue(_ key: String, in data: Data) -> ConfigValue {
+    let needle = Array(key.utf8)
+    return data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> ConfigValue in
+        let b = raw.bindMemory(to: UInt8.self), n = b.count
+        func blank(_ c: UInt8) -> Bool { c == 0x20 || c == 0x0A || c == 0x0D || c == 0x09 }
+        // From an opening quote to just past its closing quote, stepping over escapes
+        func skipString(_ start: Int) -> Int {
+            var j = start + 1
+            while j < n {
+                if b[j] == 0x5C { j += 2; continue }
+                if b[j] == 0x22 { return j + 1 }
+                j += 1
+            }
+            return n
+        }
+        var i = 0, depth = 0, sawRoot = false
+        while i < n {
+            let c = b[i]
+            if c == 0x22 {
+                let end = skipString(i)
+                if depth == 1, end - i - 2 == needle.count, (0..<needle.count).allSatisfy({ b[i + 1 + $0] == needle[$0] }) {
+                    var j = end
+                    while j < n, blank(b[j]) { j += 1 }
+                    // Only a string followed by a colon is a key; the same text as a value is not
+                    if j < n, b[j] == 0x3A {
+                        j += 1
+                        while j < n, blank(b[j]) { j += 1 }
+                        if j + 4 <= n, Array(b[j..<(j + 4)]) == Array("null".utf8) { return .null }
+                        guard j < n, b[j] == 0x7B else { return .unreadable }
+                        var k = j, d = 0
+                        while k < n {
+                            if b[k] == 0x22 { k = skipString(k); continue }
+                            if b[k] == 0x7B { d += 1 } else if b[k] == 0x7D { d -= 1; if d == 0 { break } }
+                            k += 1
+                        }
+                        guard k < n, let object = (try? JSONSerialization.jsonObject(with: Data(b[j...k]))) as? [String: Any] else { return .unreadable }
+                        return .object(object)
+                    }
+                }
+                i = end
+                continue
+            }
+            if c == 0x7B || c == 0x5B { depth += 1; sawRoot = true } else if c == 0x7D || c == 0x5D { depth -= 1 }
+            i += 1
+        }
+        return sawRoot && depth == 0 ? .missing : .unreadable
+    }
+}
+
 // readable is false while Claude Code is rewriting the file: that must not look like a sign out
 func claudeAccount() -> (readable: Bool, id: String?) {
-    guard let j = readJSON(claudeConfig) else { return (false, nil) }
-    return (true, (j["oauthAccount"] as? [String: Any])?["accountUuid"] as? String)
+    let fm = FileManager.default
+    guard fm.fileExists(atPath: claudeConfig) else { return (true, nil) }
+    guard let size = (try? fm.attributesOfItem(atPath: claudeConfig))?[.size] as? NSNumber, size.intValue <= 64_000_000,
+          let data = fm.contents(atPath: claudeConfig) else { return (false, nil) }
+    switch topLevelValue("oauthAccount", in: data) {
+    case let .object(account): return (true, account["accountUuid"] as? String)
+    case .null, .missing: return (true, nil)
+    case .unreadable: return (false, nil)
+    }
 }
 
 func fetchClaudeLive(_ tools: Tools, _ done: @escaping (Live) -> Void) {

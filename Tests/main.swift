@@ -115,6 +115,26 @@ check(fillWidth(0, track: 20) == 0 && fillWidth(0.5, track: 20) == 1.5 && fillWi
 let almost = Limit(["used_percentage": 89.6, "resets_at": t0 + 3600])
 check(pct(almost) == "90%" && color(almost) == .systemRed, "the red threshold matches the rounded digits")
 
+// MARK: - Claude account
+
+func config(_ text: String) { try! text.write(toFile: claudeConfig, atomically: true, encoding: .utf8) }
+config(#"{"a":1,"oauthAccount":{"accountUuid":"U1","x":{"y":"}"}},"b":[1,{"c":"{"}]}"#)
+check(claudeAccount().readable && claudeAccount().id == "U1", "the account is read from the top level object, braces inside strings included")
+config(#"{"note":"say \"oauthAccount\": {\"accountUuid\":\"FAKE\"}","oauthAccount":{"accountUuid":"REAL"}}"#)
+check(claudeAccount().id == "REAL", "the same text inside another string is not mistaken for the key")
+config(#"{"path":"C:\\","oauthAccount":{"accountUuid":"U2"}}"#)
+check(claudeAccount().id == "U2", "an escaped backslash before a closing quote ends the string")
+config(#"{"projects":{"p":{"oauthAccount":{"accountUuid":"NESTED"}}}}"#)
+check(claudeAccount() == (true, nil), "a nested key with the same name is not the account")
+config(#"{"oauthAccount":null,"x":1}"#)
+check(claudeAccount() == (true, nil), "a null account means signed out")
+config(#"{"a":1,"projects":{"x":"y""#)
+check(claudeAccount().readable == false, "a document that does not close is being rewritten, not signed out")
+config("{\"history\":\"" + String(repeating: "x", count: 6_000_000) + "\",\"oauthAccount\":{\"accountUuid\":\"BIG\"}}")
+check(claudeAccount().id == "BIG", "a configuration larger than the old 5 MB limit is still read")
+try? fm.removeItem(atPath: claudeConfig)
+check(claudeAccount() == (true, nil), "no configuration at all means signed out")
+
 // MARK: - Running tools
 
 func runTool(_ exe: String, _ args: [String], deadline: TimeInterval) -> (data: Data, status: Int32?, seconds: Double)? {
