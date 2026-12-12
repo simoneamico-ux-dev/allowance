@@ -135,6 +135,16 @@ check(claudeAccount().id == "BIG", "a configuration larger than the old 5 MB lim
 try? fm.removeItem(atPath: claudeConfig)
 check(claudeAccount() == (true, nil), "no configuration at all means signed out")
 
+// MARK: - Finding the tools
+
+let localClaude = home + "/.claude/local/claude"
+try? fm.createDirectory(atPath: home + "/.claude/local", withIntermediateDirectories: true)
+fm.createFile(atPath: localClaude, contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755])
+check(toolPath(localClaude) == localClaude, "a plain path to an executable is accepted")
+check(toolPath("alias claude='\(localClaude)'") == localClaude && toolPath("alias claude=\(localClaude)") == localClaude, "an alias to an executable is followed, quoted or not")
+check(toolPath("~/.claude/local/claude") == localClaude, "a path starting with the home folder is expanded")
+check(toolPath("alias claude='claude --model opus'") == nil && toolPath("") == nil && toolPath("claude: not found") == nil, "an alias with arguments or an empty answer is not a tool")
+
 // MARK: - Running tools
 
 func runTool(_ exe: String, _ args: [String], deadline: TimeInterval) -> (data: Data, status: Int32?, seconds: Double)? {

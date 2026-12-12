@@ -226,6 +226,20 @@ final class ToolRun: @unchecked Sendable {
     }
 }
 
+// `command -v` answers with a path, or for an alias with its definition: only a plain path to an executable counts
+func toolPath<S: StringProtocol>(_ answer: S) -> String? {
+    var value = String(answer).trimmingCharacters(in: .whitespaces)
+    if value.hasPrefix("alias ") {
+        guard let eq = value.firstIndex(of: "=") else { return nil }
+        value = String(value[value.index(after: eq)...])
+        if value.count >= 2, let quote = value.first, quote == "'" || quote == "\"", value.last == quote {
+            value = String(value.dropFirst().dropLast())
+        }
+    }
+    if value.hasPrefix("~/") { value = home + value.dropFirst(1) }
+    return value.hasPrefix("/") && FileManager.default.isExecutableFile(atPath: value) ? value : nil
+}
+
 /*
  * A login item starts with a bare PATH, so tools installed through Homebrew, npm
  * or a version manager would not be found. I ask the user's shell once, with a
@@ -238,11 +252,12 @@ func resolveTools(_ done: @escaping (Tools) -> Void) {
         var tools = Tools(path: "\(home)/.local/bin:\(home)/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
         for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
             if line.hasPrefix("@path=/") { tools.path = String(line.dropFirst(6)) }
-            if line.hasPrefix("@claude=/") { tools.claude = String(line.dropFirst(8)) }
-            if line.hasPrefix("@codex=/") { tools.codex = String(line.dropFirst(7)) }
+            if line.hasPrefix("@claude=") { tools.claude = toolPath(line.dropFirst(8)) }
+            if line.hasPrefix("@codex=") { tools.codex = toolPath(line.dropFirst(7)) }
         }
         let fm = FileManager.default
-        let folders = [home + "/.local/bin", home + "/.npm-global/bin", "/opt/homebrew/bin", "/usr/local/bin"]
+        // ~/.claude/local is where Claude Code's own local installer puts the binary
+        let folders = [home + "/.claude/local", home + "/.local/bin", home + "/.npm-global/bin", "/opt/homebrew/bin", "/usr/local/bin"]
         if tools.claude == nil { tools.claude = folders.map { $0 + "/claude" }.first { fm.isExecutableFile(atPath: $0) } }
         if tools.codex == nil { tools.codex = folders.map { $0 + "/codex" }.first { fm.isExecutableFile(atPath: $0) } }
         if fm.isExecutableFile(atPath: codexNative) { tools.codex = codexNative }
