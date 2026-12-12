@@ -1,8 +1,8 @@
 /* DESIGN ------------------------------------------------------------------
  * Allowance shows the Claude and Codex usage limits in the menu bar: for each
  * service its logo, the 5 hour window on top and the weekly window below, each
- * with a small bar and the percentage; a bar in its last tenth takes the accent
- * color of the system.
+ * with a small bar and the percentage; a bar in its last tenth takes the color
+ * of its service in the app icon.
  *
  * I chose never to handle credentials. I ask the tools themselves for the
  * numbers (`claude -p "/usage"` and `codex app-server`), which also see usage
@@ -75,7 +75,9 @@ func canonical(_ path: String) -> String {
     return String(cString: resolved)
 }
 
-let sources = [(key: "claude", name: "Claude", symbol: "✳︎"), (key: "codex", name: "Codex", symbol: "◎")]
+// The colors of the two rings of the app icon (Tools/appicon.swift): Claude outside in terracotta, Codex inside in blue
+let sources = [(key: "claude", name: "Claude", symbol: "✳︎", color: NSColor(srgbRed: 0.851, green: 0.467, blue: 0.341, alpha: 1)),
+               (key: "codex", name: "Codex", symbol: "◎", color: NSColor(srgbRed: 0.33, green: 0.38, blue: 1.0, alpha: 1))]
 
 // Tests swap in a suite of their own, so they never touch the app's real preferences
 var prefs = UserDefaults.standard
@@ -805,15 +807,13 @@ func rounded(_ l: Limit?) -> Int? { l.map { Int(min($0.used, 999).rounded()) } }
 func pct(_ l: Limit?) -> String { rounded(l).map { "\($0)%" } ?? "–" }
 
 /*
- * A bar in its last tenth takes the accent the user picked for the whole system,
- * a calm cue rather than an alarm; the digits stay black or white, readable on
- * any bar. Graphite, the choice of who wants no color, keeps it monochrome. The
- * threshold reads the rounded number, so the cue always matches the digits.
+ * A bar in its last tenth takes the color of its service in the app icon, so the
+ * menu bar speaks the language of the icon and tells at a glance which service is
+ * close to its limit: a calm cue rather than an alarm. The digits stay black or
+ * white, readable on any bar. The threshold reads the rounded number, so the cue
+ * always matches the digits.
  */
-func fillColor(_ l: Limit?, accent: NSColor = .controlAccentColor) -> NSColor {
-    guard (rounded(l) ?? 0) >= 90, let rgb = accent.usingColorSpace(.sRGB), rgb.saturationComponent > 0.2 else { return .labelColor }
-    return accent
-}
+func fillColor(_ l: Limit?, service color: NSColor) -> NSColor { (rounded(l) ?? 0) >= 90 ? color : .labelColor }
 
 // The empty part reads like the body of the battery: a white veil needs more weight on a dark bar than a black one on a light bar
 let trackColor = NSColor(name: nil) { appearance in
@@ -851,6 +851,7 @@ func fillWidth(_ used: Double, track: CGFloat) -> CGFloat {
 struct Shown {
     let icon: NSImage?, symbol: String, usage: Usage
     var current = true
+    var color: NSColor = .labelColor
 }
 
 // Colors resolve on every draw, so the item follows a light or dark menu bar on its own
@@ -895,7 +896,7 @@ func barImage(_ list: [Shown]) -> NSImage {
                     var fill = track
                     fill.size.width = fillWidth(used, track: barW)
                     let radius = min(2, fill.width / 2)
-                    fillColor(l).setFill()
+                    fillColor(l, service: s.color).setFill()
                     NSBezierPath(roundedRect: fill, xRadius: radius, yRadius: radius).fill()
                 }
                 let t = str(pct(l), font)
@@ -1444,7 +1445,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if store.visibleServices().isEmpty { neutralUntil = Date().addingTimeInterval(60) }
         }
         let shown = sources.compactMap { s in
-            store.usage[s.key].flatMap { $0.visible ? Shown(icon: icons[s.key], symbol: s.symbol, usage: $0, current: current(s.key)) : nil }
+            store.usage[s.key].flatMap {
+                $0.visible ? Shown(icon: icons[s.key], symbol: s.symbol, usage: $0, current: current(s.key), color: s.color) : nil
+            }
         }
         let neutral = shown.isEmpty && (isChecking || neutralUntil > Date())
         // The status line rewrites its files often: I redraw only when what you see changes

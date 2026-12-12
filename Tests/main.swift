@@ -127,9 +127,9 @@ check(Limit(["used_percentage": 42, "resets_at": t0 + 1000 * 86400])?.resets == 
 check(fillWidth(16, track: 20) == 3.2 && fillWidth(40, track: 20) == 8 && fillWidth(72, track: 20) == 14.4, "the bar fill is proportional to the percentage")
 check(fillWidth(0, track: 20) == 0 && fillWidth(0.5, track: 20) == 1.5 && fillWidth(250, track: 20) == 20, "an empty bar stays empty, a tiny value stays visible, overflow is capped")
 let almost = Limit(["used_percentage": 89.6, "resets_at": t0 + 3600]), below = Limit(["used_percentage": 89.4, "resets_at": t0 + 3600])
-check(pct(almost) == "90%" && fillColor(almost, accent: .systemBlue) == .systemBlue && fillColor(below, accent: .systemBlue) == .labelColor,
-      "a bar takes the accent from the rounded 90%, so the color matches the digits")
-check(fillColor(almost, accent: .systemGray) == .labelColor, "with the graphite accent the bar stays monochrome")
+let claudeColor = sources[0].color
+check(pct(almost) == "90%" && fillColor(almost, service: claudeColor) == claudeColor && fillColor(below, service: claudeColor) == .labelColor,
+      "a bar takes its service color from the rounded 90%, so the color matches the digits")
 func alpha(of color: NSColor, in name: NSAppearance.Name) -> CGFloat {
     var alpha: CGFloat = 0
     NSAppearance(named: name)!.performAsCurrentDrawingAppearance { alpha = color.usingColorSpace(.sRGB)!.alphaComponent }
