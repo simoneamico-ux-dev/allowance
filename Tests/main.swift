@@ -165,6 +165,16 @@ let answer = toolsFromShell("Welcome!\n@path=/opt/bin:/usr/bin\n@claude=\n@codex
 check(answer.path == "/opt/bin:/usr/bin" && answer.homes.claude == "/Users/x/.claude-work/" && answer.homes.codex == nil,
       "the shell's configuration folders are read as written, and a relative folder is ignored")
 check(toolsFromShell("@claudehome=\n@codexhome=\n").homes == Homes(), "unset configuration folders mean the default ones")
+let npmPackage = home + "/npm/lib/node_modules/@openai/codex"
+let nativeBinary = npmPackage + "/node_modules/@openai/codex-\(codexPlatform)/bin/codex"
+for file in [npmPackage + "/bin/codex.js", nativeBinary] {
+    try! fm.createDirectory(atPath: (file as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+    fm.createFile(atPath: file, contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755])
+}
+try! fm.createDirectory(atPath: home + "/npm/bin", withIntermediateDirectories: true)
+try! fm.createSymbolicLink(atPath: home + "/npm/bin/codex", withDestinationPath: "../lib/node_modules/@openai/codex/bin/codex.js")
+check(nativeCodex(for: home + "/npm/bin/codex") == canonical(nativeBinary), "the npm wrapper leads to the native binary of its own package, wherever npm lives")
+check(nativeCodex(for: localClaude) == nil, "any other executable is used as it is")
 
 // MARK: - Running tools
 

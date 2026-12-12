@@ -43,13 +43,11 @@ let scriptSuffix = "/Allowance.app/Contents/Resources/statusline.sh"
 let maxFileSize = 5_000_000
 let maxToolOutput = 4_000_000
 
-// The native binary costs half as much as the Node wrapper
 #if arch(arm64)
 let codexPlatform = "darwin-arm64/vendor/aarch64-apple-darwin"
 #else
 let codexPlatform = "darwin-x64/vendor/x86_64-apple-darwin"
 #endif
-let codexNative = home + "/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-\(codexPlatform)/bin/codex"
 
 /*
  * CLAUDE_CONFIG_DIR and CODEX_HOME move settings, login and logs elsewhere. I
@@ -270,6 +268,15 @@ func toolPath<S: StringProtocol>(_ answer: S) -> String? {
     return value.hasPrefix("/") && FileManager.default.isExecutableFile(atPath: value) ? value : nil
 }
 
+// The npm package starts Node only to launch the native binary it ships: calling that binary costs half as much
+func nativeCodex(for wrapper: String) -> String? {
+    let real = canonical(wrapper)
+    guard real.hasSuffix("/@openai/codex/bin/codex.js") else { return nil }
+    let package = URL(fileURLWithPath: real).deletingLastPathComponent().deletingLastPathComponent().path
+    let native = package + "/node_modules/@openai/codex-\(codexPlatform)/bin/codex"
+    return FileManager.default.isExecutableFile(atPath: native) ? native : nil
+}
+
 // One "@name=value" line per answer; whatever else the shell prints on startup is ignored
 func toolsFromShell(_ output: String) -> Tools {
     var tools = Tools(path: "\(home)/.local/bin:\(home)/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
@@ -305,7 +312,7 @@ func resolveTools(_ done: @escaping (Tools) -> Void) {
         let folders = [home + "/.claude/local", home + "/.local/bin", home + "/.npm-global/bin", "/opt/homebrew/bin", "/usr/local/bin"]
         if tools.claude == nil { tools.claude = folders.map { $0 + "/claude" }.first { fm.isExecutableFile(atPath: $0) } }
         if tools.codex == nil { tools.codex = folders.map { $0 + "/codex" }.first { fm.isExecutableFile(atPath: $0) } }
-        if fm.isExecutableFile(atPath: codexNative) { tools.codex = codexNative }
+        if let found = tools.codex, let native = nativeCodex(for: found) { tools.codex = native }
         done(tools)
     }
     let run = ToolRun(shell, ["-ilc", shellProbe], environment: ["PATH": "/usr/bin:/bin"]) { data, _ in finish(data) }
