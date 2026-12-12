@@ -54,17 +54,20 @@ let codexNative = home + "/.npm-global/lib/node_modules/@openai/codex/node_modul
 /*
  * CLAUDE_CONFIG_DIR and CODEX_HOME move settings, login and logs elsewhere. I
  * follow the folders a new terminal would use, read from the login shell with
- * PATH; nil means the default one.
+ * PATH; nil means the default one. The tools get each value exactly as the shell
+ * has it, since a tool may derive names from the very string; my own paths use
+ * it tidied up.
  */
 struct Homes: Equatable {
     var claude: String?
     var codex: String?
 }
 var homes = Homes()
-var claudeHome: String { homes.claude ?? home + "/.claude" }
-var claudeConfig: String { homes.claude.map { $0 + "/.claude.json" } ?? home + "/.claude.json" }
+func tidy(_ path: String) -> String { URL(fileURLWithPath: path).standardized.path }
+var claudeHome: String { homes.claude.map(tidy) ?? home + "/.claude" }
+var claudeConfig: String { homes.claude.map { tidy($0) + "/.claude.json" } ?? home + "/.claude.json" }
 var claudeSettings: String { claudeHome + "/settings.json" }
-var codexDir: String { (homes.codex ?? home + "/.codex") + "/sessions" }
+var codexDir: String { (homes.codex.map(tidy) ?? home + "/.codex") + "/sessions" }
 
 // Physical path, so a folder reached through a symlink still matches; one that does not exist stays as written
 func canonical(_ path: String) -> String {
@@ -271,7 +274,7 @@ func toolPath<S: StringProtocol>(_ answer: S) -> String? {
 func toolsFromShell(_ output: String) -> Tools {
     var tools = Tools(path: "\(home)/.local/bin:\(home)/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
     // Claude Code refuses a relative configuration folder, so only an absolute one counts
-    let folder = { (s: Substring) in s.hasPrefix("/") ? URL(fileURLWithPath: String(s)).standardized.path : nil }
+    let folder = { (s: Substring) in s.hasPrefix("/") ? String(s) : nil }
     for line in output.split(separator: "\n") {
         if line.hasPrefix("@path=/") { tools.path = String(line.dropFirst(6)) }
         if line.hasPrefix("@claude=") { tools.claude = toolPath(line.dropFirst(8)) }

@@ -162,8 +162,8 @@ check(toolPath("alias claude='\(localClaude)'") == localClaude && toolPath("alia
 check(toolPath("~/.claude/local/claude") == localClaude, "a path starting with the home folder is expanded")
 check(toolPath("alias claude='claude --model opus'") == nil && toolPath("") == nil && toolPath("claude: not found") == nil, "an alias with arguments or an empty answer is not a tool")
 let answer = toolsFromShell("Welcome!\n@path=/opt/bin:/usr/bin\n@claude=\n@codex=\n@claudehome=/Users/x/.claude-work/\n@codexhome=work/codex\n")
-check(answer.path == "/opt/bin:/usr/bin" && answer.homes.claude == "/Users/x/.claude-work" && answer.homes.codex == nil,
-      "the shell's configuration folders are read, a trailing slash dropped and a relative folder ignored")
+check(answer.path == "/opt/bin:/usr/bin" && answer.homes.claude == "/Users/x/.claude-work/" && answer.homes.codex == nil,
+      "the shell's configuration folders are read as written, and a relative folder is ignored")
 check(toolsFromShell("@claudehome=\n@codexhome=\n").homes == Homes(), "unset configuration folders mean the default ones")
 
 // MARK: - Running tools
@@ -188,9 +188,9 @@ try? broken.fileHandleForReading.close()
 check((try? broken.fileHandleForWriting.write(contentsOf: Data("x".utf8))) == nil, "a write to a tool that already exited fails instead of killing the app")
 setenv("CODEX_HOME", "/inherited/codex", 1)
 let seenByTool = runTool("/bin/sh", ["-c", #"printf '%s|%s' "${CLAUDE_CONFIG_DIR-unset}" "${CODEX_HOME-unset}""#], deadline: 5,
-                         environment: Tools(homes: Homes(claude: "/x/claude", codex: nil)).environment)
-check(seenByTool.map { String(decoding: $0.data, as: UTF8.self) == "/x/claude|unset" } ?? false,
-      "tools get the followed folders, and an unset one is removed even when Allowance inherited it")
+                         environment: Tools(homes: Homes(claude: "/x/claude/", codex: nil)).environment)
+check(seenByTool.map { String(decoding: $0.data, as: UTF8.self) == "/x/claude/|unset" } ?? false,
+      "tools get the followed folders exactly as the shell has them, and an unset one is removed even when Allowance inherited it")
 unsetenv("CODEX_HOME")
 
 // MARK: - Codex replies
@@ -413,9 +413,9 @@ check(settings() == original, "a file changed by someone else meanwhile is not o
 let moved = home + "/claude-work"
 let defaultSettings = home + "/.claude/settings.json", movedSettings = moved + "/settings.json"
 try! fm.createDirectory(atPath: moved + "/projects/p", withIntermediateDirectories: true)
-homes = Homes(claude: moved, codex: home + "/codex-work")
+homes = Homes(claude: moved + "/", codex: home + "/codex-work/")
 check(claudeConfig == moved + "/.claude.json" && claudeSettings == movedSettings && codexDir == home + "/codex-work/sessions",
-      "a moved configuration takes the account file, the settings and the Codex logs with it")
+      "a moved configuration takes the account file, the settings and the Codex logs with it, written tidily")
 config(#"{"oauthAccount":{"accountUuid":"WORK"}}"#)
 check(claudeAccount().id == "WORK", "the account is read from the moved configuration")
 
