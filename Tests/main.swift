@@ -3,9 +3,9 @@
  * snapshots per session, account switches, edits to the Claude Code settings and
  * configurations moved with CLAUDE_CONFIG_DIR or CODEX_HOME.
  *
- * I chose dependency-free tests compiled together with Allowance.swift. They run
- * only inside a temporary folder (ALLOWANCE_HOME, set by run.sh) and refuse to
- * start otherwise, so they can never touch real data. Every case comes from a
+ * I chose dependency-free tests compiled together with the app's sources. They
+ * run only inside a temporary folder (ALLOWANCE_HOME, set by run.sh) and refuse
+ * to start otherwise, so they can never touch real data. Every case comes from a
  * behavior actually observed or from a failure found in review.
  * ------------------------------------------------------------------------- */
 
@@ -294,6 +294,9 @@ check(answer.answered && !toolsFromShell("@path=/usr/bin\n@claude=\n@codex=\n@cl
       "an answer cut off before the last line is incomplete")
 check(toolsFromShell("@path=/usr/bin\n@foo=bar\n@claude=\n@codex=\n@claudehome=\n@codexhome=\n").answered,
       "a line of the user's own profile that looks like mine does not spoil the answer")
+let twice = toolsFromShell("@path=bin\n@claudehome=/first\n@claudehome=/x/a=b\n")
+check(twice.path.hasPrefix(home + "/.local/bin:") && twice.homes.claude == "/x/a=b",
+      "a relative PATH keeps the usual folders, and the last answer wins, an equals sign in it included")
 prefs.removeObject(forKey: "homesKnown")
 check(savedHomes() == nil, "no folders are known before a complete answer")
 saveHomes(Homes(claude: "/x/work/", codex: nil))
@@ -485,10 +488,12 @@ session("before-switch", 90, 90, observed: now() + 50, started: t0 - 1000)
 store.reloadClaude()
 check(store.usage[.claude]?.session?.percent == 3, "a session started before the account switch is ignored")
 
+// A session of the same account, older than the reports, still holds numbers
+session("b-running", 40, 50, observed: now() - 5, started: now())
 store.apply(.noLimits(account: "B"), to: .claude)
 check(store.usage[.claude]?.visible == true, "first report without limits: still visible")
 store.apply(.noLimits(account: "B"), to: .claude)
-check(store.usage[.claude]?.visible == false, "second report without limits: hidden")
+check(store.usage[.claude]?.visible == false, "second report without limits: hidden, the account's older snapshots included")
 store.apply(.limits(windows(5, 6).merging(["updated": now()]) { $1 }, account: "B"), to: .claude)
 check(store.usage[.claude]?.visible == true, "limits again: shown again")
 store.apply(.noLimits(account: nil), to: .claude)
@@ -527,6 +532,11 @@ check(store.usage[.codex]?.visible == true, "an account read without numbers als
 store.apply(.limits(windows(3, 4).merging(["updated": now()]) { $1 }, account: "Y"), to: .codex)
 store.apply(.noLimits(account: "Z"), to: .codex)
 check(store.usage[.codex]?.visible == false && store.cutoff(.codex) > 0, "another account without limits: hidden at once, with a cutoff")
+var hiddenRecord = readJSON(store.path(.codex))!
+hiddenRecord["accountSince"] = t0 - 1000
+writeJSON(hiddenRecord, to: store.path(.codex))
+store.apply(.limits(windows(3, 4).merging(["updated": now()]) { $1 }, account: "W"), to: .codex)
+check(store.cutoff(.codex) >= t0, "a hidden service still knows its account, so the next switch sets a cutoff too")
 
 for file in (try? fm.contentsOfDirectory(atPath: claudeSessionsDir)) ?? [] { try? fm.removeItem(atPath: claudeSessionsDir + "/" + file) }
 try? fm.removeItem(atPath: store.path(.claude))
@@ -551,6 +561,9 @@ func settings() -> String { (try? String(contentsOfFile: claudeSettings, encodin
 func statusCommand() -> String? { ((readJSON(claudeSettings) ?? [:])["statusLine"] as? [String: Any])?["command"] as? String }
 func write(_ text: String) { try! text.write(toFile: claudeSettings, atomically: true, encoding: .utf8) }
 func fresh() { prefs.removeObject(forKey: "statusLineSettings") }
+// The app only ever unlinks everywhere at once; one file at a time keeps these cases apart
+@discardableResult
+func unlinkStatusLine(_ path: String = claudeSettings) -> Bool { unlink([path]) }
 
 try? fm.removeItem(atPath: claudeSettings)
 fresh(); linkStatusLine(script)
@@ -690,6 +703,7 @@ func snapshot(_ name: String, _ s: Double, config: String?, folder: String?, obs
     store.reloadClaude()
 }
 let workHome = canonical(moved), baseHome = canonical(home + "/.claude"), otherHome = canonical(home) + "/claude-work-old"
+check(canonical(home + "/not-yet") == home + "/not-yet", "a folder that does not exist yet keeps the path as written")
 snapshot("work", 21, config: workHome, folder: workHome + "/projects/p", observed: now() - 50)
 check(store.usage[.claude]?.session?.percent == 21, "a session of the followed configuration counts")
 snapshot("personal", 64, config: baseHome, folder: baseHome + "/projects/p", observed: now() - 40)
@@ -698,6 +712,8 @@ snapshot("lookalike", 88, config: otherHome, folder: otherHome + "/projects/p", 
 check(store.usage[.claude]?.session?.percent == 21, "a configuration whose name starts like the followed one is still another one")
 snapshot("unknown-config", 45, config: nil, folder: workHome + "/projects/p", observed: now() - 20)
 check(store.usage[.claude]?.session?.percent == 45, "a transcript in the followed folder is enough when the configuration is unknown")
+snapshot("lookalike-folder", 47, config: nil, folder: otherHome + "/projects/p", observed: now() - 18)
+check(store.usage[.claude]?.session?.percent == 45, "a transcript in a folder whose name starts like the followed one is not")
 snapshot("transcripts-moved", 52, config: workHome, folder: canonical(home) + "/elsewhere/p", observed: now() - 10)
 check(store.usage[.claude]?.session?.percent == 52, "running with the followed configuration is enough, wherever the transcript lives")
 snapshot("nested", 61, config: workHome + "/nested", folder: workHome + "/nested/projects/p", observed: now() - 8)
@@ -712,9 +728,13 @@ check(store.usage[.claude]?.session?.percent == 33, "a snapshot from an earlier 
 snapshot("from-the-future", 99, config: baseHome, folder: baseHome + "/projects/p", observed: now() + 3600)
 check(store.usage[.claude]?.session?.percent == 33, "a reading dated in the future never outranks the present")
 snapshot("far-future", 98, config: baseHome, folder: baseHome + "/projects/p", observed: now() + 3 * 86400)
+snapshot("week-old", 12, config: baseHome, folder: baseHome + "/projects/p", observed: now() - 7 * 86400)
+snapshot("too-old", 13, config: baseHome, folder: baseHome + "/projects/p", observed: now() - 9 * 86400)
 store.pruneSessions()
 check(!fm.fileExists(atPath: claudeSessionsDir + "/far-future.json") && fm.fileExists(atPath: claudeSessionsDir + "/from-the-future.json"),
       "a reading days in the future is removed, a slightly early one waits")
+check(!fm.fileExists(atPath: claudeSessionsDir + "/too-old.json") && fm.fileExists(atPath: claudeSessionsDir + "/week-old.json"),
+      "a snapshot is removed after eight days, a week old one stays")
 writeJSON(["accountSince": now() + 3600, "observed": now() - 100, "updated": now() - 100], to: store.path(.claude))
 writeJSON(["session": ["used_percentage": 44.0, "resets_at": t0 + 3600], "updated": now(), "observed": now() + 2, "started": now() + 1,
            "config": baseHome], to: claudeSessionsDir + "/after-clock-fix.json")

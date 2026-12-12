@@ -33,7 +33,7 @@ func topLevelValue(_ key: String, in data: Data) -> ConfigValue {
             }
             return n
         }
-        var i = 0, depth = 0, sawRoot = false
+        var i = 0, depth = 0
         while i < n, blank(b[i]) { i += 1 }
         // Only an object can be the configuration; anything else is a file being written or replaced
         guard i < n, b[i] == 0x7B else { return .unreadable }
@@ -64,10 +64,10 @@ func topLevelValue(_ key: String, in data: Data) -> ConfigValue {
                 i = end
                 continue
             }
-            if c == 0x7B || c == 0x5B { depth += 1; sawRoot = true } else if c == 0x7D || c == 0x5D { depth -= 1 }
+            if c == 0x7B || c == 0x5B { depth += 1 } else if c == 0x7D || c == 0x5D { depth -= 1 }
             i += 1
         }
-        return sawRoot && depth == 0 ? .absent : .unreadable
+        return depth == 0 ? .absent : .unreadable
     }
 }
 

@@ -9,8 +9,8 @@ import Foundation
 
 final class Store {
     var usage: [Service: Usage] = [:]
-    // Reports in a row for one account: any other outcome, or another account, starts over
-    var noLimitStreak: [Service: (account: String?, count: Int)] = [:]
+    // The account of the last answer, when that answer reported no limits
+    var noLimitsBefore: [Service: String] = [:]
 
     func path(_ service: Service) -> String { cacheDir + "/\(service.rawValue).json" }
 
@@ -37,30 +37,15 @@ final class Store {
      * Claude readings come from my live file and from one snapshot per Claude Code
      * session. The newest observation wins, and a window it lacks comes from the
      * next newest reading that has it. An explicit "no limits" from the live check
-     * wins outright, so a signed out service stays hidden. A configuration copied
-     * with my status line inside writes here too, so a snapshot counts only when
-     * the configuration its session runs with is exactly the followed one; without
-     * that, when its transcript lives inside it; without either, written by an
-     * earlier build, only for the default configuration. A reading dated in the
+     * wins outright, so a signed out service stays hidden. A reading dated in the
      * future, left by a clock that ran ahead, never outranks the present.
      */
     func reloadClaude() {
-        let live = readJSON(path(.claude))
         // stat gives whole seconds, so a session started in the very second of a switch still counts
         let since = cutoff(.claude).rounded(.down), latest = now() + 300
         let followed = canonical(claudeHome)
-        var readings = live.map { [$0] } ?? []
-        let files = (try? FileManager.default.contentsOfDirectory(atPath: claudeSessionsDir)) ?? []
-        for file in files where file.hasSuffix(".json") {
-            guard let j = readJSON(claudeSessionsDir + "/" + file), (j["started"] as? Double ?? 0) >= since else { continue }
-            let belongs: Bool
-            switch (j["config"] as? String, j["folder"] as? String) {
-            case let (config?, _): belongs = config == followed
-            case let (nil, folder?): belongs = (folder + "/").hasPrefix(followed + "/")
-            case (nil, nil): belongs = homes.claude == nil
-            }
-            if belongs { readings.append(j) }
-        }
+        var readings = readJSON(path(.claude)).map { [$0] } ?? []
+        readings += snapshots().compactMap(readJSON).filter { ($0["started"] as? Double ?? 0) >= since && belongs($0, to: followed) }
         readings.removeAll { ($0["observed"] as? Double ?? 0) > latest }
         readings.sort { ($0["observed"] as? Double ?? 0) > ($1["observed"] as? Double ?? 0) }
         guard let newest = readings.first else { usage[.claude] = nil; return }
@@ -72,12 +57,30 @@ final class Store {
         usage[.claude] = Usage(merged)
     }
 
+    /*
+     * A configuration copied with my status line inside writes here too, so a
+     * snapshot counts only when the configuration its session runs with is exactly
+     * the followed one; without that, when its transcript lives inside it; without
+     * either, written by an earlier build, only for the default configuration.
+     */
+    func belongs(_ snapshot: [String: Any], to followed: String) -> Bool {
+        switch (snapshot["config"] as? String, snapshot["folder"] as? String) {
+        case let (config?, _): return config == followed
+        case let (nil, folder?): return (folder + "/").hasPrefix(followed + "/")
+        case (nil, nil): return homes.claude == nil
+        }
+    }
+
+    // One file per Claude Code session, written by my status line
+    func snapshots() -> [String] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: claudeSessionsDir)) ?? []
+        return names.filter { $0.hasSuffix(".json") }.map { claudeSessionsDir + "/" + $0 }
+    }
+
     func pruneSessions() {
-        let files = (try? FileManager.default.contentsOfDirectory(atPath: claudeSessionsDir)) ?? []
-        for file in files where file.hasSuffix(".json") {
-            let p = claudeSessionsDir + "/" + file
-            let observed = readJSON(p)?["observed"] as? Double ?? 0
-            if observed < now() - 8 * 86400 || observed > now() + 86400 { try? FileManager.default.removeItem(atPath: p) }
+        for file in snapshots() {
+            let observed = readJSON(file)?["observed"] as? Double ?? 0
+            if observed < now() - 8 * 86400 || observed > now() + 86400 { try? FileManager.default.removeItem(atPath: file) }
         }
     }
 
@@ -87,9 +90,14 @@ final class Store {
         // Only a known account replaced or signed out is a change, so the first run keeps its sessions
         let changed = { (account: String?) -> Bool in storedAccount != nil && storedAccount != account }
         let since = { (account: String?) -> Double in changed(account) ? now() : self.cutoff(service) }
-        var streak = 0
-        if case let .noLimits(account) = live, let last = noLimitStreak[service], last.account == account { streak = last.count }
-        noLimitStreak[service] = nil
+        // What hides a service: no numbers, and the account they would belong to
+        let empty = { (account: String?) -> [String: Any] in
+            var json: [String: Any] = ["updated": now(), "observed": now(), "empty": true, "accountSince": since(account)]
+            if let account { json["account"] = account }
+            return json
+        }
+        // Any other outcome in between starts the count over
+        let before = noLimitsBefore.removeValue(forKey: service)
         switch live {
         case .failed:
             return
@@ -101,16 +109,14 @@ final class Store {
             save(data, as: service)
         case let .noLimits(account):
             // A provider can misreport once: I hide on the second report in a row, or at once when signed out or the account changed
-            noLimitStreak[service] = (account, streak + 1)
-            guard account == nil || changed(account) || streak + 1 >= 2 else { return }
-            var empty: [String: Any] = ["updated": now(), "observed": now(), "empty": true, "accountSince": since(account)]
-            if let account { empty["account"] = account }
-            save(empty, as: service)
+            noLimitsBefore[service] = account
+            guard account == nil || changed(account) || account == before else { return }
+            save(empty(account), as: service)
         case let .accountOnly(account):
             guard account != storedAccount else { return }
             // A switch drops the old numbers until the new account's arrive; a first account is only remembered
             if changed(account) {
-                save(["updated": now(), "observed": now(), "empty": true, "account": account, "accountSince": since(account)], as: service)
+                save(empty(account), as: service)
             } else {
                 var data = stored ?? [:]
                 data["account"] = account

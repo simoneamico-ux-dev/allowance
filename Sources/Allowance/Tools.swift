@@ -46,23 +46,21 @@ func nativeCodex(for wrapper: String) -> String? {
     return FileManager.default.isExecutableFile(atPath: native) ? native : nil
 }
 
-// One "@name=value" line per answer; whatever else the shell prints on startup is ignored
+// One "@name=value" line per answer, the last one winning; whatever else the shell prints on startup is ignored
 func toolsFromShell(_ output: String) -> Tools {
-    var tools = Tools(path: "\(home)/.local/bin:\(home)/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
-    // Claude Code refuses a relative configuration folder, so only an absolute one counts
-    let folder = { (s: Substring) in s.hasPrefix("/") ? String(s) : nil }
-    let markers: Set<Substring> = ["@path", "@claude", "@codex", "@claudehome", "@codexhome"]
-    var seen = Set<Substring>()
+    var answers: [Substring: Substring] = [:]
     for line in output.split(separator: "\n") {
-        if let eq = line.firstIndex(of: "="), markers.contains(line[..<eq]) { seen.insert(line[..<eq]) }
-        if line.hasPrefix("@path=/") { tools.path = String(line.dropFirst(6)) }
-        if line.hasPrefix("@claude=") { tools.claude = toolPath(line.dropFirst(8)) }
-        if line.hasPrefix("@codex=") { tools.codex = toolPath(line.dropFirst(7)) }
-        if line.hasPrefix("@claudehome=") { tools.homes.claude = folder(line.dropFirst(12)) }
-        if line.hasPrefix("@codexhome=") { tools.homes.codex = folder(line.dropFirst(11)) }
+        if let eq = line.firstIndex(of: "=") { answers[line[..<eq]] = line[line.index(after: eq)...] }
     }
+    // Claude Code refuses a relative configuration folder, so only an absolute one counts
+    let folder = { (name: Substring) in answers[name].flatMap { $0.hasPrefix("/") ? String($0) : nil } }
+    var tools = Tools(path: "\(home)/.local/bin:\(home)/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
+    if let path = answers["@path"], path.hasPrefix("/") { tools.path = String(path) }
+    tools.claude = answers["@claude"].flatMap { toolPath($0) }
+    tools.codex = answers["@codex"].flatMap { toolPath($0) }
+    tools.homes = Homes(claude: folder("@claudehome"), codex: folder("@codexhome"))
     // A shell cut off by the deadline leaves the folders unknown, which is not the same as the default ones
-    tools.answered = seen == markers
+    tools.answered = ["@path", "@claude", "@codex", "@claudehome", "@codexhome"].allSatisfy { answers[$0] != nil }
     return tools
 }
 

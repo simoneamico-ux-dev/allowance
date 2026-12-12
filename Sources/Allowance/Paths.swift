@@ -33,12 +33,15 @@ var claudeConfig: String { homes.claude.map { tidy($0) + "/.claude.json" } ?? ho
 var claudeSettings: String { claudeHome + "/settings.json" }
 var codexDir: String { (homes.codex.map(tidy) ?? home + "/.codex") + "/sessions" }
 
-// Physical path, so a folder reached through a symlink still matches; one that does not exist stays as written
-func canonical(_ path: String) -> String {
-    guard let resolved = realpath(path, nil) else { return path }
+// The path with every symlink resolved; nil when it leads nowhere
+func physical(_ path: String) -> String? {
+    guard let resolved = realpath(path, nil) else { return nil }
     defer { free(resolved) }
     return String(cString: resolved)
 }
+
+// Physical path, so a folder reached through a symlink still matches; one that does not exist stays as written
+func canonical(_ path: String) -> String { physical(path) ?? path }
 
 // Tests swap in a suite of their own, so they never touch the app's real preferences
 var prefs = UserDefaults.standard

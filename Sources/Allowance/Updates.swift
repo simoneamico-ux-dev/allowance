@@ -98,14 +98,14 @@ extension AppDelegate {
         guard eligible() else { return }
         if Date() >= nextResolve { resolve() }
         // Fresh readings from files skip the live check, but an account switch must still be noticed within 10 minutes
-        for service in [Service.codex, .claude] where store.age(service) >= 100 || Date().timeIntervalSince(lastLive[service] ?? .distantPast) >= 600 {
-            refresh(service)
-        }
+        refresh { store.age($0) >= 100 || Date().timeIntervalSince(lastLive[$0] ?? .distantPast) >= 600 }
     }
 
-    @objc func refreshAll() {
-        refresh(.codex)
-        refresh(.claude)
+    @objc func refreshAll() { refresh { _ in true } }
+
+    // A check for each service that needs one; the order they start in is not the order of the bar
+    func refresh(where needed: (Service) -> Bool) {
+        for service in [Service.codex, .claude] where needed(service) { refresh(service) }
     }
 
     func refresh(_ service: Service) {
@@ -134,13 +134,19 @@ extension AppDelegate {
     }
 
     func rescanCodex() {
-        let dir = codexDir, since = store.cutoff(.codex), current = generation
+        let dir = codexDir, since = store.cutoff(.codex)
+        readCodex { latestCodex(in: dir, after: since).map { [$0] } ?? [] }
+    }
+
+    // Logs are read off the main thread; what arrives for folders no longer followed is dropped
+    func readCodex(_ read: @escaping () -> [(file: String, json: [String: Any])]) {
+        let current = generation
         work.async {
-            let found = latestCodex(in: dir, after: since)
+            let found = read()
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard self.generation == current else { return }
-                    if let found { self.store.storeCodex(found.json, from: found.file) }
+                    for (file, json) in found { self.store.storeCodex(json, from: file) }
                     self.render()
                 }
             }
@@ -184,19 +190,8 @@ extension AppDelegate {
             store.reloadClaude()
         }
         // Of the two folders I watch, only the Codex one holds .jsonl files, wherever CODEX_HOME puts it
-        let logs = Set(paths.filter { $0.hasSuffix(".jsonl") }), current = generation
-        if !logs.isEmpty {
-            work.async {
-                let found = logs.compactMap { file in codexLimits(in: file).map { (file, $0) } }
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated {
-                        guard self.generation == current else { return }
-                        for (file, json) in found { self.store.storeCodex(json, from: file) }
-                        self.render()
-                    }
-                }
-            }
-        }
+        let logs = Set(paths.filter { $0.hasSuffix(".jsonl") })
+        if !logs.isEmpty { readCodex { logs.compactMap { file in codexLimits(in: file).map { (file, $0) } } } }
         render()
     }
 }

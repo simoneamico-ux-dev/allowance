@@ -7,6 +7,13 @@
 
 import Foundation
 
+// One window as I store it, named by its length; nil when it is not a window I can trust
+func codexWindow(percent: Any?, minutes: Any?, resets: Any?) -> (name: String, entry: [String: Any])? {
+    guard let p = percent as? NSNumber, let m = (minutes as? NSNumber)?.doubleValue, let name = window(m) else { return nil }
+    let entry: [String: Any] = ["used_percentage": p, "resets_at": resets ?? NSNull()]
+    return Limit(entry) == nil ? nil : (name, entry)
+}
+
 func codexLimits(in path: String) -> [String: Any]? {
     guard let fh = FileHandle(forReadingAtPath: path) else { return nil }
     defer { try? fh.close() }
@@ -20,11 +27,11 @@ func codexLimits(in path: String) -> [String: Any]? {
               let rl = (obj["payload"] as? [String: Any])?["rate_limits"] as? [String: Any],
               (rl["limit_id"] as? String ?? "codex") == "codex" else { continue }
         var out: [String: Any] = [:]
+        // A log skips a window it cannot read and keeps the other
         for key in ["primary", "secondary"] {
-            guard let w = rl[key] as? [String: Any], let p = w["used_percent"] as? NSNumber,
-                  let minutes = (w["window_minutes"] as? NSNumber)?.doubleValue, let name = window(minutes) else { continue }
-            let entry: [String: Any] = ["used_percentage": p, "resets_at": w["resets_at"] ?? NSNull()]
-            if Limit(entry) != nil { out[name] = entry }
+            guard let w = rl[key] as? [String: Any],
+                  let found = codexWindow(percent: w["used_percent"], minutes: w["window_minutes"], resets: w["resets_at"]) else { continue }
+            out[found.name] = found.entry
         }
         // The event time is the age of the reading: without it I cannot tell whether it is old
         guard !out.isEmpty, let seen = parseDate(obj["timestamp"] as? String) else { continue }
@@ -103,13 +110,11 @@ func parseLive(_ r: [Int: [String: Any]]) -> Live {
     // "No limits" needs both windows present and explicitly empty; anything else I cannot read is a format change
     if rl["primary"] is NSNull && rl["secondary"] is NSNull { return .noLimits(account: id) }
     var out: [String: Any] = [:]
+    // Unlike a log, a live reply with a window I cannot read is a format change: none of it is trusted
     for key in ["primary", "secondary"] {
         guard let w = rl[key] as? [String: Any] else { continue }
-        guard let p = w["usedPercent"] as? NSNumber, let minutes = (w["windowDurationMins"] as? NSNumber)?.doubleValue,
-              let name = window(minutes) else { return unknown }
-        let entry: [String: Any] = ["used_percentage": p, "resets_at": w["resetsAt"] ?? NSNull()]
-        guard Limit(entry) != nil else { return unknown }
-        out[name] = entry
+        guard let found = codexWindow(percent: w["usedPercent"], minutes: w["windowDurationMins"], resets: w["resetsAt"]) else { return unknown }
+        out[found.name] = found.entry
     }
     if out.isEmpty { return unknown }
     out["updated"] = now()

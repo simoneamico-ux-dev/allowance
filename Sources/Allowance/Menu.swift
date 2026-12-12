@@ -9,7 +9,7 @@ import Cocoa
 extension AppDelegate: NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
         menuOpen = true
-        for service in [Service.codex, .claude] where store.age(service) > 15 { refresh(service) }
+        refresh { store.age($0) > 15 }
         // While the menu stays open, ages and reset times move with the clock
         let t = Timer(timeInterval: 60, repeats: true) { _ in MainActor.assumeIsolated { self.updateOpenMenu() } }
         RunLoop.main.add(t, forMode: .common)

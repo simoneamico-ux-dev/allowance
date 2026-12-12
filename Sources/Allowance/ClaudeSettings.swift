@@ -34,10 +34,7 @@ func jsonString(_ s: String) -> String {
 // A settings file kept as a symlink, as dotfile managers do, stays one: I work on the file it points to.
 // A link that points nowhere counts as a file I cannot read
 func settingsTarget(_ path: String) -> String? {
-    guard (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) != nil else { return path }
-    guard let resolved = realpath(path, nil) else { return nil }
-    defer { free(resolved) }
-    return String(cString: resolved)
+    (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) == nil ? path : physical(path)
 }
 
 // A missing file means empty settings; a file I cannot read must never be replaced
@@ -154,11 +151,7 @@ func unlink(_ files: [String]) -> Bool {
     return true
 }
 
-// True when no status line of mine is left in the settings
-@discardableResult
-func unlinkStatusLine(_ path: String = claudeSettings) -> Bool { unlink([path]) }
-
-// The files I linked, plus the followed and the default ones
+// The files I linked, plus the followed and the default ones; true when no status line of mine is left
 @discardableResult
 func unlinkEverywhere() -> Bool {
     var files = linkedSettings()
