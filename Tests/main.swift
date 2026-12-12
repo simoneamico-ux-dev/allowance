@@ -11,8 +11,12 @@
 import Foundation
 import AppKit
 
-guard let testHome = ProcessInfo.processInfo.environment["ALLOWANCE_HOME"], !testHome.isEmpty,
-      testHome != NSHomeDirectoryForUser(NSUserName()) else {
+// Symlinks and "/." spellings are resolved first, so only a real temporary folder passes
+func resolved(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().standardized.path }
+let temporary = [resolved(NSTemporaryDirectory()), "/private/tmp", "/private/var/folders"]
+guard let testHome = ProcessInfo.processInfo.environment["ALLOWANCE_HOME"].map(resolved),
+      testHome != resolved(NSHomeDirectoryForUser(NSUserName()) ?? "/"),
+      temporary.contains(where: { testHome.hasPrefix($0 + "/") }) else {
     print("Refusing to run: set ALLOWANCE_HOME to a temporary folder, as Tests/run.sh does")
     exit(2)
 }
@@ -27,8 +31,9 @@ let fm = FileManager.default
 try? fm.createDirectory(atPath: claudeSessionsDir, withIntermediateDirectories: true)
 try? fm.createDirectory(atPath: home + "/.claude", withIntermediateDirectories: true)
 try? fm.createDirectory(atPath: codexDir, withIntermediateDirectories: true)
-let prefsDomain = ProcessInfo.processInfo.processName
-UserDefaults.standard.removePersistentDomain(forName: prefsDomain)
+let prefsDomain = "local.allowance.tests"
+prefs = UserDefaults(suiteName: prefsDomain)!
+prefs.removePersistentDomain(forName: prefsDomain)
 
 func percent(_ json: [String: Any]?, _ window: String) -> Double? {
     (json?[window] as? [String: Any])?["used_percentage"] as? Double
@@ -82,6 +87,12 @@ if case .failed = claudeLive(from: claudeReply(["is_error": true]), status: 0, a
 if case .failed = claudeLive(from: claudeReply(["num_turns": NSNull()]), status: 0, account: "A") { check(true, "") } else { check(false, "a reply without num_turns is not trusted") }
 if case .failed = claudeLive(from: claudeReply([:]), status: 1, account: "A") { check(true, "") } else { check(false, "a non-zero exit is a temporary failure") }
 if case .failed = claudeLive(from: claudeReply(["result": "Something new"]), status: 0, account: "A") { check(true, "") } else { check(false, "unknown wording keeps the numbers, it does not hide the service") }
+if case .failed = claudeLive(from: claudeReply(["num_turns": 2, "is_error": true]), status: 1, account: "A") {
+    check(fm.fileExists(atPath: claudeLiveOff), "model turns in a failed reply still turn the live check off")
+} else {
+    check(false, "a failed reply with model turns is rejected")
+}
+try? fm.removeItem(atPath: claudeLiveOff)
 if case .failed = claudeLive(from: claudeReply(["num_turns": 1]), status: 0, account: "A") {
     check(fm.fileExists(atPath: claudeLiveOff), "a reply that went through the model turns the live check off")
 } else {
@@ -130,6 +141,9 @@ if case .failed = parseLive([2: reply(2, ["user": "renamed field"])]) { check(tr
 if case .failed = parseLive([2: ["id": 2, "error": ["message": "offline"]]]) { check(true, "") } else { check(false, "a Codex error is temporary") }
 let daily: [String: Any] = ["primary": ["usedPercent": 5, "windowDurationMins": 1440, "resetsAt": t0 + 3600]]
 if case .failed = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": daily])]) { check(true, "") } else { check(false, "an unknown window length is not shown as the 5 hour one") }
+if case .failed = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": ["windows": codexWindows]])]) { check(true, "") } else { check(false, "renamed window fields are a format change, not an expired plan") }
+let absurd: [String: Any] = ["primary": ["usedPercent": 1e9, "windowDurationMins": 300, "resetsAt": t0 + 3600]]
+if case .failed = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": absurd])]) { check(true, "") } else { check(false, "an absurd percentage never replaces a good reading") }
 if case let .noLimits(a) = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": ["primary": NSNull(), "secondary": NSNull()]])]) {
     check(a == "user-1", "signed in without limits")
 } else {
@@ -198,7 +212,8 @@ store.apply(.noLimits(account: nil), to: "claude")
 check(store.usage["claude"]?.visible == false, "signed out: hidden at once")
 session("after-signout", 7, 8, observed: now() + 100, started: now() + 1)
 store.reloadClaude()
-check(store.usage["claude"]?.session?.percent == 7, "a session started after signing in again shows up")
+// Limits can only reach a session that is signed in, so a snapshot newer than the sign out means a new sign in
+check(store.usage["claude"]?.session?.percent == 7, "a session that got limits after a sign out shows up")
 
 store.save(windows(1, 2).merging(["account": "X", "updated": t0]) { $1 }, as: "codex")
 store.storeCodex(windows(7, 9).merging(["updated": t0 + 5]) { $1 }, from: rollout)
@@ -220,7 +235,7 @@ let quoted = shellQuote(script)
 func settings() -> String { (try? String(contentsOfFile: claudeSettings, encoding: .utf8)) ?? "" }
 func statusCommand() -> String? { ((readJSON(claudeSettings) ?? [:])["statusLine"] as? [String: Any])?["command"] as? String }
 func write(_ text: String) { try! text.write(toFile: claudeSettings, atomically: true, encoding: .utf8) }
-func fresh() { UserDefaults.standard.removeObject(forKey: "statusLineLinked") }
+func fresh() { prefs.removeObject(forKey: "statusLineLinked") }
 
 try? fm.removeItem(atPath: claudeSettings)
 fresh(); linkStatusLine(script)
@@ -236,7 +251,9 @@ check(settings() == original, "a status line the user removed is not added back"
 
 for (text, name) in [("{\"statusLine\":{\"type\":\"command\",\"command\":\"/opt/other.sh\"}}", "someone else's status line"),
                      ("{\"statusLine\":{\"type\":\"command\",\"command\":\"/Users/x/allowance-tools/statusline.sh\"}}", "an unrelated script with a similar folder name"),
-                     ("{\"statusLine\":{\"type\":\"command\"}}", "a status line in an unknown shape")] {
+                     ("{\"statusLine\":{\"type\":\"command\"}}", "a status line in an unknown shape"),
+                     ("{\"statusLine\":{\"type\":\"command\",\"command\":\"my-wrapper /Applications/Allowance.app/Contents/Resources/statusline.sh\"}}", "a wrapper around the script"),
+                     ("{\"statusLine\":{\"type\":\"command\",\"command\":\"/usr/bin/env /Applications/Allowance.app/Contents/Resources/statusline.sh\"}}", "a command that runs the script through another program")] {
     write(text); fresh(); linkStatusLine(script)
     check(settings() == text, "\(name) is left alone")
     unlinkStatusLine()
@@ -247,6 +264,7 @@ let unreadable = Data([0x7B, 0xFF, 0xFE, 0x7D])
 try! unreadable.write(to: URL(fileURLWithPath: claudeSettings))
 fresh(); linkStatusLine(script)
 check(fm.contents(atPath: claudeSettings) == unreadable, "a settings file that cannot be read is never replaced")
+check(!unlinkStatusLine() && !prefs.bool(forKey: "statusLineLinked"), "an unreadable file reports a failed uninstall and is not marked as linked")
 
 write("{\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"command\": \"/Users/x/Desktop/Allowance.app/Contents/Resources/statusline.sh\"\n  },\n  \"model\": \"opus\"\n}\n")
 fresh(); linkStatusLine(script)
@@ -259,13 +277,14 @@ write("{}"); fresh(); linkStatusLine(spaced)
 check(statusCommand() == "'/Users/x/My Apps/Allowance.app/Contents/Resources/statusline.sh'" && isOurScript(statusCommand() ?? ""), "a path with spaces is quoted and still recognized")
 
 let nested = "{\n  \"other\": {\"statusLine\": {\"type\": \"command\", \"command\": \"/opt/x.sh\"}},\n  \"statusLine\": {\"type\": \"command\", \"command\": \(jsonString(quoted))}\n}\n"
-write(nested); unlinkStatusLine()
-check(settings() == nested || (readJSON(claudeSettings)?["other"] as? [String: Any])?["statusLine"] != nil, "uninstall never removes a nested entry that is not mine")
+write(nested)
+check(unlinkStatusLine() && statusCommand() == nil && (readJSON(claudeSettings)?["other"] as? [String: Any])?["statusLine"] != nil,
+      "uninstall removes my top level entry and keeps a nested one that is not mine")
 
 write(original)
 writeSettings("{\"changed\": true}", replacing: "{\"someone\": \"else\"}")
 check(settings() == original, "a file changed by someone else meanwhile is not overwritten")
 
-UserDefaults.standard.removePersistentDomain(forName: prefsDomain)
+prefs.removePersistentDomain(forName: prefsDomain)
 print("\(passed) tests passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
