@@ -185,15 +185,15 @@ config(#"{"oauthAccount":{"accountUuid":"LIVE"}}"#)
 let fakeClaude = home + "/fake-claude"
 fm.createFile(atPath: fakeClaude, contents: Data(#"""
 #!/bin/sh
-[ "$CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" = 1 ] && quiet=7 || quiet=0
-printf '{"type":"result","is_error":false,"num_turns":0,"result":"Current session: %s%% used"}' "$quiet"
+[ -z "$CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" ] && shown=7 || shown=0
+printf '{"type":"result","is_error":false,"num_turns":0,"result":"Current session: %s%% used"}' "$shown"
 """#.utf8), attributes: [.posixPermissions: 0o755])
 var asked: Live?
 fetchClaudeLive(Tools(claude: fakeClaude)) { asked = $0 }
 let askedAt = Date()
 while asked == nil && Date().timeIntervalSince(askedAt) < 10 { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
 if case let .limits(d, account)? = asked {
-    check(account == "LIVE" && percent(d, "session") == 7, "the live check runs claude without telemetry or update checks")
+    check(account == "LIVE" && percent(d, "session") == 7, "the live check runs claude with its traffic untouched, or /usage loses the limits")
 } else {
     check(false, "the live check runs claude and reads its reply")
 }

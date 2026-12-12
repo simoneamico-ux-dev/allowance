@@ -548,10 +548,8 @@ func fetchClaudeLive(_ tools: Tools, _ done: @escaping (Live) -> Void) {
      */
     let args = ["-p", "/usage", "--output-format", "json", "--no-session-persistence",
                 "--strict-mcp-config", "--setting-sources", "project"]
-    // Telemetry and update checks serve someone at the keyboard: without them each check takes half the time
-    var environment = tools.environment
-    environment["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
-    let run = ToolRun(exe, args, environment: environment, cwd: cacheDir) { data, status in
+    // CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC looks like a saving, but it stops /usage from fetching the limits
+    let run = ToolRun(exe, args, environment: tools.environment, cwd: cacheDir) { data, status in
         done(claudeLive(from: data, status: status, account: id))
     }
     if !run.start(deadline: 30) { done(.accountOnly(id)) }
