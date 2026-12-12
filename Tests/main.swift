@@ -142,6 +142,15 @@ let currentItem = barImage([Shown(icon: nil, symbol: "*", usage: Usage(sample))]
 let staleItem = barImage([Shown(icon: nil, symbol: "*", usage: Usage(sample), current: false)])
 check(staleItem.size.width < currentItem.size.width - 15, "a reading that is not current shows dashes in place of bars and numbers")
 check(isCurrent(age: 100, offline: true, failed: true), "a reading under five minutes old stays, whatever happens")
+check(isCurrent(age: 300, offline: true, failed: true) && !isCurrent(age: 300.5, offline: true, failed: false),
+      "five minutes exactly is still current, a moment more is not")
+let oneExpired = Usage(["session": ["used_percentage": 50, "resets_at": t0 - 10], "weekly": ["used_percentage": 30, "resets_at": t0 + 86400]])
+check(oneExpired.visible && pct(oneExpired.session) == "0%" && pct(oneExpired.weekly) == "30%",
+      "an expired window reads 0% while the other keeps its value")
+let bothExpired = Usage(["session": ["used_percentage": 50, "resets_at": t0 - 10], "weekly": ["used_percentage": 30, "resets_at": t0 - 10]])
+check(!bothExpired.visible, "with every window expired the service hides")
+let weekMissing = Usage(["session": ["used_percentage": 0, "resets_at": t0 + 3600]])
+check(weekMissing.visible && pct(weekMissing.session) == "0%" && pct(weekMissing.weekly) == "–", "a zero reads 0%, a missing window reads as a dash")
 check(isCurrent(age: 3600, offline: false, failed: false) && isCurrent(age: .infinity, offline: false, failed: false),
       "an old reading stays until a check fails or cannot run: a Mac left idle shows no dashes")
 check(!isCurrent(age: 400, offline: true, failed: false) && !isCurrent(age: 400, offline: false, failed: true),
@@ -304,6 +313,11 @@ check(window(299) == "session" && window(10079) == "weekly" && window(1440) == n
 let daily: [String: Any] = ["primary": ["usedPercent": 5, "windowDurationMins": 1440, "resetsAt": t0 + 3600]]
 if case .accountOnly = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": daily])]) { check(true, "") } else { check(false, "an unknown window length is not shown as the 5 hour one") }
 if case .accountOnly = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": ["windows": codexWindows]])]) { check(true, "") } else { check(false, "renamed window fields are a format change, not an expired plan") }
+let oneMalformed: [String: Any] = ["primary": ["usedPercent": 12, "windowDurationMins": 300, "resetsAt": t0 + 3600],
+                                   "secondary": ["windowDurationMins": 10080]]
+if case .accountOnly("user-1") = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": oneMalformed])]) { check(true, "") } else {
+    check(false, "live, a malformed window makes the whole reading unknown, with the account still known")
+}
 let absurd: [String: Any] = ["primary": ["usedPercent": 1e9, "windowDurationMins": 300, "resetsAt": t0 + 3600]]
 if case .accountOnly = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": absurd])]) { check(true, "") } else { check(false, "an absurd percentage never replaces a good reading") }
 if case let .noLimits(a) = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": ["primary": NSNull(), "secondary": NSNull()]])]) {
@@ -363,6 +377,13 @@ try! [event("2026-12-01T10:00:00.000Z", 30), event(nil, 99), event("2026-12-01T1
 let fromFile = codexLimits(in: rollout)
 check(percent(fromFile, "session") == 30, "events without a time, from other buckets or with unknown windows are skipped")
 check(fromFile?["updated"] as? Double == parseDate("2026-12-01T10:00:00.000Z")?.timeIntervalSince1970, "the age of the reading is the event time")
+let halfBroken = codexDir + "/rollout-half.jsonl"
+try! (#"{"timestamp":"2026-12-02T10:00:00.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","#
+      + #""primary":{"used_percent":21,"window_minutes":300,"resets_at":\#(Int(t0) + 3600)},"secondary":{"window_minutes":10080}}}}"#)
+    .write(toFile: halfBroken, atomically: true, encoding: .utf8)
+check(percent(codexLimits(in: halfBroken), "session") == 21 && percent(codexLimits(in: halfBroken), "weekly") == nil,
+      "in the logs a malformed window is skipped and the valid one kept")
+try! fm.removeItem(atPath: halfBroken)
 let resumed = codexDir + "/rollout-b.jsonl"
 try! event("2026-11-20T10:00:00.000Z", 10).write(toFile: resumed, atomically: true, encoding: .utf8)
 try! fm.setAttributes([.modificationDate: Date()], ofItemAtPath: resumed)
@@ -432,6 +453,9 @@ store.apply(.noLimits(account: "Y"), to: "codex")
 store.apply(.failed, to: "codex")
 store.apply(.noLimits(account: "Y"), to: "codex")
 check(store.usage["codex"]?.visible == true, "a failure between two reports without limits starts the count over")
+store.apply(.accountOnly("Y"), to: "codex")
+store.apply(.noLimits(account: "Y"), to: "codex")
+check(store.usage["codex"]?.visible == true, "an account read without numbers also starts the count over")
 store.apply(.limits(windows(3, 4).merging(["updated": now()]) { $1 }, account: "Y"), to: "codex")
 store.apply(.noLimits(account: "Z"), to: "codex")
 check(store.usage["codex"]?.visible == false && store.cutoff("codex") > 0, "another account without limits: hidden at once, with a cutoff")
