@@ -95,6 +95,8 @@ struct Usage {
 enum Live {
     case limits([String: Any], account: String?)
     case noLimits(account: String?)
+    // An account with no numbers, as when the Claude live check is off: a switch or a sign out still counts
+    case accountOnly(String)
     case failed
 }
 
@@ -450,6 +452,7 @@ func fetchClaudeLive(_ tools: Tools, _ done: @escaping (Live) -> Void) {
     let account = claudeAccount()
     guard account.readable else { done(.failed); return }
     guard let id = account.id else { done(.noLimits(account: nil)); return }
+    guard claudeLiveAllowed() else { done(.accountOnly(id)); return }
     guard let exe = tools.claude else { done(.failed); return }
     try? FileManager.default.createDirectory(atPath: cacheDir, withIntermediateDirectories: true)
     /*
@@ -467,7 +470,7 @@ func fetchClaudeLive(_ tools: Tools, _ done: @escaping (Live) -> Void) {
 
 func claudeLive(from data: Data, status: Int32?, account: String) -> Live {
     let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-    // /usage is a local command: if a reply, even a failed one, shows model turns, I stop asking for good
+    // /usage is a local command: if a reply, even a failed one, shows model turns, I stop asking for a week
     if let turns = (obj?["num_turns"] as? NSNumber)?.intValue, turns != 0 {
         try? FileManager.default.createDirectory(atPath: cacheDir, withIntermediateDirectories: true)
         FileManager.default.createFile(atPath: claudeLiveOff, contents: nil)
@@ -478,6 +481,14 @@ func claudeLive(from data: Data, status: Int32?, account: String) -> Live {
     // Wording I do not recognize keeps the numbers I have; a lapsed plan shows up as its windows expire
     guard let limits = parseClaudeUsage(text) else { return .failed }
     return .limits(limits, account: account)
+}
+
+// A fixed Claude Code gets the live check back at the cost of one try a week at most; a clock moved back ends the wait
+func claudeLiveAllowed() -> Bool {
+    guard let set = (try? FileManager.default.attributesOfItem(atPath: claudeLiveOff))?[.modificationDate] as? Date else { return true }
+    if (0..<7 * 86400).contains(Date().timeIntervalSince(set)) { return false }
+    try? FileManager.default.removeItem(atPath: claudeLiveOff)
+    return true
 }
 
 // Lines like "Current session: 15% used · ... · resets Dec 12 at 4:20pm (Europe/Rome)"
@@ -606,6 +617,16 @@ final class Store {
             var empty: [String: Any] = ["updated": now(), "observed": now(), "empty": true, "accountSince": since(account)]
             if let account { empty["account"] = account }
             save(empty, as: key)
+        case let .accountOnly(account):
+            guard account != storedAccount else { return }
+            // A switch drops the old numbers until the new account's arrive; a first account is only remembered
+            if changed(account) {
+                save(["updated": now(), "observed": now(), "empty": true, "account": account, "accountSince": since(account)], as: key)
+            } else {
+                var data = stored ?? [:]
+                data["account"] = account
+                save(data, as: key)
+            }
         }
     }
 
@@ -1029,7 +1050,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         lastLive[key] = Date()
-        if key == "claude" && FileManager.default.fileExists(atPath: claudeLiveOff) { return }
         fetching.insert(key)
         let fetch = key == "codex" ? fetchCodexLive : fetchClaudeLive
         fetch(tools) { live in

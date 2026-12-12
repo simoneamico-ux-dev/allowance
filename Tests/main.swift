@@ -98,6 +98,13 @@ if case .failed = claudeLive(from: claudeReply(["num_turns": 1]), status: 0, acc
 } else {
     check(false, "a reply that went through the model is rejected")
 }
+check(!claudeLiveAllowed(), "a switch just set keeps the live check off")
+try! fm.setAttributes([.modificationDate: Date().addingTimeInterval(-8 * 86400)], ofItemAtPath: claudeLiveOff)
+check(claudeLiveAllowed() && !fm.fileExists(atPath: claudeLiveOff), "after a week the live check gets one more try")
+check(claudeLiveAllowed(), "without the switch the live check runs")
+fm.createFile(atPath: claudeLiveOff, contents: nil)
+try! fm.setAttributes([.modificationDate: Date().addingTimeInterval(3600)], ofItemAtPath: claudeLiveOff)
+check(claudeLiveAllowed(), "a switch dated in the future, after the clock moved back, does not wait longer")
 try? fm.removeItem(atPath: claudeLiveOff)
 
 // MARK: - Numbers and words
@@ -132,6 +139,15 @@ config(#"{"a":1,"projects":{"x":"y""#)
 check(claudeAccount().readable == false, "a document that does not close is being rewritten, not signed out")
 config("{\"history\":\"" + String(repeating: "x", count: 6_000_000) + "\",\"oauthAccount\":{\"accountUuid\":\"BIG\"}}")
 check(claudeAccount().id == "BIG", "a configuration larger than the old 5 MB limit is still read")
+config(#"{"oauthAccount":{"accountUuid":"OFF"}}"#)
+fm.createFile(atPath: claudeLiveOff, contents: nil)
+var followed: Live?
+fetchClaudeLive(Tools()) { followed = $0 }
+if case .accountOnly("OFF")? = followed { check(true, "") } else { check(false, "with the live check off the account is still followed") }
+config(#"{"oauthAccount":null}"#)
+fetchClaudeLive(Tools()) { followed = $0 }
+if case .noLimits(nil)? = followed { check(true, "") } else { check(false, "with the live check off a sign out is still noticed") }
+try? fm.removeItem(atPath: claudeLiveOff)
 try? fm.removeItem(atPath: claudeConfig)
 check(claudeAccount() == (true, nil), "no configuration at all means signed out")
 
@@ -289,6 +305,21 @@ check(store.usage["codex"]?.visible == false && store.cutoff("codex") == 0, "sec
 store.apply(.limits(windows(3, 4).merging(["updated": now()]) { $1 }, account: "Y"), to: "codex")
 store.apply(.noLimits(account: "Z"), to: "codex")
 check(store.usage["codex"]?.visible == false && store.cutoff("codex") > 0, "another account without limits: hidden at once, with a cutoff")
+
+for file in (try? fm.contentsOfDirectory(atPath: claudeSessionsDir)) ?? [] { try? fm.removeItem(atPath: claudeSessionsDir + "/" + file) }
+try? fm.removeItem(atPath: store.path("claude"))
+session("live-off", 12, 34, observed: now() - 60, started: now() - 600)
+store.reloadClaude()
+store.apply(.accountOnly("C"), to: "claude")
+check(store.usage["claude"]?.session?.percent == 12 && readJSON(store.path("claude"))?["account"] as? String == "C" && store.cutoff("claude") == 0,
+      "live check off: a first account is remembered, the numbers stay and no cutoff is set")
+store.apply(.accountOnly("C"), to: "claude")
+check(store.usage["claude"]?.session?.percent == 12, "live check off: the same account changes nothing")
+store.apply(.accountOnly("D"), to: "claude")
+check(store.usage["claude"]?.visible == false && store.cutoff("claude") > 0, "live check off: an account switch still drops the old numbers")
+session("live-off-new", 5, 6, observed: now() + 50, started: now() + 1)
+store.reloadClaude()
+check(store.usage["claude"]?.session?.percent == 5, "live check off: sessions of the new account show up")
 
 // MARK: - Claude Code settings
 
