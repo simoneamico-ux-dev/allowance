@@ -193,6 +193,16 @@ let answer = toolsFromShell("Welcome!\n@path=/opt/bin:/usr/bin\n@claude=\n@codex
 check(answer.path == "/opt/bin:/usr/bin" && answer.homes.claude == "/Users/x/.claude-work/" && answer.homes.codex == nil,
       "the shell's configuration folders are read as written, and a relative folder is ignored")
 check(toolsFromShell("@claudehome=\n@codexhome=\n").homes == Homes(), "unset configuration folders mean the default ones")
+check(answer.answered && !toolsFromShell("@path=/usr/bin\n@claude=\n@codex=\n@claudehome=\n").answered,
+      "an answer cut off before the last line is incomplete")
+check(toolsFromShell("@path=/usr/bin\n@foo=bar\n@claude=\n@codex=\n@claudehome=\n@codexhome=\n").answered,
+      "a line of the user's own profile that looks like mine does not spoil the answer")
+prefs.removeObject(forKey: "homesKnown")
+check(savedHomes() == nil, "no folders are known before a complete answer")
+saveHomes(Homes(claude: "/x/work/", codex: nil))
+check(savedHomes() == Homes(claude: "/x/work/", codex: nil), "the folders of a complete answer are kept for the next start")
+saveHomes(Homes())
+check(savedHomes() == Homes(), "back to the default folders, nothing stale remains")
 let npmPackage = home + "/npm/lib/node_modules/@openai/codex"
 let nativeBinary = npmPackage + "/node_modules/@openai/codex-\(codexPlatform)/bin/codex"
 for file in [npmPackage + "/bin/codex.js", nativeBinary] {

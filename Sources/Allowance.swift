@@ -161,6 +161,7 @@ struct Tools {
     var claude: String?
     var codex: String?
     var homes = Homes()
+    var answered = false
 
     // Unset folders are removed rather than inherited, so the tools see exactly what a new terminal gives them
     var environment: [String: String?] { ["PATH": path, "CLAUDE_CONFIG_DIR": homes.claude, "CODEX_HOME": homes.codex] }
@@ -286,14 +287,31 @@ func toolsFromShell(_ output: String) -> Tools {
     var tools = Tools(path: "\(home)/.local/bin:\(home)/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
     // Claude Code refuses a relative configuration folder, so only an absolute one counts
     let folder = { (s: Substring) in s.hasPrefix("/") ? String(s) : nil }
+    let markers: Set<Substring> = ["@path", "@claude", "@codex", "@claudehome", "@codexhome"]
+    var seen = Set<Substring>()
     for line in output.split(separator: "\n") {
+        if let eq = line.firstIndex(of: "="), markers.contains(line[..<eq]) { seen.insert(line[..<eq]) }
         if line.hasPrefix("@path=/") { tools.path = String(line.dropFirst(6)) }
         if line.hasPrefix("@claude=") { tools.claude = toolPath(line.dropFirst(8)) }
         if line.hasPrefix("@codex=") { tools.codex = toolPath(line.dropFirst(7)) }
         if line.hasPrefix("@claudehome=") { tools.homes.claude = folder(line.dropFirst(12)) }
         if line.hasPrefix("@codexhome=") { tools.homes.codex = folder(line.dropFirst(11)) }
     }
+    // A shell cut off by the deadline leaves the folders unknown, which is not the same as the default ones
+    tools.answered = seen == markers
     return tools
+}
+
+// The last complete answer of the shell, so a slow or failed start never moves Allowance to other folders
+func savedHomes() -> Homes? {
+    guard prefs.bool(forKey: "homesKnown") else { return nil }
+    return Homes(claude: prefs.string(forKey: "claudeHome"), codex: prefs.string(forKey: "codexHome"))
+}
+
+func saveHomes(_ homes: Homes) {
+    prefs.set(true, forKey: "homesKnown")
+    prefs.set(homes.claude, forKey: "claudeHome")
+    prefs.set(homes.codex, forKey: "codexHome")
 }
 
 /*
@@ -320,7 +338,7 @@ func resolveTools(_ done: @escaping (Tools) -> Void) {
         done(tools)
     }
     let run = ToolRun(shell, ["-ilc", shellProbe], environment: ["PATH": "/usr/bin:/bin"]) { data, _ in finish(data) }
-    if !run.start(deadline: 5) { finish(Data()) }
+    if !run.start(deadline: 15) { finish(Data()) }
 }
 
 // MARK: - Codex
@@ -988,10 +1006,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let work = DispatchQueue(label: "local.allowance.work", qos: .utility)
     var tools: Tools?
-    var resolvedAt = Date.distantPast
+    var resolving = false
+    var nextResolve = Date.distantFuture
     var icons: [String: NSImage] = [:]
     var stream: FSEventStreamRef?
     var following: Homes?
+    // Bumped when the followed folders change: a reading begun before is dropped on arrival
+    var generation = 0
     var resetTimer: Timer?
     var lastDrawn = ""
     var fetching: Set<String> = []
@@ -1035,6 +1056,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.isVisible = false
 
         store.load()
+        if let saved = savedHomes() {
+            follow(saved)
+            linkBundledStatusLine()
+        }
         if !prefs.bool(forKey: "launched") {
             prefs.set(true, forKey: "launched")
             neutralUntil = Date().addingTimeInterval(60)
@@ -1100,27 +1125,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: Updates
 
+    // Asked again every 6 hours, so a change in the shell profile arrives without a restart; an incomplete answer in 15 minutes
     func resolve(_ then: @escaping () -> Void = {}) {
-        resolvedAt = Date()
-        resolveTools { tools in
+        guard !resolving else { return }
+        resolving = true
+        resolveTools { found in
             MainActor.assumeIsolated {
+                self.resolving = false
+                var tools = found
+                if tools.answered { saveHomes(tools.homes) } else { tools.homes = savedHomes() ?? Homes() }
+                self.nextResolve = Date().addingTimeInterval(tools.answered ? 6 * 3600 : 900)
                 self.tools = tools
                 self.follow(tools.homes)
+                if tools.answered { self.linkBundledStatusLine() }
                 then()
             }
         }
     }
 
-    // The first answer of the shell says where Claude Code and Codex live; a later change moves everything with them
+    // Where Claude Code and Codex live; a change moves everything with them
     func follow(_ new: Homes) {
         guard following != new else { return }
         following = new
         homes = new
-        if let script = Bundle.main.path(forResource: "statusline", ofType: "sh") { linkStatusLine(script) }
+        generation += 1
+        fetching.removeAll()
         watch()
         store.reloadClaude()
         rescanCodex()
         render()
+    }
+
+    // Only for folders known from a complete answer of the shell, never for a guess
+    func linkBundledStatusLine() {
+        if let script = Bundle.main.path(forResource: "statusline", ofType: "sh") { linkStatusLine(script) }
     }
 
     @objc func screensSlept() { screensAsleep = true }
@@ -1150,10 +1188,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshAll()
     }
 
-    // While you use a service the reading already arrives for free; a missing tool is looked for again every 6 hours
+    // While you use a service the reading already arrives for free
     @objc func liveTick() {
         guard eligible() else { return }
-        if (tools?.claude == nil || tools?.codex == nil) && Date().timeIntervalSince(resolvedAt) > 6 * 3600 { resolve() }
+        if Date() >= nextResolve { resolve() }
         // Fresh readings from files skip the live check, but an account switch must still be noticed within 10 minutes
         for key in ["codex", "claude"] where store.age(key) >= 100 || Date().timeIntervalSince(lastLive[key] ?? .distantPast) >= 600 {
             refresh(key)
@@ -1174,9 +1212,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         lastLive[key] = Date()
         fetching.insert(key)
-        let fetch = key == "codex" ? fetchCodexLive : fetchClaudeLive
+        let fetch = key == "codex" ? fetchCodexLive : fetchClaudeLive, current = generation
         fetch(tools) { live in
             MainActor.assumeIsolated {
+                guard self.generation == current else { return }
                 self.fetching.remove(key)
                 self.store.apply(live, to: key)
                 self.render()
@@ -1185,11 +1224,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func rescanCodex() {
-        let dir = codexDir, since = store.cutoff("codex")
+        let dir = codexDir, since = store.cutoff("codex"), current = generation
         work.async {
             let found = latestCodex(in: dir, after: since)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
+                    guard self.generation == current else { return }
                     if let found { self.store.storeCodex(found.json, from: found.file) }
                     self.render()
                 }
@@ -1214,7 +1254,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let rescan = (0..<count).contains { flags[$0] & lost != 0 }
             MainActor.assumeIsolated { me.changed(list, rescan: rescan) }
         }
+        // WatchRoot reports a watched folder moved or replaced, which the rescan below relies on
         let flags = kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagIgnoreSelf
+            | kFSEventStreamCreateFlagWatchRoot
         guard let s = FSEventStreamCreate(nil, callback, &ctx, [cacheDir, codexDir] as CFArray,
                                           FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 5,
                                           FSEventStreamCreateFlags(flags)) else { return }
@@ -1232,12 +1274,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             store.reloadClaude()
         }
         // Of the two folders I watch, only the Codex one holds .jsonl files, wherever CODEX_HOME puts it
-        let logs = Set(paths.filter { $0.hasSuffix(".jsonl") })
+        let logs = Set(paths.filter { $0.hasSuffix(".jsonl") }), current = generation
         if !logs.isEmpty {
             work.async {
                 let found = logs.compactMap { file in codexLimits(in: file).map { (file, $0) } }
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
+                        guard self.generation == current else { return }
                         for (file, json) in found { self.store.storeCodex(json, from: file) }
                         self.render()
                     }
@@ -1255,7 +1298,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let neutral = shown.isEmpty && neutralUntil > Date()
         // The status line rewrites its files often: I redraw only when what you see changes
-        let signature = neutral ? "neutral" : shown.map { "\($0.symbol)\(pct($0.usage.session))\(pct($0.usage.weekly))" }.joined()
+        // A bar going from empty to a hair changes the picture even when the digits still read 0%
+        let signature = neutral ? "neutral" : shown.map { s in
+            s.symbol + [s.usage.session, s.usage.weekly].map { pct($0) + (($0?.used ?? 0) > 0 ? "+" : "") }.joined()
+        }.joined()
         if signature != lastDrawn {
             lastDrawn = signature
             if neutral {
