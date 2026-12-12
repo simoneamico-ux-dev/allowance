@@ -77,8 +77,6 @@ if [ -d "$app" ]; then
     exit 1
   fi
 fi
-# Earlier builds started through a LaunchAgent; the app now registers itself as a login item
-launchctl bootout "gui/$(id -u)/local.allowance" 2>/dev/null || true
 # Only the app itself: a process that merely mentions its path is left alone
 pkill -f "^$app/Contents/MacOS/Allowance\$" 2>/dev/null || true
 sleep 1

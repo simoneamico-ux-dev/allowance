@@ -11,7 +11,6 @@ let home = ProcessInfo.processInfo.environment["ALLOWANCE_HOME"] ?? FileManager.
 let cacheDir = home + "/.cache/allowance"
 let claudeSessionsDir = cacheDir + "/claude"
 let claudeLiveOff = cacheDir + "/claude-live-off"
-let legacyLaunchAgent = home + "/Library/LaunchAgents/local.allowance.plist"
 let maxFileSize = 5_000_000
 let maxToolOutput = 4_000_000
 

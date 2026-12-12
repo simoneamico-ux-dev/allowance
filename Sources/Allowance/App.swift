@@ -132,11 +132,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
            (try? SMAppService.mainApp.register()) != nil || SMAppService.mainApp.status == .enabled {
             prefs.set(true, forKey: "loginItemRegistered")
         }
-        // The agent of earlier builds goes only once the new login item is in place
-        if prefs.bool(forKey: "loginItemRegistered"),
-           NSDictionary(contentsOfFile: legacyLaunchAgent)?["Label"] as? String == "local.allowance" {
-            try? FileManager.default.removeItem(atPath: legacyLaunchAgent)
-        }
     }
 
     // A double click on the running app in Finder arrives here rather than as a second launch
@@ -251,9 +246,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 func uninstallEverything() -> Bool {
     guard unlinkEverywhere() else { return false }
     try? SMAppService.mainApp.unregister()
-    if NSDictionary(contentsOfFile: legacyLaunchAgent)?["Label"] as? String == "local.allowance" {
-        try? FileManager.default.removeItem(atPath: legacyLaunchAgent)
-    }
     try? FileManager.default.removeItem(atPath: cacheDir)
     prefs.removePersistentDomain(forName: "local.allowance")
     return true
