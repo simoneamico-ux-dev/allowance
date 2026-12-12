@@ -1,16 +1,16 @@
 #!/bin/sh
 # DESIGN ---------------------------------------------------------------------
-# Status line di Claude Code: salva i limiti d'uso in ~/.cache/ai-usage/claude.json
-# per Allowance e non stampa nulla, così la status line resta vuota.
+# Claude Code status line: saves the usage limits to ~/.cache/ai-usage/claude.json
+# for Allowance and prints nothing, so the status line stays empty.
 #
-# Con più sessioni aperte ognuna conosce i limiti della sua ultima risposta, anche di
-# ore fa. Ho scelto di far vincere l'osservazione più recente: l'età del dato è l'ora
-# dell'ultima scrittura del transcript della sessione, e Allowance segna i dati che
-# chiede dal vivo come osservati adesso. Riscrivo il file solo se i numeri cambiano,
-# o al massimo ogni 5 minuti, così Allowance si sveglia di rado.
+# With several sessions open, each one knows the limits from its own last reply,
+# even hours old. I chose to let the most recent observation win: the age of a
+# reading is the last write time of the session transcript, and Allowance marks
+# the readings it fetches live as observed now. I rewrite the file only when the
+# numbers change, or at most every 5 minutes, so Allowance rarely wakes up.
 # ----------------------------------------------------------------------------
 
-# jq è in /usr/bin da macOS 15; senza jq non faccio nulla e Allowance chiede comunque i dati ogni 2 minuti
+# jq ships in /usr/bin since macOS 15; without it I do nothing and Allowance still asks for the numbers every 2 minutes
 JQ=/usr/bin/jq
 [ -x "$JQ" ] || JQ=$(command -v jq) || exit 0
 in=$(cat)

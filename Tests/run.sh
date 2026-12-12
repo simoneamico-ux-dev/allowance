@@ -1,5 +1,5 @@
 #!/bin/sh
-# Compila l'app per intero, poi esegue i test della logica e della status line in cartelle temporanee
+# Type-checks the whole app, then runs the logic and status line tests in temporary folders
 set -e
 root="$(cd "$(dirname "$0")/.." && pwd)"
 tmp="$(mktemp -d)"

@@ -1,11 +1,11 @@
 /* DESIGN ------------------------------------------------------------------
- * Ricava il logo di Codex per la barra dei menu dall'icona a colori di
- * ChatGPT.app. Uso: swift codexicon.swift <icona.png> <uscita.png>
+ * Derives the menu bar Codex logo from the color icon of ChatGPT.app.
+ * Usage: swift codexicon.swift <icon.png> <out.png>
  *
- * Una versione monocromatica non esiste, quindi la costruisco tenendo i pixel
- * saturi (la nuvola blu) e scartando quelli chiari (lo sfondo e il ">_", che
- * diventa un foro). Il risultato è un'immagine template, che macOS colora da sé
- * su barra chiara e scura.
+ * There is no monochrome version, so I build one by keeping the saturated
+ * pixels (the blue cloud) and dropping the light ones (the background and the
+ * ">_", which becomes a hole). The result is a template image that macOS tints
+ * on its own for light and dark menu bars.
  * ------------------------------------------------------------------------- */
 
 import AppKit
@@ -23,7 +23,7 @@ for i in 0..<(w * h) {
     let r = Double(px[i*4]), g = Double(px[i*4+1]), b = Double(px[i*4+2]), al = Double(px[i*4+3]) / 255
     let mx = max(r, g, b), mn = min(r, g, b)
     let sat = mx > 0 ? (mx - mn) / mx : 0
-    // Soglie tarate sull'icona: il ">_" arriva a 0,08 di saturazione, il bordo chiaro della nuvola a 0,25
+    // Thresholds tuned on the icon: the ">_" reaches 0.08 saturation, the light edge of the cloud 0.25
     let t = min(max((sat - 0.11) / 0.08, 0), 1)
     let alpha = UInt8(t * t * (3 - 2 * t) * al * 255)
     px[i*4] = 0; px[i*4+1] = 0; px[i*4+2] = 0; px[i*4+3] = alpha

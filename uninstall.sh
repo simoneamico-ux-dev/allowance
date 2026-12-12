@@ -1,8 +1,8 @@
 #!/bin/sh
 # DESIGN ---------------------------------------------------------------------
-# Rimuove Allowance come la voce «Disinstalla Allowance…» del menu (con ⌥ premuto):
-# app, avvio al login, dati in cache e la status line di Claude Code, ma solo se è
-# quella di Allowance. Il codice resta dov'è.
+# Removes Allowance like the "Uninstall Allowance…" menu item (with Option held):
+# the app, the login item, the cached data and the Claude Code status line, but
+# only if it is the one linked by Allowance. The source stays where it is.
 # ----------------------------------------------------------------------------
 launchctl bootout "gui/$(id -u)/local.allowance" 2>/dev/null
 pkill -x Allowance 2>/dev/null
@@ -20,6 +20,6 @@ if os.path.basename(command) == "statusline.sh" and "allowance" in command.lower
     with open(path, "w") as f:
         json.dump(settings, f, indent=2, ensure_ascii=False)
         f.write("\n")
-    print("Status line di Claude Code: scollegata.")
+    print("Claude Code status line: unlinked.")
 PY
-echo "Allowance rimossa."
+echo "Allowance removed."

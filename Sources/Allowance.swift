@@ -1,30 +1,31 @@
 /* DESIGN ------------------------------------------------------------------
- * Allowance mostra nella barra dei menu i limiti d'uso di Claude e Codex: per ogni
- * servizio il logo, la sessione di 5 ore sopra e la settimana sotto, ciascuna con
- * una barretta e la percentuale, in rosso da 90% in su.
+ * Allowance shows the Claude and Codex usage limits in the menu bar: for each
+ * service its logo, the 5 hour session on top and the week below, each with a
+ * small bar and the percentage, in red from 90% up.
  *
- * Ho scelto di non toccare mai i token. I numeri li chiedo ai programmi stessi
- * (`claude -p "/usage"` e `codex app-server`), che vedono anche l'uso da altri
- * dispositivi e i reset concessi dal server, e li raccolgo gratis dai file che
- * scrivono mentre li usi (la status line di Claude Code e le sessioni di Codex).
- * Tutto finisce in due file in ~/.cache/ai-usage, e tra due dati vince sempre
- * quello osservato più di recente, così una sessione ferma da ore non può
- * riscrivere numeri vecchi su quelli nuovi.
+ * I chose never to touch tokens. I ask the tools themselves for the numbers
+ * (`claude -p "/usage"` and `codex app-server`), which also see usage from other
+ * devices and resets granted by the provider, and I collect them for free from
+ * the files they write while you use them (the Claude Code status line and the
+ * Codex sessions). Everything ends up in two files in ~/.cache/ai-usage, and
+ * between two readings the most recently observed one always wins, so a session
+ * idle for hours cannot write old numbers over new ones.
  *
- * Il costo segue una regola sola: ascolto dove posso (FSEvents, nessun lavoro a
- * riposo), chiedo solo dove serve (ogni 2 minuti con lo schermo acceso e il Mac in
- * uso, più all'apertura del menu) e ridisegno solo quando cambia un numero visibile.
+ * The cost follows a single rule: I listen where I can (FSEvents, no work while
+ * idle), I ask only where I must (every 2 minutes while the screen is on and the
+ * Mac is in use, plus when the menu opens) and I redraw only when a visible
+ * number changes.
  *
- * L'app si mantiene da sola: si installa al primo avvio, segue il cambio
- * d'account, nasconde un servizio quando l'abbonamento finisce e lo rimostra
- * quando torna.
+ * The app looks after itself: it installs on first launch, follows account
+ * switches, hides a service when its plan ends and shows it again when it comes
+ * back.
  * ------------------------------------------------------------------------- */
 
 import Cocoa
 
-// MARK: - Percorsi
+// MARK: - Paths
 
-// I test puntano ALLOWANCE_HOME su una cartella temporanea
+// Tests point ALLOWANCE_HOME at a temporary folder
 let home = ProcessInfo.processInfo.environment["ALLOWANCE_HOME"] ?? FileManager.default.homeDirectoryForCurrentUser.path
 let cacheDir = home + "/.cache/ai-usage"
 let codexDir = home + "/.codex/sessions"
@@ -34,7 +35,7 @@ let launchAgent = home + "/Library/LaunchAgents/local.allowance.plist"
 let claudeLiveOff = cacheDir + "/claude-live-off"
 let searchPath = "\(home)/.local/bin:\(home)/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
-// L'eseguibile nativo costa la metà del wrapper Node; se manca uso `codex` dal PATH
+// The native binary costs half as much as the Node wrapper; without it I fall back to `codex` from PATH
 #if arch(arm64)
 let codexPlatform = "darwin-arm64/vendor/aarch64-apple-darwin"
 #else
@@ -44,7 +45,7 @@ let codexNative = home + "/.npm-global/lib/node_modules/@openai/codex/node_modul
 
 let sources = [(key: "claude", name: "Claude", symbol: "✳︎"), (key: "codex", name: "Codex", symbol: "◎")]
 
-// MARK: - Modello
+// MARK: - Model
 
 struct Limit {
     let percent: Double
@@ -72,7 +73,7 @@ struct Usage {
     var visible: Bool { limits.contains { !$0.expired } }
 }
 
-// L'account è un identificativo opaco, mai un token: serve solo a capire se è cambiato
+// The account is an opaque identifier, never a token: it only tells me whether it changed
 enum Live {
     case limits([String: Any], account: String?)
     case noLimits(account: String?)
@@ -100,7 +101,7 @@ func window(_ minutes: Double) -> String { minutes > 1440 ? "weekly" : "session"
 func codexLimits(in path: String) -> [String: Any]? {
     guard let fh = FileHandle(forReadingAtPath: path) else { return nil }
     defer { try? fh.close() }
-    // Basta la coda: l'ultimo evento sta in fondo e una sessione può superare i 400 MB
+    // The tail is enough: the latest event is at the end and a session can grow past 400 MB
     let size = (try? fh.seekToEnd()) ?? 0
     try? fh.seek(toOffset: size > 1_000_000 ? size - 1_000_000 : 0)
     guard let data = try? fh.readToEnd() else { return nil }
@@ -114,7 +115,7 @@ func codexLimits(in path: String) -> [String: Any]? {
             let minutes = w["window_minutes"] as? Double ?? (key == "primary" ? 300 : 10080)
             out[window(minutes)] = ["used_percentage": p, "resets_at": w["resets_at"] ?? NSNull()]
         }
-        // L'ora dell'evento è l'età del dato: senza, non posso sapere se è vecchio
+        // The event time is the age of the reading: without it I cannot tell whether it is old
         guard !out.isEmpty, let seen = parseDate(obj["timestamp"] as? String) else { continue }
         out["updated"] = seen.timeIntervalSince1970
         return out
@@ -175,7 +176,7 @@ func fetchCodexLive(_ done: @escaping (Live) -> Void) {
                 replies[id] = obj
             }
         }
-        // Con lo stdin chiuso app-server esce da solo; terminate è solo la rete di sicurezza
+        // app-server exits on its own once stdin closes; terminate is only the safety net
         try? input.fileHandleForWriting.close()
         DispatchQueue.global().asyncAfter(deadline: .now() + 3) { if p.isRunning { p.terminate() } }
         done(parseLive(account: replies[2], limits: replies[3]))
@@ -184,7 +185,7 @@ func fetchCodexLive(_ done: @escaping (Live) -> Void) {
 
 func parseLive(account: [String: Any]?, limits: [String: Any]?) -> Live {
     guard let acc = account?["result"] as? [String: Any] else { return .failed }
-    // Senza account, o con una chiave API, non esistono limiti d'abbonamento da mostrare
+    // With no account, or with an API key, there are no plan limits to show
     guard let a = acc["account"] as? [String: Any], a["type"] as? String == "chatgpt" else { return .noLimits(account: nil) }
     let id = acc["userId"] as? String ?? a["email"] as? String
     guard let res = limits?["result"] as? [String: Any] else { return .failed }
@@ -202,7 +203,7 @@ func parseLive(account: [String: Any]?, limits: [String: Any]?) -> Live {
 
 // MARK: - Claude
 
-// readable è false quando Claude Code sta riscrivendo il file: non va scambiato per un logout
+// readable is false while Claude Code is rewriting the file: that must not look like a sign out
 func claudeAccount() -> (readable: Bool, id: String?) {
     guard let j = readJSON(home + "/.claude.json") else { return (false, nil) }
     return (true, (j["oauthAccount"] as? [String: Any])?["accountUuid"] as? String)
@@ -215,9 +216,9 @@ func fetchClaudeLive(_ done: @escaping (Live) -> Void) {
     let p = Process()
     p.qualityOfService = .utility
     /*
-     * --no-session-persistence evita che ogni richiesta finisca nell'elenco di --resume.
-     * --bare sarebbe più leggero ma non legge il login dell'abbonamento, e
-     * --disable-slash-commands spegnerebbe proprio /usage.
+     * --no-session-persistence keeps every request out of the --resume list.
+     * --bare would be lighter but does not read the subscription login, and
+     * --disable-slash-commands would turn off /usage itself.
      */
     let args = ["-p", "/usage", "--output-format", "json", "--no-session-persistence",
                 "--strict-mcp-config", "--setting-sources", "project"]
@@ -243,7 +244,7 @@ func fetchClaudeLive(_ done: @escaping (Live) -> Void) {
         p.waitUntilExit()
         guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let text = obj["result"] as? String else { done(.failed); return }
-        // /usage è un comando locale: se un giorno passasse dal modello consumerebbe i limiti, quindi smetto
+        // /usage is a local command: if it ever went through the model it would spend the limits, so I stop
         if ((obj["num_turns"] as? NSNumber)?.intValue ?? 0) != 0 {
             FileManager.default.createFile(atPath: claudeLiveOff, contents: nil)
             done(.failed)
@@ -253,7 +254,7 @@ func fetchClaudeLive(_ done: @escaping (Live) -> Void) {
     }
 }
 
-// Righe come "Current session: 15% used · ... · resets Dec 12 at 4:20pm (Europe/Rome)"
+// Lines like "Current session: 15% used · ... · resets Dec 12 at 4:20pm (Europe/Rome)"
 func parseClaudeUsage(_ text: String) -> [String: Any]? {
     var out: [String: Any] = [:]
     for (key, label) in [("session", "Current session"), ("weekly", "Current week \\(all models\\)")] {
@@ -272,7 +273,7 @@ func parseClaudeUsage(_ text: String) -> [String: Any]? {
     return out
 }
 
-// "Dec 16 at 2pm" non ha l'anno: a fine dicembre un reset a gennaio cade nell'anno dopo
+// "Dec 16 at 2pm" has no year: in late December a January reset falls in the next year
 func parseReset(_ s: String, zone: String) -> Date? {
     let f = DateFormatter()
     f.locale = Locale(identifier: "en_US_POSIX")
@@ -298,7 +299,7 @@ func parseReset(_ s: String, zone: String) -> Date? {
     return nil
 }
 
-// MARK: - Stato
+// MARK: - State
 
 final class Store {
     var usage: [String: Usage] = [:]
@@ -326,11 +327,11 @@ final class Store {
             var data = data
             if let account { data["account"] = account }
             if key == "claude" && stored == account { data = mergedClaude(data) }
-            // Il dato dal vivo è il più recente possibile: nessuna status line ferma può superarlo
+            // A live reading is as recent as it gets: no idle status line can beat it
             data["observed"] = Date().timeIntervalSince1970
             save(data, as: key)
         case let .noLimits(account):
-            // Un errore temporaneo non è un cambiamento: nascondo alla seconda conferma, o subito se l'account è cambiato
+            // A temporary error is not a change: I hide on the second confirmation, or at once if the account changed
             noLimitStreak[key, default: 0] += 1
             guard account == nil || stored != account || noLimitStreak[key, default: 0] >= 2 else { return }
             let now = Date().timeIntervalSince1970
@@ -340,7 +341,7 @@ final class Store {
         }
     }
 
-    // La status line scrive lo stesso file: unisco e tengo l'orario di reset già noto se stavolta manca
+    // The status line writes the same file: I merge and keep the known reset time when this reading lacks it
     func mergedClaude(_ json: [String: Any]) -> [String: Any] {
         var merged = readJSON(path("claude")) ?? [:]
         for (k, v) in json {
@@ -365,7 +366,7 @@ final class Store {
     }
 }
 
-// MARK: - Disegno
+// MARK: - Drawing
 
 func pct(_ l: Limit?) -> String { l.map { "\(Int($0.used.rounded()))%" } ?? "–" }
 func color(_ l: Limit?) -> NSColor { (l?.used ?? 0) >= 90 ? .systemRed : .labelColor }
@@ -373,7 +374,7 @@ func str(_ s: String, _ f: NSFont, _ c: NSColor = .labelColor) -> NSAttributedSt
     NSAttributedString(string: s, attributes: [.font: f, .foregroundColor: c])
 }
 
-// L'icona ufficiale di Claude ha un margine trasparente: senza ritaglio sembra più piccola di quella di Codex
+// The official Claude icon has a transparent margin: without trimming it looks smaller than the Codex one
 func trimmed(_ img: NSImage) -> NSImage {
     guard let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return img }
     let w = cg.width, h = cg.height
@@ -392,7 +393,7 @@ func trimmed(_ img: NSImage) -> NSImage {
     return NSImage(cgImage: crop, size: NSSize(width: side, height: side))
 }
 
-// I colori si risolvono a ogni disegno, così la voce segue da sola la barra chiara o scura
+// Colors resolve on every draw, so the item follows a light or dark menu bar on its own
 func barImage(_ list: [(icon: NSImage?, symbol: String, usage: Usage)]) -> NSImage {
     let H: CGFloat = 22, iconSize: CGFloat = 15, barW: CGFloat = 20, gap: CGFloat = 9
     let font = NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .medium)
@@ -435,14 +436,14 @@ func barImage(_ list: [(icon: NSImage?, symbol: String, usage: Usage)]) -> NSIma
     }
 }
 
-// MARK: - Installazione
+// MARK: - Installation
 
 func jsonString(_ s: String) -> String {
     let data = (try? JSONSerialization.data(withJSONObject: [s], options: .withoutEscapingSlashes)) ?? Data()
     return String(String(decoding: data, as: UTF8.self).dropFirst().dropLast())
 }
 
-// Riconosce anche lo script di una copia precedente in un'altra cartella, così il percorso si aggiorna
+// Also recognizes the script of an earlier copy in another folder, so the path gets updated
 func isAllowanceScript(_ command: String) -> Bool {
     let path = (command as NSString).expandingTildeInPath
     return (path as NSString).lastPathComponent == "statusline.sh" && path.lowercased().contains("allowance")
@@ -454,7 +455,7 @@ func settingsText() -> (text: String, json: [String: Any])? {
     return (text, json)
 }
 
-// Modifico il testo invece di riserializzare, così ordine e spazi del file restano quelli dell'utente
+// I edit the text instead of reserializing, so the order and spacing of the file stay the user's
 func writeSettings(_ text: String) {
     guard (try? JSONSerialization.jsonObject(with: Data(text.utf8))) != nil else { return }
     try? text.write(toFile: claudeSettings, atomically: true, encoding: .utf8)
@@ -464,7 +465,7 @@ func linkStatusLine(_ script: String) {
     guard FileManager.default.fileExists(atPath: home + "/.claude"), let settings = settingsText() else { return }
     var text = settings.text
     if let current = (settings.json["statusLine"] as? [String: Any])?["command"] as? String {
-        // Una status line di qualcun altro non la tocco
+        // Someone else's status line is left alone
         guard (current as NSString).expandingTildeInPath != script, isAllowanceScript(current) else { return }
         let old = jsonString(current)
         guard text.components(separatedBy: old).count == 2 else { return }
@@ -504,16 +505,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var menuOpen = false
     var menuServices: [String] = []
     var rows: [String: (session: NSTextField, weekly: NSTextField)] = [:]
-    // Misurato dentro il menu su macOS 27: è dove inizia il testo di "Esci da Allowance"
+    // Measured inside the menu on macOS 27: where the text of "Quit Allowance" starts
     let rowInset: CGFloat = 14
 
     func applicationDidFinishLaunching(_ note: Notification) {
-        // Partita al login e poi riaperta col doppio clic: ne basta una
+        // Started at login and then double clicked: one instance is enough
         if NSRunningApplication.runningApplications(withBundleIdentifier: "local.allowance").contains(where: { $0 != .current }) {
             NSApp.terminate(nil)
             return
         }
-        // Un'app scaricata e aperta dove si trova gira da una copia temporanea: registrarla per il login non servirebbe
+        // A downloaded app opened in place runs from a temporary copy: registering it for login would be useless
         if Bundle.main.bundlePath.contains("/AppTranslocation/") {
             message("Move Allowance to the Applications folder",
                     "Drag Allowance.app to Applications and open it from there, so it can start on its own at every login.")
@@ -584,12 +585,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    // MARK: Aggiornamenti
+    // MARK: Updates
 
     @objc func screensSlept() { screensAsleep = true }
     @objc func screensWoke() { screensAsleep = false; refreshAll() }
 
-    // Con lo schermo spento o il Mac inattivo nessuno guarda la barra, e mentre usi un servizio il dato arriva già gratis
+    // With the screen off or the Mac idle nobody looks at the bar, and while you use a service the reading already arrives for free
     @objc func liveTick() {
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
         guard !screensAsleep && idle < 600 else { return }
@@ -646,13 +647,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         render()
     }
 
-    // MARK: Barra
+    // MARK: Menu bar item
 
     @objc func render() {
         let shown = sources.compactMap { s in
             store.usage[s.key].flatMap { $0.visible ? (icon: icons[s.key], symbol: s.symbol, usage: $0) : nil }
         }
-        // La status line riscrive il file spesso: ridisegno solo se cambia quello che si vede
+        // The status line rewrites the file often: I redraw only when what you see changes
         let signature = shown.map { "\($0.symbol)\(pct($0.usage.session))\(pct($0.usage.weekly))" }.joined()
         if signature != lastDrawn {
             lastDrawn = signature
@@ -663,7 +664,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 item.isVisible = true
             }
         }
-        // Una sola sveglia, al prossimo reset, per azzerare la percentuale o nascondere il servizio
+        // A single wake-up at the next reset, to zero the percentage or hide the service
         resetTimer?.invalidate()
         resetTimer = nil
         if let next = store.usage.values.flatMap(\.limits).compactMap(\.resets).filter({ $0 > Date() }).min() {
@@ -700,7 +701,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit Allowance", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
-        // Voce alternativa: prende il posto di "Esci" tenendo premuto ⌥
+        // Alternate item: it replaces "Quit" while Option is held
         let remove = NSMenuItem(title: "Uninstall Allowance…", action: #selector(uninstall), keyEquivalent: "q")
         remove.keyEquivalentModifierMask = [.command, .option]
         remove.isAlternate = true
@@ -708,7 +709,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(remove)
     }
 
-    // Ricostruire il menu aperto lasciava uno spazio vuoto sotto "Esci": cambio solo il testo delle righe
+    // Rebuilding the open menu left a blank gap under "Quit": I only change the text of the rows
     func updateOpenMenu() {
         guard menuOpen, store.visibleServices() == menuServices else { return }
         for (key, r) in rows {
@@ -738,7 +739,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return str(text, .monospacedDigitSystemFont(ofSize: NSFont.menuFont(ofSize: 0).pointSize, weight: .regular))
     }
 
-    // Su macOS 27 le voci disattivate vengono spente anche con un colore esplicito: una vista non si evidenzia e resta leggibile
+    // On macOS 27 disabled items are dimmed even with an explicit color: a view does not highlight and stays readable
     func textRow(_ text: NSAttributedString, top: CGFloat = 4, bottom: CGFloat = 4) -> (item: NSMenuItem, label: NSTextField) {
         let label = NSTextField(labelWithAttributedString: text)
         label.sizeToFit()

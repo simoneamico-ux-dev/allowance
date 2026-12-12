@@ -1,10 +1,11 @@
 /* DESIGN ------------------------------------------------------------------
- * Disegna l'icona dell'app, «Anelli»: due anelli concentrici, fuori Claude in
- * terracotta e dentro Codex in blu. Uso: swift appicon.swift <uscita.png>
+ * Draws the app icon, "Rings": two concentric rings, Claude outside in
+ * terracotta and Codex inside in blue. Usage: swift appicon.swift <out.png>
  *
- * Ho scelto un'icona fatta solo di forme e colori, senza loghi: si legge anche a
- * 16 px e si rigenera identica su qualunque Mac, senza dipendere da altre app.
- * Segue la griglia di macOS, con il corpo di 824 px su una tela di 1024.
+ * I chose an icon made only of shapes and colors, with no logos: it reads even
+ * at 16 px and comes out identical on any Mac, without depending on other apps.
+ * It follows the macOS grid, with an 824 px body on a 1024 px canvas, and
+ * macOS adds the Liquid Glass treatment on its own.
  * ------------------------------------------------------------------------- */
 
 import AppKit
