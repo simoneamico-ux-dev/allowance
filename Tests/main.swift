@@ -321,7 +321,8 @@ read -r line
 yes '{"method":"noise","params":{}}' | head -c 6000000
 """#)
 let flooded = askCodex(flooding)
-if case .failed? = flooded.live { check(flooded.seconds < 10, "a server that floods its output is cut off quickly") } else { check(false, "a flooding server gives no reading") }
+// Measured 0.7 s reading only new lines, 8.5 s parsing everything again for every chunk
+if case .failed? = flooded.live { check(flooded.seconds < 4, "a server that floods its output is cut off quickly") } else { check(false, "a flooding server gives no reading") }
 let replyLines: [String] = [#"{"id":1,"result":{}}"#, #"{"method":"note"}"#, #"{"id":3,"result":{"x":1}}"#]
 let lines = Data((replyLines.joined(separator: "\n") + "\n").utf8)
 check(Set(replies(in: lines).keys) == [1, 3], "replies are matched by id")
