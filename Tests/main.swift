@@ -281,6 +281,37 @@ if case let .noLimits(a) = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": ["p
 } else {
     check(false, "explicitly no windows means no limits")
 }
+func fakeCodex(_ name: String, _ script: String) -> String {
+    let path = home + "/" + name
+    fm.createFile(atPath: path, contents: Data(("#!/bin/sh\n" + script).utf8), attributes: [.posixPermissions: 0o755])
+    return path
+}
+func askCodex(_ exe: String) -> (live: Live?, seconds: Double) {
+    var result: Live?
+    let started = Date()
+    fetchCodexLive(Tools(codex: exe)) { result = $0 }
+    while result == nil && Date().timeIntervalSince(started) < 30 { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    return (result, Date().timeIntervalSince(started))
+}
+let fragmented = fakeCodex("codex-fragments", #"""
+read -r line
+printf '{"id":1,'; sleep 0.2; printf '"result":{}}\n'
+read -r line; read -r line; read -r line
+printf '{"id":2,"result":{"account":{"type":"chatgpt"},"userId":"frag"}}\n{"id":3,'; sleep 0.2
+printf '"result":{"rateLimits":{"primary":{"usedPercent":12,"windowDurationMins":300,"resetsAt":%s}}}}\n' "$(($(date +%s) + 3600))"
+read -r line
+"""#)
+if case let .limits(d, account)? = askCodex(fragmented).live {
+    check(account == "frag" && percent(d, "session") == 12, "replies split across several writes are put back together")
+} else {
+    check(false, "a Codex server that answers in fragments is understood")
+}
+let flooding = fakeCodex("codex-flood", #"""
+read -r line
+yes '{"method":"noise","params":{}}' | head -c 6000000
+"""#)
+let flooded = askCodex(flooding)
+if case .failed? = flooded.live { check(flooded.seconds < 10, "a server that floods its output is cut off quickly") } else { check(false, "a flooding server gives no reading") }
 let replyLines: [String] = [#"{"id":1,"result":{}}"#, #"{"method":"note"}"#, #"{"id":3,"result":{"x":1}}"#]
 let lines = Data((replyLines.joined(separator: "\n") + "\n").utf8)
 check(Set(replies(in: lines).keys) == [1, 3], "replies are matched by id")

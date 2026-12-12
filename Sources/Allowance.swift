@@ -201,10 +201,14 @@ final class ToolRun: @unchecked Sendable {
          * closes with the pipe, when the runner goes away.
          */
         let fd = output.fileHandleForReading.fileDescriptor
-        output.fileHandleForReading.readabilityHandler = { _ in
+        var total = 0
+        output.fileHandleForReading.readabilityHandler = { handle in
             var bytes = [UInt8](repeating: 0, count: 65_536)
             let n = read(fd, &bytes, bytes.count)
             if n < 0 && (errno == EINTR || errno == EAGAIN) { return }
+            // Reading stops here at the end or past the cap, so a flood never piles up behind the deadline
+            total += max(n, 0)
+            if n <= 0 || total > maxToolOutput { handle.readabilityHandler = nil }
             let chunk = n > 0 ? Data(bytes[0..<n]) : Data()
             self.queue.async { self.received(chunk) }
         }
@@ -378,11 +382,15 @@ func fetchCodexLive(_ tools: Tools, _ done: @escaping (Live) -> Void) {
         let r = replies(in: data)
         done(r[1]?["error"] == nil ? parseLive(r) : .failed)
     }
-    var sentRequests = false
-    // The protocol wants the initialize reply before anything else
+    var r: [Int: [String: Any]] = [:], parsed = 0, sentRequests = false
+    // Only the lines completed since the last call, so a chatty server costs no more than a quiet one
     run.onOutput = { run, buffer in
-        let r = replies(in: buffer)
+        let start = buffer.startIndex + parsed
+        guard start < buffer.endIndex, let end = buffer[start...].lastIndex(of: 0x0A) else { return }
+        r.merge(replies(in: buffer[start...end])) { $1 }
+        parsed = end + 1 - buffer.startIndex
         if r[1]?["error"] != nil { run.closeInput(); return }
+        // The protocol wants the initialize reply before anything else
         if r[1] != nil && !sentRequests {
             sentRequests = true
             run.write([#"{"jsonrpc":"2.0","method":"initialized"}"#,
