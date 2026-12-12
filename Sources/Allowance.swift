@@ -1,7 +1,8 @@
 /* DESIGN ------------------------------------------------------------------
  * Allowance shows the Claude and Codex usage limits in the menu bar: for each
  * service its logo, the 5 hour window on top and the weekly window below, each
- * with a small bar and the percentage, in red from 90% up.
+ * with a small bar and the percentage; a bar in its last tenth takes the accent
+ * color of the system.
  *
  * I chose never to handle credentials. I ask the tools themselves for the
  * numbers (`claude -p "/usage"` and `codex app-server`), which also see usage
@@ -783,8 +784,22 @@ func resetPhrase(until date: Date, from start: Date = Date(), locale: Locale = u
 
 func rounded(_ l: Limit?) -> Int? { l.map { Int(min($0.used, 999).rounded()) } }
 func pct(_ l: Limit?) -> String { rounded(l).map { "\($0)%" } ?? "–" }
-// The threshold reads the rounded number, so the color always matches the digits on screen
-func color(_ l: Limit?) -> NSColor { (rounded(l) ?? 0) >= 90 ? .systemRed : .labelColor }
+
+/*
+ * A bar in its last tenth takes the accent the user picked for the whole system,
+ * a calm cue rather than an alarm; the digits stay black or white, readable on
+ * any bar. Graphite, the choice of who wants no color, keeps it monochrome. The
+ * threshold reads the rounded number, so the cue always matches the digits.
+ */
+func fillColor(_ l: Limit?, accent: NSColor = .controlAccentColor) -> NSColor {
+    guard (rounded(l) ?? 0) >= 90, let rgb = accent.usingColorSpace(.sRGB), rgb.saturationComponent > 0.2 else { return .labelColor }
+    return accent
+}
+
+// The empty part reads like the body of the battery: a white veil needs more weight on a dark bar than a black one on a light bar
+let trackColor = NSColor(name: nil) { appearance in
+    appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .white.withAlphaComponent(0.45) : .black.withAlphaComponent(0.25)
+}
 func str(_ s: String, _ f: NSFont, _ c: NSColor = .labelColor) -> NSAttributedString {
     NSAttributedString(string: s, attributes: [.font: f, .foregroundColor: c])
 }
@@ -813,13 +828,23 @@ func fillWidth(_ used: Double, track: CGFloat) -> CGFloat {
     used <= 0 ? 0 : max(1.5, track * CGFloat(min(used, 100)) / 100)
 }
 
+// What the item shows for one service; a reading that is not current gets dashes instead of bars
+struct Shown {
+    let icon: NSImage?, symbol: String, usage: Usage
+    var current = true
+}
+
 // Colors resolve on every draw, so the item follows a light or dark menu bar on its own
-func barImage(_ list: [(icon: NSImage?, symbol: String, usage: Usage)]) -> NSImage {
-    let H: CGFloat = 22, iconSize: CGFloat = 15, barW: CGFloat = 20, gap: CGFloat = 9
+func barImage(_ list: [Shown]) -> NSImage {
+    let H: CGFloat = 22, iconSize: CGFloat = 15, barW: CGFloat = 16, gap: CGFloat = 9
     let font = NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .medium)
     let lineH = str("0", font).size().height
-    let numW = list.map { x in [x.usage.session, x.usage.weekly].map { str(pct($0), font).size().width }.max() ?? 0 }
-    let colW = numW.map { iconSize + 3 + barW + 3 + $0 }
+    // An empty bar already means 0%: a value I cannot vouch for has no bar at all, only a short dash in its place
+    let dashW: CGFloat = 7
+    let colW = list.map { s in
+        s.current ? iconSize + 3 + barW + 3 + [s.usage.session, s.usage.weekly].map { str(pct($0), font).size().width }.max()!
+                  : iconSize + 3 + dashW
+    }
     let width = ceil(colW.reduce(0, +) + CGFloat(max(list.count - 1, 0)) * gap)
 
     return NSImage(size: NSSize(width: width, height: H), flipped: true) { _ in
@@ -838,17 +863,23 @@ func barImage(_ list: [(icon: NSImage?, symbol: String, usage: Usage)]) -> NSIma
             }
             for (row, l) in [s.usage.session, s.usage.weekly].enumerated() {
                 let y = row == 0 ? H / 2 - lineH + 0.5 : H / 2 - 0.5
+                guard s.current else {
+                    NSColor.secondaryLabelColor.setFill()
+                    NSBezierPath(roundedRect: NSRect(x: x0 + iconSize + 3, y: y + lineH / 2 - 0.6, width: dashW, height: 1.2),
+                                 xRadius: 0.6, yRadius: 0.6).fill()
+                    continue
+                }
                 let track = NSRect(x: x0 + iconSize + 3, y: y + (lineH - 4) / 2, width: barW, height: 4)
-                NSColor.labelColor.withAlphaComponent(0.25).setFill()
+                trackColor.setFill()
                 NSBezierPath(roundedRect: track, xRadius: 2, yRadius: 2).fill()
                 if let used = l?.used, used > 0 {
                     var fill = track
                     fill.size.width = fillWidth(used, track: barW)
                     let radius = min(2, fill.width / 2)
-                    color(l).setFill()
+                    fillColor(l).setFill()
                     NSBezierPath(roundedRect: fill, xRadius: radius, yRadius: radius).fill()
                 }
-                let t = str(pct(l), font, color(l))
+                let t = str(pct(l), font)
                 t.draw(at: NSPoint(x: x0 + colW[i] - t.size().width, y: y))
             }
             x0 += colW[i] + gap
@@ -1346,7 +1377,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func render() {
         let shown = sources.compactMap { s in
-            store.usage[s.key].flatMap { $0.visible ? (icon: icons[s.key], symbol: s.symbol, usage: $0) : nil }
+            store.usage[s.key].flatMap { $0.visible ? Shown(icon: icons[s.key], symbol: s.symbol, usage: $0) : nil }
         }
         let neutral = shown.isEmpty && neutralUntil > Date()
         // The status line rewrites its files often: I redraw only when what you see changes

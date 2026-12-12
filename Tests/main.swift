@@ -126,8 +126,21 @@ check(Limit(["used_percentage": -5]) == nil, "a negative percentage is rejected"
 check(Limit(["used_percentage": 42, "resets_at": t0 + 1000 * 86400])?.resets == nil, "a reset years away is ignored")
 check(fillWidth(16, track: 20) == 3.2 && fillWidth(40, track: 20) == 8 && fillWidth(72, track: 20) == 14.4, "the bar fill is proportional to the percentage")
 check(fillWidth(0, track: 20) == 0 && fillWidth(0.5, track: 20) == 1.5 && fillWidth(250, track: 20) == 20, "an empty bar stays empty, a tiny value stays visible, overflow is capped")
-let almost = Limit(["used_percentage": 89.6, "resets_at": t0 + 3600])
-check(pct(almost) == "90%" && color(almost) == .systemRed, "the red threshold matches the rounded digits")
+let almost = Limit(["used_percentage": 89.6, "resets_at": t0 + 3600]), below = Limit(["used_percentage": 89.4, "resets_at": t0 + 3600])
+check(pct(almost) == "90%" && fillColor(almost, accent: .systemBlue) == .systemBlue && fillColor(below, accent: .systemBlue) == .labelColor,
+      "a bar takes the accent from the rounded 90%, so the color matches the digits")
+check(fillColor(almost, accent: .systemGray) == .labelColor, "with the graphite accent the bar stays monochrome")
+func alpha(of color: NSColor, in name: NSAppearance.Name) -> CGFloat {
+    var alpha: CGFloat = 0
+    NSAppearance(named: name)!.performAsCurrentDrawingAppearance { alpha = color.usingColorSpace(.sRGB)!.alphaComponent }
+    return alpha
+}
+check(abs(alpha(of: trackColor, in: .darkAqua) - 0.45) < 0.01 && abs(alpha(of: trackColor, in: .aqua) - 0.25) < 0.01,
+      "the empty part is 45% on a dark bar and 25% on a light one")
+let sample: [String: Any] = ["session": ["used_percentage": 27], "weekly": ["used_percentage": 72], "updated": t0]
+let currentItem = barImage([Shown(icon: nil, symbol: "*", usage: Usage(sample))])
+let staleItem = barImage([Shown(icon: nil, symbol: "*", usage: Usage(sample), current: false)])
+check(staleItem.size.width < currentItem.size.width - 15, "a reading that is not current shows dashes in place of bars and numbers")
 
 // MARK: - Claude account
 
