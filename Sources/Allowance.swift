@@ -586,10 +586,9 @@ final class Store {
     func apply(_ live: Live, to key: String) {
         let stored = readJSON(path(key))
         let storedAccount = stored?["account"] as? String
-        // A cutoff only when a known account is replaced or signed out, so the first run keeps its sessions
-        let since = { (account: String?) -> Double in
-            storedAccount != nil && storedAccount != account ? now() : stored?["accountSince"] as? Double ?? 0
-        }
+        // Only a known account replaced or signed out is a change, so the first run keeps its sessions
+        let changed = { (account: String?) -> Bool in storedAccount != nil && storedAccount != account }
+        let since = { (account: String?) -> Double in changed(account) ? now() : stored?["accountSince"] as? Double ?? 0 }
         switch live {
         case .failed:
             return
@@ -601,9 +600,9 @@ final class Store {
             data["observed"] = now()
             save(data, as: key)
         case let .noLimits(account):
-            // A provider can misreport once: I hide on the second confirmation, or at once if the account changed
+            // A provider can misreport once: I hide on the second confirmation, or at once when signed out or the account changed
             noLimitStreak[key, default: 0] += 1
-            guard account == nil || storedAccount != account || noLimitStreak[key, default: 0] >= 2 else { return }
+            guard account == nil || changed(account) || noLimitStreak[key, default: 0] >= 2 else { return }
             var empty: [String: Any] = ["updated": now(), "observed": now(), "empty": true, "accountSince": since(account)]
             if let account { empty["account"] = account }
             save(empty, as: key)

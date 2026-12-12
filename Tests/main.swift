@@ -281,6 +281,15 @@ check(store.usage["codex"]?.session?.percent == 7, "a Codex log from before the 
 store.save(windows(1, 2).merging(["updated": now() + 3600]) { $1 }, as: "codex")
 check(store.age("codex") == .infinity, "a reading dated in the future counts as stale")
 
+store.save(windows(1, 2).merging(["updated": now()]) { $1 }, as: "codex")
+store.apply(.noLimits(account: "Y"), to: "codex")
+check(store.usage["codex"]?.visible == true, "numbers from the logs only, then one report without limits: still visible")
+store.apply(.noLimits(account: "Y"), to: "codex")
+check(store.usage["codex"]?.visible == false && store.cutoff("codex") == 0, "second report: hidden, and the first account seen sets no cutoff")
+store.apply(.limits(windows(3, 4).merging(["updated": now()]) { $1 }, account: "Y"), to: "codex")
+store.apply(.noLimits(account: "Z"), to: "codex")
+check(store.usage["codex"]?.visible == false && store.cutoff("codex") > 0, "another account without limits: hidden at once, with a cutoff")
+
 // MARK: - Claude Code settings
 
 let script = "/Applications/Allowance.app/Contents/Resources/statusline.sh"
