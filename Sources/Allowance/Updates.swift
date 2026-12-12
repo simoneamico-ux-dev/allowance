@@ -79,14 +79,8 @@ extension AppDelegate {
     }
 
     var isChecking: Bool { !checking.isEmpty && !offline && Date() < checkingUntil }
-    var neutralKind: Neutral { offline ? .offline : isChecking ? .checking : .noData }
 
     func current(_ service: Service) -> Bool { isCurrent(age: store.age(service), offline: offline, failed: failed.contains(service)) }
-
-    // How old the last numbers are, for the menu and VoiceOver
-    func staleness(_ service: Service) -> String {
-        String(format: L("Not updated for %@"), duration(Date().timeIntervalSince(store.usage[service]?.updated ?? Date())))
-    }
 
     // With the screen off or the Mac idle nobody looks at the bar
     func eligible() -> Bool {

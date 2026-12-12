@@ -176,37 +176,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Menu bar item
 
+    // The state of the item now; the menu forces the neutral minute on, since it only opens while the item shows
+    func state(neutralShown: Bool? = nil) -> ItemState {
+        itemState(readings(store.usage) { self.current($0) }, offline: offline, checking: isChecking,
+                  neutralShown: neutralShown ?? (neutralUntil > Date()))
+    }
+
     @objc func render() {
         if !checking.isEmpty && Date() >= checkingUntil {
             checking.removeAll()
             if store.visibleServices().isEmpty { neutralUntil = Date().addingTimeInterval(60) }
         }
-        let shown = Service.allCases.compactMap { service in
-            store.usage[service].flatMap { $0.visible ? Shown(service: service, icon: icons[service], usage: $0, current: current(service)) : nil }
-        }
-        let neutral = shown.isEmpty && (isChecking || neutralUntil > Date())
+        let state = state()
         // The status line rewrites its files often: I redraw only when what you see changes
-        // A bar going from empty to a hair changes the picture even when the digits still read 0%
-        let signature = neutral ? "neutral" : shown.map { s in
-            s.service.rawValue + (s.current ? [s.usage.session, s.usage.weekly].map { pct($0) + (($0?.used ?? 0) > 0 ? "+" : "") }.joined() : "-")
-        }.joined()
+        let signature = barSignature(state)
         if signature != lastDrawn {
             lastDrawn = signature
-            if neutral { show(ringsImage()) } else if shown.isEmpty { hide() } else { show(barImage(shown)) }
+            switch state {
+            case .hidden: hide()
+            case .neutral: show(ringsImage())
+            case let .services(readings): show(barImage(readings, icons: icons))
+            }
         }
-        item.button?.setAccessibilityValue(neutral ? spoken(neutralKind) : shown.map(spoken).joined(separator: ". "))
-        // A single wake-up: the next reset, the end of the start or of the neutral item, or a reading turning stale
+        item.button?.setAccessibilityValue(spoken(state))
         resetTimer?.invalidate()
         resetTimer = nil
-        var next = store.usage.values.flatMap(\.limits).compactMap(\.resets).filter { $0 > Date() }
-        if neutralUntil > Date() { next.append(neutralUntil) }
-        if isChecking { next.append(checkingUntil) }
-        for service in Service.allCases where offline || failed.contains(service) {
-            if let stale = store.usage[service]?.updated?.addingTimeInterval(300), stale > Date() { next.append(stale) }
-        }
-        if let soonest = next.min() {
-            let t = Timer(fireAt: soonest.addingTimeInterval(1), interval: 0, target: self,
-                          selector: #selector(render), userInfo: nil, repeats: false)
+        let watched = Service.allCases.filter { offline || failed.contains($0) }
+        if let next = nextRender(after: Date(), usage: store.usage, neutralUntil: neutralUntil,
+                                 checkingUntil: isChecking ? checkingUntil : nil, watched: watched) {
+            let t = Timer(fireAt: next.addingTimeInterval(1), interval: 0, target: self, selector: #selector(render), userInfo: nil, repeats: false)
             t.tolerance = 30
             RunLoop.main.add(t, forMode: .common)
             resetTimer = t
@@ -245,19 +243,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 button.alphaValue = 1
             }
         }
-    }
-
-    func spoken(_ neutral: Neutral) -> String {
-        switch neutral {
-        case .checking: return L("Checking usage limits…")
-        case .offline: return L("No Internet connection")
-        case .noData: return L("No usage data")
-        }
-    }
-
-    func spoken(_ s: Shown) -> String {
-        guard s.current else { return "\(s.service.name): \(L("Not available")), \(staleness(s.service))" }
-        return "\(s.service.name): \(L("5-hour limit")) \(pct(s.usage.session)), \(L("Weekly")) \(pct(s.usage.weekly))"
     }
 }
 

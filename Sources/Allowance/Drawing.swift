@@ -50,14 +50,8 @@ func fillWidth(_ used: Double, track: CGFloat) -> CGFloat {
     used <= 0 ? 0 : max(1.5, track * CGFloat(min(used, 100)) / 100)
 }
 
-// What the item shows for one service; a reading that is not current gets dashes instead of bars
-struct Shown {
-    let service: Service, icon: NSImage?, usage: Usage
-    var current = true
-}
-
 // Colors resolve on every draw, so the item follows a light or dark menu bar on its own
-func barImage(_ list: [Shown]) -> NSImage {
+func barImage(_ list: [Reading], icons: [Service: NSImage] = [:]) -> NSImage {
     let H: CGFloat = 22, iconSize: CGFloat = 15, barW: CGFloat = 16, gap: CGFloat = 9
     let font = NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .medium)
     let lineH = str("0", font).size().height
@@ -73,7 +67,7 @@ func barImage(_ list: [Shown]) -> NSImage {
         var x0: CGFloat = 0
         for (i, s) in list.enumerated() {
             let iconRect = NSRect(x: x0, y: (H - iconSize) / 2, width: iconSize, height: iconSize)
-            if let icon = s.icon {
+            if let icon = icons[s.service] {
                 NSImage(size: iconRect.size, flipped: false) { b in
                     icon.draw(in: b)
                     NSColor.labelColor.set()

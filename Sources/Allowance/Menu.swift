@@ -24,18 +24,12 @@ extension AppDelegate: NSMenuDelegate {
 
     var rowFont: NSFont { .monospacedDigitSystemFont(ofSize: NSFont.menuFont(ofSize: 0).pointSize, weight: .regular) }
 
-    // The shape of the menu: an open menu cannot be rebuilt, so when this changes the rows wait for the next opening
-    func composition() -> String {
-        let keys = store.visibleServices()
-        guard !keys.isEmpty else { return "\(neutralKind)" }
-        return keys.map { $0.rawValue + (current($0) ? "" : "-") }.joined(separator: ",") + (offline ? " offline" : "")
-    }
-
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         rows = [:]
         notes = [:]
-        menuComposition = composition()
+        let state = state(neutralShown: true)
+        menuComposition = menuShape(state, offline: offline)
         func header(_ text: String) {
             menu.addItem(textRow(str(text, .systemFont(ofSize: 11, weight: .semibold), .secondaryLabelColor), top: 5, bottom: 3).item)
         }
@@ -44,36 +38,38 @@ extension AppDelegate: NSMenuDelegate {
             menu.addItem(row.item)
             return row.label
         }
-        let keys = store.visibleServices()
-        if keys.isEmpty {
-            header(spoken(neutralKind))
-            switch neutralKind {
+        switch state {
+        case .hidden:
+            break
+        case let .neutral(kind):
+            header(spoken(kind))
+            switch kind {
             case .checking: break
             case .offline: menu.addItem(textRow(str(L("Limits will appear when the connection is back."), rowFont)).item)
             case .noData:
                 menu.addItem(textRow(str(L("Open Claude Code or Codex with a plan to see the limits here."), rowFont)).item)
                 menu.addItem(textRow(str(L("This item hides in a minute."), rowFont)).item)
             }
-        }
-        // Offline, the cause comes first and a reminder last: other devices may have used the same quota meanwhile
-        let offlineNote = offline && keys.contains { !current($0) }
-        if offlineNote {
-            header(L("No Internet connection"))
-            menu.addItem(.separator())
-        }
-        for (i, service) in keys.enumerated() {
-            guard let u = store.usage[service] else { continue }
-            if i > 0 { menu.addItem(.separator()) }
-            header(service.name)
-            if !current(service) { notes[service] = note(staleness(service)) }
-            let session = textRow(info("5-hour limit", u.session)), weekly = textRow(info("Weekly", u.weekly))
-            menu.addItem(session.item)
-            menu.addItem(weekly.item)
-            rows[service] = (session.label, weekly.label)
-        }
-        if offlineNote {
-            menu.addItem(.separator())
-            _ = note(L("Usage on other devices may be higher."))
+        case let .services(readings):
+            // Offline, the cause comes first and a reminder last: other devices may have used the same quota meanwhile
+            let offlineNote = offline && readings.contains { !$0.current }
+            if offlineNote {
+                header(L("No Internet connection"))
+                menu.addItem(.separator())
+            }
+            for (i, r) in readings.enumerated() {
+                if i > 0 { menu.addItem(.separator()) }
+                header(r.service.name)
+                if !r.current { notes[r.service] = note(staleness(r.usage)) }
+                let session = textRow(info("5-hour limit", r.usage.session)), weekly = textRow(info("Weekly", r.usage.weekly))
+                menu.addItem(session.item)
+                menu.addItem(weekly.item)
+                rows[r.service] = (session.label, weekly.label)
+            }
+            if offlineNote {
+                menu.addItem(.separator())
+                _ = note(L("Usage on other devices may be higher."))
+            }
         }
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: String(format: L("Quit %@"), "Allowance"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
@@ -85,15 +81,18 @@ extension AppDelegate: NSMenuDelegate {
         menu.addItem(remove)
     }
 
-    // Rebuilding the open menu left a blank gap under "Quit": I only change the text of the rows
+    // Rebuilding the open menu left a blank gap under "Quit": I only change the texts, and only while the shape is the same
     func updateOpenMenu() {
-        guard menuOpen, composition() == menuComposition else { return }
-        for (key, r) in rows {
-            guard let u = store.usage[key] else { continue }
+        guard menuOpen, menuShape(state(neutralShown: true), offline: offline) == menuComposition else { return }
+        for (service, r) in rows {
+            guard let u = store.usage[service] else { continue }
             r.session.attributedStringValue = info("5-hour limit", u.session)
             r.weekly.attributedStringValue = info("Weekly", u.weekly)
         }
-        for (key, label) in notes { label.attributedStringValue = str(staleness(key), .systemFont(ofSize: 11), .secondaryLabelColor) }
+        for (service, label) in notes {
+            guard let u = store.usage[service] else { continue }
+            label.attributedStringValue = str(staleness(u), .systemFont(ofSize: 11), .secondaryLabelColor)
+        }
     }
 
     func info(_ label: String, _ l: Limit?) -> NSAttributedString {

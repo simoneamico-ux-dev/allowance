@@ -138,8 +138,8 @@ func alpha(of color: NSColor, in name: NSAppearance.Name) -> CGFloat {
 check(abs(alpha(of: trackColor, in: .darkAqua) - 0.45) < 0.01 && abs(alpha(of: trackColor, in: .aqua) - 0.25) < 0.01,
       "the empty part is 45% on a dark bar and 25% on a light one")
 let sample: [String: Any] = ["session": ["used_percentage": 27], "weekly": ["used_percentage": 72], "updated": t0]
-let currentItem = barImage([Shown(service: .claude, icon: nil, usage: Usage(sample))])
-let staleItem = barImage([Shown(service: .claude, icon: nil, usage: Usage(sample), current: false)])
+let currentItem = barImage([Reading(service: .claude, usage: Usage(sample))])
+let staleItem = barImage([Reading(service: .claude, usage: Usage(sample), current: false)])
 check(staleItem.size.width < currentItem.size.width - 15, "a reading that is not current shows dashes in place of bars and numbers")
 let delegateMethods = [#selector(NSMenuDelegate.menuNeedsUpdate(_:)), #selector(NSMenuDelegate.menuWillOpen(_:)),
                        #selector(NSMenuDelegate.menuDidClose(_:)),
@@ -161,6 +161,70 @@ check(!isCurrent(age: 400, offline: true, failed: false) && !isCurrent(age: 400,
       "old, and a check failed or the network is gone: it turns to dashes")
 check(duration(14 * 60 + 20, locale: english) == "14m" && duration(3 * 3600 + 5 * 60, locale: english) == "3h 5m",
       "the age of a reading reads like the reset times")
+
+// MARK: - What the user sees
+
+func reading(_ s: Double, _ w: Double, updated: Double = t0 - 60) -> Usage {
+    Usage(["session": ["used_percentage": s, "resets_at": t0 + 3600], "weekly": ["used_percentage": w, "resets_at": t0 + 86400], "updated": updated])
+}
+func kind(_ state: ItemState) -> String {
+    switch state {
+    case .hidden: return "hidden"
+    case let .neutral(k): return "\(k)"
+    case let .services(list): return list.map { $0.service.rawValue + ($0.current ? "" : "-") }.joined(separator: ",")
+    }
+}
+func bar(_ list: Reading...) -> ItemState { .services(list) }
+let both = readings([.codex: reading(3, 10), .claude: reading(27, 72)]) { $0 == .claude }
+check(kind(.services(both)) == "claude,codex-", "the bar lists Claude then Codex, each with its own freshness")
+check(readings([.claude: bothExpired, .codex: reading(3, 10)]) { _ in true }.map(\.service) == [.codex],
+      "a service whose windows all expired leaves the bar")
+check(kind(itemState(both, offline: true, checking: true, neutralShown: true)) == "claude,codex-", "numbers to show come before any ring")
+check(kind(itemState([], offline: false, checking: true, neutralShown: false)) == "checking", "with no numbers yet the rings say a check is running")
+check(kind(itemState([], offline: true, checking: true, neutralShown: true)) == "offline", "offline, the rings name the network first")
+check(kind(itemState([], offline: false, checking: false, neutralShown: true)) == "noData", "after the checks, the rings say there is no data")
+check(kind(itemState([], offline: true, checking: false, neutralShown: false)) == "hidden" &&
+      kind(itemState([], offline: false, checking: false, neutralShown: false)) == "hidden", "once the neutral minute is over the item hides")
+
+let claudeNow = Reading(service: .claude, usage: reading(27, 72))
+check(barSignature(bar(claudeNow)) == barSignature(bar(Reading(service: .claude, usage: reading(27.3, 71.8)))),
+      "the bar is not redrawn while the rounded numbers stay the same")
+check(barSignature(bar(Reading(service: .claude, usage: reading(0, 72)))) != barSignature(bar(Reading(service: .claude, usage: reading(0.3, 72)))),
+      "a bar going from empty to a hair is redrawn though both read 0%")
+let claudeStale = Reading(service: .claude, usage: reading(27, 72), current: false)
+check(barSignature(bar(claudeStale)) == barSignature(bar(Reading(service: .claude, usage: reading(50, 90), current: false))) &&
+      barSignature(bar(claudeStale)) != barSignature(bar(claudeNow)), "dashes ignore the numbers behind them, and differ from bars")
+check(barSignature(.neutral(.checking)) == barSignature(.neutral(.noData)) && barSignature(.neutral(.checking)) != barSignature(.hidden),
+      "the rings are one picture whatever they say, and hiding is a change of its own")
+
+check(menuShape(bar(claudeNow), offline: false) == menuShape(bar(Reading(service: .claude, usage: reading(60, 80))), offline: false),
+      "new numbers keep the open menu's shape, so its rows update in place")
+check(menuShape(bar(claudeNow), offline: false) != menuShape(bar(claudeStale), offline: false) &&
+      menuShape(bar(claudeStale), offline: false) != menuShape(bar(claudeStale), offline: true),
+      "a reading turning stale or the network going changes the shape, so the menu waits for the next opening")
+check(menuShape(.neutral(.checking), offline: false) != menuShape(.neutral(.noData), offline: false), "each neutral case has its own menu")
+
+check(spoken(bar(claudeNow)) == "Claude: 5-hour limit 27%, Weekly 72%", "VoiceOver reads both limits of a current reading")
+let codexStale = Reading(service: .codex, usage: reading(3, 10, updated: t0 - 860), current: false)
+let at = Date(timeIntervalSince1970: t0)
+check(staleness(codexStale.usage, now: at) == String(format: "Not updated for %@", duration(860)), "the age of a stale reading counts from its last update")
+check(spoken(bar(claudeNow, codexStale), now: at) == "Claude: 5-hour limit 27%, Weekly 72%. Codex: Not available, " + staleness(codexStale.usage, now: at),
+      "VoiceOver says a stale reading is not available, and since when")
+check(spoken(.neutral(.checking)) == "Checking usage limits…" && spoken(.neutral(.offline)) == "No Internet connection" &&
+      spoken(.neutral(.noData)) == "No usage data" && spoken(.hidden) == "", "the rings speak their state, a hidden item says nothing")
+
+let soon = [Service.claude: Usage(["session": ["used_percentage": 10, "resets_at": t0 + 600], "weekly": ["used_percentage": 10, "resets_at": t0 - 10],
+                                   "updated": t0 - 100])]
+func wake(_ usage: [Service: Usage], neutral: Double = -1, checking: Double? = nil, watched: [Service] = []) -> Double? {
+    nextRender(after: at, usage: usage, neutralUntil: at.addingTimeInterval(neutral),
+               checkingUntil: checking.map { at.addingTimeInterval($0) }, watched: watched)?.timeIntervalSince(at).rounded()
+}
+check(wake(soon) == 600, "the item wakes at the next reset, an expired one ignored")
+check(wake(soon, watched: [.claude]) == 200 && wake(soon, watched: [.codex]) == 600,
+      "a reading turning stale wakes the item only while its service is watched")
+check(wake(soon, neutral: 60, checking: 30, watched: [.claude]) == 30 && wake(soon, neutral: 60) == 60,
+      "the end of the start or of the neutral minute wakes the item when it comes first")
+check(wake([.claude: bothExpired], neutral: -5, checking: -1, watched: [.claude]) == nil, "nothing in the past wakes the item")
 
 // MARK: - Claude account
 
