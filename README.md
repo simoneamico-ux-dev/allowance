@@ -11,7 +11,7 @@
 ## Features
 
 - Live numbers from the tools themselves. `claude -p "/usage"` and `codex app-server` report what the websites show, including usage from other devices and resets granted by the provider. Authentication stays with the installed tools: Allowance never extracts or manages credentials.
-- Account aware. When Claude or Codex moves to another account, the old numbers are dropped as soon as Allowance notices, and readings from sessions started before the switch are ignored.
+- Account aware. Allowance follows the account you get by typing `claude` or `codex` in a new terminal, a configuration moved with `CLAUDE_CONFIG_DIR` or `CODEX_HOME` included. When it moves to another account, the old numbers are dropped as soon as Allowance notices, readings from sessions started before the switch are ignored, and sessions of another configuration never mix in.
 - Subscriptions come and go. Sign out and that service leaves the bar as soon as Allowance notices. A lapsed plan leaves when Codex reports no limits twice in a row, or when its windows expire, so a network hiccup is never mistaken for a cancelled plan. It comes back on its own.
 - Several Claude Code sessions at once. Each session writes its own snapshot and the most recent observation wins, so an idle session cannot overwrite fresh numbers with old ones.
 - Resets on time. When a window resets the percentage drops to zero without waiting for new data.

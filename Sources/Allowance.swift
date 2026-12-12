@@ -9,7 +9,9 @@
  * free from the files they write while you use them: the Claude Code status
  * line, one snapshot file per session, and the Codex session logs. Between two
  * readings the most recently observed one wins. When the account changes I set
- * a cutoff, so readings from sessions started before it are ignored.
+ * a cutoff, so readings from sessions started before it are ignored. I follow
+ * the configuration a new terminal would use, a folder moved with
+ * CLAUDE_CONFIG_DIR or CODEX_HOME included, and never mix in another one.
  *
  * Anything unexpected is a temporary failure, never a change: an error or an
  * unknown format keeps the numbers I already have. A service disappears only
@@ -36,9 +38,6 @@ let home = ProcessInfo.processInfo.environment["ALLOWANCE_HOME"] ?? FileManager.
 let cacheDir = home + "/.cache/allowance"
 let claudeSessionsDir = cacheDir + "/claude"
 let claudeLiveOff = cacheDir + "/claude-live-off"
-let codexDir = home + "/.codex/sessions"
-let claudeConfig = home + "/.claude.json"
-let claudeSettings = home + "/.claude/settings.json"
 let legacyLaunchAgent = home + "/Library/LaunchAgents/local.allowance.plist"
 let scriptSuffix = "/Allowance.app/Contents/Resources/statusline.sh"
 let maxFileSize = 5_000_000
@@ -51,6 +50,28 @@ let codexPlatform = "darwin-arm64/vendor/aarch64-apple-darwin"
 let codexPlatform = "darwin-x64/vendor/x86_64-apple-darwin"
 #endif
 let codexNative = home + "/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-\(codexPlatform)/bin/codex"
+
+/*
+ * CLAUDE_CONFIG_DIR and CODEX_HOME move settings, login and logs elsewhere. I
+ * follow the folders a new terminal would use, read from the login shell with
+ * PATH; nil means the default one.
+ */
+struct Homes: Equatable {
+    var claude: String?
+    var codex: String?
+}
+var homes = Homes()
+var claudeHome: String { homes.claude ?? home + "/.claude" }
+var claudeConfig: String { homes.claude.map { $0 + "/.claude.json" } ?? home + "/.claude.json" }
+var claudeSettings: String { claudeHome + "/settings.json" }
+var codexDir: String { (homes.codex ?? home + "/.codex") + "/sessions" }
+
+// Physical path, so a folder reached through a symlink still matches; one that does not exist stays as written
+func canonical(_ path: String) -> String {
+    guard let resolved = realpath(path, nil) else { return path }
+    defer { free(resolved) }
+    return String(cString: resolved)
+}
 
 let sources = [(key: "claude", name: "Claude", symbol: "✳︎"), (key: "codex", name: "Codex", symbol: "◎")]
 
@@ -138,6 +159,10 @@ struct Tools {
     var path = "/usr/bin:/bin:/usr/sbin:/sbin"
     var claude: String?
     var codex: String?
+    var homes = Homes()
+
+    // Unset folders are removed rather than inherited, so the tools see exactly what a new terminal gives them
+    var environment: [String: String?] { ["PATH": path, "CLAUDE_CONFIG_DIR": homes.claude, "CODEX_HOME": homes.codex] }
 }
 
 // Runs a command line tool with a hard deadline; done runs once, on the main queue, even if the tool hangs
@@ -151,14 +176,14 @@ final class ToolRun: @unchecked Sendable {
     private var timedOut = false
     var onOutput: ((ToolRun, Data) -> Void)?
 
-    init(_ executable: String, _ arguments: [String], path: String, cwd: String? = nil, interactive: Bool = false,
-         done: @escaping (Data, Int32?) -> Void) {
+    init(_ executable: String, _ arguments: [String], environment: [String: String?], cwd: String? = nil,
+         interactive: Bool = false, done: @escaping (Data, Int32?) -> Void) {
         _ = ToolRun.ignoreBrokenPipes
         self.done = done
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
         var env = ProcessInfo.processInfo.environment
-        env["PATH"] = path
+        for (key, value) in environment { env[key] = value }
         process.environment = env
         if let cwd { process.currentDirectoryURL = URL(fileURLWithPath: cwd) }
         process.qualityOfService = .utility
@@ -242,6 +267,21 @@ func toolPath<S: StringProtocol>(_ answer: S) -> String? {
     return value.hasPrefix("/") && FileManager.default.isExecutableFile(atPath: value) ? value : nil
 }
 
+// One "@name=value" line per answer; whatever else the shell prints on startup is ignored
+func toolsFromShell(_ output: String) -> Tools {
+    var tools = Tools(path: "\(home)/.local/bin:\(home)/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
+    // Claude Code refuses a relative configuration folder, so only an absolute one counts
+    let folder = { (s: Substring) in s.hasPrefix("/") ? URL(fileURLWithPath: String(s)).standardized.path : nil }
+    for line in output.split(separator: "\n") {
+        if line.hasPrefix("@path=/") { tools.path = String(line.dropFirst(6)) }
+        if line.hasPrefix("@claude=") { tools.claude = toolPath(line.dropFirst(8)) }
+        if line.hasPrefix("@codex=") { tools.codex = toolPath(line.dropFirst(7)) }
+        if line.hasPrefix("@claudehome=") { tools.homes.claude = folder(line.dropFirst(12)) }
+        if line.hasPrefix("@codexhome=") { tools.homes.codex = folder(line.dropFirst(11)) }
+    }
+    return tools
+}
+
 /*
  * A login item starts with a bare PATH, so tools installed through Homebrew, npm
  * or a version manager would not be found. I ask the user's shell once, with a
@@ -249,14 +289,10 @@ func toolPath<S: StringProtocol>(_ answer: S) -> String? {
  */
 func resolveTools(_ done: @escaping (Tools) -> Void) {
     let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
-    let script = #"printf '\n@path=%s\n' "$PATH"; printf '@claude=%s\n' "$(command -v claude)"; printf '@codex=%s\n' "$(command -v codex)""#
+    let script = #"printf '\n@path=%s\n' "$PATH"; printf '@claude=%s\n' "$(command -v claude)"; printf '@codex=%s\n' "$(command -v codex)"; "#
+        + #"printf '@claudehome=%s\n' "$CLAUDE_CONFIG_DIR"; printf '@codexhome=%s\n' "$CODEX_HOME""#
     let finish = { (data: Data) in
-        var tools = Tools(path: "\(home)/.local/bin:\(home)/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
-        for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
-            if line.hasPrefix("@path=/") { tools.path = String(line.dropFirst(6)) }
-            if line.hasPrefix("@claude=") { tools.claude = toolPath(line.dropFirst(8)) }
-            if line.hasPrefix("@codex=") { tools.codex = toolPath(line.dropFirst(7)) }
-        }
+        var tools = toolsFromShell(String(decoding: data, as: UTF8.self))
         let fm = FileManager.default
         // ~/.claude/local is where Claude Code's own local installer puts the binary
         let folders = [home + "/.claude/local", home + "/.local/bin", home + "/.npm-global/bin", "/opt/homebrew/bin", "/usr/local/bin"]
@@ -265,7 +301,7 @@ func resolveTools(_ done: @escaping (Tools) -> Void) {
         if fm.isExecutableFile(atPath: codexNative) { tools.codex = codexNative }
         done(tools)
     }
-    let run = ToolRun(shell, ["-ilc", script], path: "/usr/bin:/bin") { data, _ in finish(data) }
+    let run = ToolRun(shell, ["-ilc", script], environment: ["PATH": "/usr/bin:/bin"]) { data, _ in finish(data) }
     if !run.start(deadline: 5) { finish(Data()) }
 }
 
@@ -299,8 +335,8 @@ func codexLimits(in path: String) -> [String: Any]? {
 }
 
 // A resumed old session can be the most recently modified file and still hold an older event: I compare event times
-func latestCodex(after cutoff: Double) -> (file: String, json: [String: Any])? {
-    guard let e = FileManager.default.enumerator(at: URL(fileURLWithPath: codexDir),
+func latestCodex(in dir: String, after cutoff: Double) -> (file: String, json: [String: Any])? {
+    guard let e = FileManager.default.enumerator(at: URL(fileURLWithPath: dir),
                                                  includingPropertiesForKeys: [.contentModificationDateKey]) else { return nil }
     var files: [(Date, String)] = []
     for case let url as URL in e where url.pathExtension == "jsonl" {
@@ -324,7 +360,7 @@ func replies(in data: Data) -> [Int: [String: Any]] {
 
 func fetchCodexLive(_ tools: Tools, _ done: @escaping (Live) -> Void) {
     guard let exe = tools.codex else { done(.failed); return }
-    let run = ToolRun(exe, ["app-server"], path: tools.path, interactive: true) { data, _ in
+    let run = ToolRun(exe, ["app-server"], environment: tools.environment, interactive: true) { data, _ in
         let r = replies(in: data)
         done(r[1]?["error"] == nil ? parseLive(r) : .failed)
     }
@@ -462,7 +498,7 @@ func fetchClaudeLive(_ tools: Tools, _ done: @escaping (Live) -> Void) {
      */
     let args = ["-p", "/usage", "--output-format", "json", "--no-session-persistence",
                 "--strict-mcp-config", "--setting-sources", "project"]
-    let run = ToolRun(exe, args, path: tools.path, cwd: cacheDir) { data, status in
+    let run = ToolRun(exe, args, environment: tools.environment, cwd: cacheDir) { data, status in
         done(claudeLive(from: data, status: status, account: id))
     }
     if !run.start(deadline: 30) { done(.failed) }
@@ -566,15 +602,25 @@ final class Store {
      * Claude readings come from my live file and from one snapshot per Claude Code
      * session. The newest observation wins, and a window it lacks comes from the
      * next newest reading that has it. An explicit "no limits" from the live check
-     * wins outright, so a signed out service stays hidden.
+     * wins outright, so a signed out service stays hidden. A configuration copied
+     * with my status line inside writes here too, so a snapshot counts only when
+     * the configuration its session runs with, or the folder of its transcript,
+     * is the followed one. Either is enough: should Claude Code ever keep its
+     * transcripts elsewhere, the default case keeps working.
      */
     func reloadClaude() {
         let live = readJSON(path("claude"))
         let since = live?["accountSince"] as? Double ?? 0
+        let followed = canonical(claudeHome) + "/"
+        let ours = { (path: Any?) in (path as? String).map { ($0 + "/").hasPrefix(followed) } }
         var readings = live.map { [$0] } ?? []
         let files = (try? FileManager.default.contentsOfDirectory(atPath: claudeSessionsDir)) ?? []
         for file in files where file.hasSuffix(".json") {
-            if let j = readJSON(claudeSessionsDir + "/" + file), (j["started"] as? Double ?? 0) >= since { readings.append(j) }
+            guard let j = readJSON(claudeSessionsDir + "/" + file), (j["started"] as? Double ?? 0) >= since else { continue }
+            // Snapshots written before these were recorded carry neither
+            let config = ours(j["config"]), folder = ours(j["folder"])
+            guard config == true || folder == true || (config == nil && folder == nil) else { continue }
+            readings.append(j)
         }
         readings.sort { ($0["observed"] as? Double ?? 0) > ($1["observed"] as? Double ?? 0) }
         guard let newest = readings.first else { usage["claude"] = nil; return }
@@ -785,16 +831,16 @@ func jsonString(_ s: String) -> String {
 
 // A settings file kept as a symlink, as dotfile managers do, stays one: I work on the file it points to.
 // A link that points nowhere counts as a file I cannot read
-func settingsTarget() -> String? {
-    guard (try? FileManager.default.destinationOfSymbolicLink(atPath: claudeSettings)) != nil else { return claudeSettings }
-    guard let resolved = realpath(claudeSettings, nil) else { return nil }
+func settingsTarget(_ path: String) -> String? {
+    guard (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) != nil else { return path }
+    guard let resolved = realpath(path, nil) else { return nil }
     defer { free(resolved) }
     return String(cString: resolved)
 }
 
 // A missing file means empty settings; a file I cannot read must never be replaced
-func settingsText() -> (text: String, json: [String: Any])? {
-    guard let target = settingsTarget() else { return nil }
+func settingsText(_ path: String = claudeSettings) -> (text: String, json: [String: Any])? {
+    guard let target = settingsTarget(path) else { return nil }
     var text = "{}\n"
     if FileManager.default.fileExists(atPath: target) {
         guard let size = (try? FileManager.default.attributesOfItem(atPath: target))?[.size] as? NSNumber,
@@ -808,39 +854,49 @@ func settingsText() -> (text: String, json: [String: Any])? {
 
 // I edit the text instead of reserializing, and write only if nobody changed the file meanwhile
 @discardableResult
-func writeSettings(_ text: String, replacing original: String) -> Bool {
-    guard (try? JSONSerialization.jsonObject(with: Data(text.utf8))) != nil, let target = settingsTarget() else { return false }
+func writeSettings(_ text: String, replacing original: String, in path: String = claudeSettings) -> Bool {
+    guard (try? JSONSerialization.jsonObject(with: Data(text.utf8))) != nil, let target = settingsTarget(path) else { return false }
     let current = FileManager.default.contents(atPath: target).map { String(decoding: $0, as: UTF8.self) } ?? "{}\n"
     guard current == original else { return false }
     return (try? text.write(toFile: target, atomically: true, encoding: .utf8)) != nil
 }
 
+// Every settings file that held my status line: a removal by the user is respected there, and the uninstall finds them all
+func linkedSettings() -> [String] { prefs.stringArray(forKey: "statusLineSettings") ?? [] }
+
+func rememberLinked(_ path: String) {
+    if !linkedSettings().contains(path) { prefs.set(linkedSettings() + [path], forKey: "statusLineSettings") }
+}
+
 func linkStatusLine(_ script: String) {
-    guard FileManager.default.fileExists(atPath: home + "/.claude"), let settings = settingsText() else { return }
+    let path = claudeSettings
+    guard FileManager.default.fileExists(atPath: claudeHome), let settings = settingsText(path) else { return }
     let command = shellQuote(script)
     var text = settings.text
     if let existing = settings.json["statusLine"] {
         // Someone else's status line, or one in a shape I do not know, is left alone
-        guard let current = (existing as? [String: Any])?["command"] as? String, isOurScript(current), current != command else { return }
+        guard let current = (existing as? [String: Any])?["command"] as? String, isOurScript(current) else { return }
+        rememberLinked(path)
+        guard current != command else { return }
         let old = jsonString(current)
         guard text.components(separatedBy: old).count == 2 else { return }
         text = text.replacingOccurrences(of: old, with: jsonString(command))
     } else {
-        // The user removed it after I added it once: that choice wins
-        guard !prefs.bool(forKey: "statusLineLinked") else { return }
+        // The user removed it after I added it here: that choice wins
+        guard !linkedSettings().contains(path) else { return }
         guard let end = text.lastIndex(of: "}") else { return }
         let body = String(text[..<end]).replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
         let entry = "\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"command\": \(jsonString(command))\n  }\n"
         text = body + (body.hasSuffix("{") ? "" : ",") + entry + text[end...]
     }
-    if writeSettings(text, replacing: settings.text) { prefs.set(true, forKey: "statusLineLinked") }
+    if writeSettings(text, replacing: settings.text, in: path) { rememberLinked(path) }
 }
 
 // True when no status line of mine is left in the settings
 @discardableResult
-func unlinkStatusLine() -> Bool {
-    guard FileManager.default.fileExists(atPath: claudeSettings) else { return true }
-    guard let (text, json) = settingsText() else { return false }
+func unlinkStatusLine(_ path: String = claudeSettings) -> Bool {
+    guard FileManager.default.fileExists(atPath: path) else { return true }
+    guard let (text, json) = settingsText(path) else { return false }
     guard let current = (json["statusLine"] as? [String: Any])?["command"] as? String, isOurScript(current) else { return true }
     var expected = json
     expected["statusLine"] = nil
@@ -849,15 +905,24 @@ func unlinkStatusLine() -> Bool {
         // Only a result equal to the original minus my entry is written
         if new != text, let parsed = (try? JSONSerialization.jsonObject(with: Data(new.utf8))) as? [String: Any],
            NSDictionary(dictionary: parsed).isEqual(to: expected) {
-            return writeSettings(new, replacing: text)
+            return writeSettings(new, replacing: text, in: path)
         }
     }
     return false
 }
 
+// The files I linked, plus the followed and the default ones; nothing is touched unless every one of them can be read
+@discardableResult
+func unlinkEverywhere() -> Bool {
+    var files = linkedSettings()
+    for path in [claudeSettings, home + "/.claude/settings.json"] where !files.contains(path) { files.append(path) }
+    guard files.allSatisfy({ !FileManager.default.fileExists(atPath: $0) || settingsText($0) != nil }) else { return false }
+    return files.map { unlinkStatusLine($0) }.allSatisfy { $0 }
+}
+
 // Shared by the menu and by `Allowance --uninstall`; false when the status line could not be removed, so the app stays
 func uninstallEverything() -> Bool {
-    guard unlinkStatusLine() else { return false }
+    guard unlinkEverywhere() else { return false }
     try? SMAppService.mainApp.unregister()
     if NSDictionary(contentsOfFile: legacyLaunchAgent)?["Label"] as? String == "local.allowance" {
         try? FileManager.default.removeItem(atPath: legacyLaunchAgent)
@@ -879,6 +944,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var resolvedAt = Date.distantPast
     var icons: [String: NSImage] = [:]
     var stream: FSEventStreamRef?
+    var following: Homes?
     var resetTimer: Timer?
     var lastDrawn = ""
     var fetching: Set<String> = []
@@ -907,7 +973,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         setupLoginItem()
-        if let script = Bundle.main.path(forResource: "statusline", ofType: "sh") { linkStatusLine(script) }
         for s in sources {
             if let url = Bundle.main.url(forResource: s.key, withExtension: "png"), let img = NSImage(contentsOf: url) {
                 icons[s.key] = trimmed(img)
@@ -928,8 +993,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             neutralUntil = Date().addingTimeInterval(60)
         }
         render()
-        watch()
-        rescanCodex()
         resolve { self.refreshAll() }
 
         let live = Timer(timeInterval: 120, target: self, selector: #selector(liveTick), userInfo: nil, repeats: true)
@@ -995,9 +1058,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         resolveTools { tools in
             MainActor.assumeIsolated {
                 self.tools = tools
+                self.follow(tools.homes)
                 then()
             }
         }
+    }
+
+    // The first answer of the shell says where Claude Code and Codex live; a later change moves everything with them
+    func follow(_ new: Homes) {
+        guard following != new else { return }
+        following = new
+        homes = new
+        if let script = Bundle.main.path(forResource: "statusline", ofType: "sh") { linkStatusLine(script) }
+        watch()
+        store.reloadClaude()
+        rescanCodex()
+        render()
     }
 
     @objc func screensSlept() { screensAsleep = true }
@@ -1062,9 +1138,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func rescanCodex() {
-        let since = store.cutoff("codex")
+        let dir = codexDir, since = store.cutoff("codex")
         work.async {
-            let found = latestCodex(after: since)
+            let found = latestCodex(in: dir, after: since)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     if let found { self.store.storeCodex(found.json, from: found.file) }
@@ -1075,6 +1151,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func watch() {
+        if let old = stream {
+            FSEventStreamStop(old)
+            FSEventStreamInvalidate(old)
+            FSEventStreamRelease(old)
+            stream = nil
+        }
         try? FileManager.default.createDirectory(atPath: claudeSessionsDir, withIntermediateDirectories: true)
         var ctx = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
                                        retain: nil, release: nil, copyDescription: nil)
@@ -1090,7 +1172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                           FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 5,
                                           FSEventStreamCreateFlags(flags)) else { return }
         FSEventStreamSetDispatchQueue(s, .main)
-        guard FSEventStreamStart(s) else { FSEventStreamRelease(s); return }
+        guard FSEventStreamStart(s) else { FSEventStreamInvalidate(s); FSEventStreamRelease(s); return }
         stream = s
     }
 
@@ -1102,7 +1184,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else if paths.contains(where: { $0.hasPrefix(claudeSessionsDir) || $0.hasSuffix("/claude.json") }) {
             store.reloadClaude()
         }
-        let logs = Set(paths.filter { $0.hasSuffix(".jsonl") && $0.contains("/.codex/sessions/") })
+        // Of the two folders I watch, only the Codex one holds .jsonl files, wherever CODEX_HOME puts it
+        let logs = Set(paths.filter { $0.hasSuffix(".jsonl") })
         if !logs.isEmpty {
             work.async {
                 let found = logs.compactMap { file in codexLimits(in: file).map { (file, $0) } }

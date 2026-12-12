@@ -1,6 +1,7 @@
 /* DESIGN ------------------------------------------------------------------
  * Tests for the Allowance logic: parsing /usage, Codex replies, session files,
- * snapshots per session, account switches and edits to the Claude Code settings.
+ * snapshots per session, account switches, edits to the Claude Code settings and
+ * configurations moved with CLAUDE_CONFIG_DIR or CODEX_HOME.
  *
  * I chose dependency-free tests compiled together with Allowance.swift. They run
  * only inside a temporary folder (ALLOWANCE_HOME, set by run.sh) and refuse to
@@ -160,13 +161,18 @@ check(toolPath(localClaude) == localClaude, "a plain path to an executable is ac
 check(toolPath("alias claude='\(localClaude)'") == localClaude && toolPath("alias claude=\(localClaude)") == localClaude, "an alias to an executable is followed, quoted or not")
 check(toolPath("~/.claude/local/claude") == localClaude, "a path starting with the home folder is expanded")
 check(toolPath("alias claude='claude --model opus'") == nil && toolPath("") == nil && toolPath("claude: not found") == nil, "an alias with arguments or an empty answer is not a tool")
+let answer = toolsFromShell("Welcome!\n@path=/opt/bin:/usr/bin\n@claude=\n@codex=\n@claudehome=/Users/x/.claude-work/\n@codexhome=work/codex\n")
+check(answer.path == "/opt/bin:/usr/bin" && answer.homes.claude == "/Users/x/.claude-work" && answer.homes.codex == nil,
+      "the shell's configuration folders are read, a trailing slash dropped and a relative folder ignored")
+check(toolsFromShell("@claudehome=\n@codexhome=\n").homes == Homes(), "unset configuration folders mean the default ones")
 
 // MARK: - Running tools
 
-func runTool(_ exe: String, _ args: [String], deadline: TimeInterval) -> (data: Data, status: Int32?, seconds: Double)? {
+func runTool(_ exe: String, _ args: [String], deadline: TimeInterval,
+             environment: [String: String?] = ["PATH": "/usr/bin:/bin"]) -> (data: Data, status: Int32?, seconds: Double)? {
     var result: (Data, Int32?)?
     let started = Date()
-    let run = ToolRun(exe, args, path: "/usr/bin:/bin") { data, status in result = (data, status) }
+    let run = ToolRun(exe, args, environment: environment) { data, status in result = (data, status) }
     guard run.start(deadline: deadline) else { return nil }
     while result == nil && Date().timeIntervalSince(started) < deadline + 5 { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
     return result.map { ($0.0, $0.1, Date().timeIntervalSince(started)) }
@@ -180,6 +186,12 @@ check(stuck.map { $0.status == nil && $0.seconds < 2 } ?? false, "a tool that ha
 let broken = Pipe()
 try? broken.fileHandleForReading.close()
 check((try? broken.fileHandleForWriting.write(contentsOf: Data("x".utf8))) == nil, "a write to a tool that already exited fails instead of killing the app")
+setenv("CODEX_HOME", "/inherited/codex", 1)
+let seenByTool = runTool("/bin/sh", ["-c", #"printf '%s|%s' "${CLAUDE_CONFIG_DIR-unset}" "${CODEX_HOME-unset}""#], deadline: 5,
+                         environment: Tools(homes: Homes(claude: "/x/claude", codex: nil)).environment)
+check(seenByTool.map { String(decoding: $0.data, as: UTF8.self) == "/x/claude|unset" } ?? false,
+      "tools get the followed folders, and an unset one is removed even when Allowance inherited it")
+unsetenv("CODEX_HOME")
 
 // MARK: - Codex replies
 
@@ -242,7 +254,7 @@ let resumed = codexDir + "/rollout-b.jsonl"
 try! event("2026-11-20T10:00:00.000Z", 10).write(toFile: resumed, atomically: true, encoding: .utf8)
 try! fm.setAttributes([.modificationDate: Date()], ofItemAtPath: resumed)
 try! fm.setAttributes([.modificationDate: Date().addingTimeInterval(-600)], ofItemAtPath: rollout)
-check(latestCodex(after: 0)?.json["updated"] as? Double == parseDate("2026-12-01T10:00:00.000Z")?.timeIntervalSince1970,
+check(latestCodex(in: codexDir, after: 0)?.json["updated"] as? Double == parseDate("2026-12-01T10:00:00.000Z")?.timeIntervalSince1970,
       "the newest event wins over the most recently modified file")
 
 // MARK: - Snapshots and accounts
@@ -328,7 +340,7 @@ let quoted = shellQuote(script)
 func settings() -> String { (try? String(contentsOfFile: claudeSettings, encoding: .utf8)) ?? "" }
 func statusCommand() -> String? { ((readJSON(claudeSettings) ?? [:])["statusLine"] as? [String: Any])?["command"] as? String }
 func write(_ text: String) { try! text.write(toFile: claudeSettings, atomically: true, encoding: .utf8) }
-func fresh() { prefs.removeObject(forKey: "statusLineLinked") }
+func fresh() { prefs.removeObject(forKey: "statusLineSettings") }
 
 try? fm.removeItem(atPath: claudeSettings)
 fresh(); linkStatusLine(script)
@@ -357,7 +369,7 @@ let unreadable = Data([0x7B, 0xFF, 0xFE, 0x7D])
 try! unreadable.write(to: URL(fileURLWithPath: claudeSettings))
 fresh(); linkStatusLine(script)
 check(fm.contents(atPath: claudeSettings) == unreadable, "a settings file that cannot be read is never replaced")
-check(!unlinkStatusLine() && !prefs.bool(forKey: "statusLineLinked"), "an unreadable file reports a failed uninstall and is not marked as linked")
+check(!unlinkStatusLine() && !linkedSettings().contains(claudeSettings), "an unreadable file reports a failed uninstall and is not marked as linked")
 
 write("{\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"command\": \"/Users/x/Desktop/Allowance.app/Contents/Resources/statusline.sh\"\n  },\n  \"model\": \"opus\"\n}\n")
 fresh(); linkStatusLine(script)
@@ -395,6 +407,64 @@ try! fm.removeItem(atPath: claudeSettings)
 write(original)
 writeSettings("{\"changed\": true}", replacing: "{\"someone\": \"else\"}")
 check(settings() == original, "a file changed by someone else meanwhile is not overwritten")
+
+// MARK: - Moved configurations
+
+let moved = home + "/claude-work"
+let defaultSettings = home + "/.claude/settings.json", movedSettings = moved + "/settings.json"
+try! fm.createDirectory(atPath: moved + "/projects/p", withIntermediateDirectories: true)
+homes = Homes(claude: moved, codex: home + "/codex-work")
+check(claudeConfig == moved + "/.claude.json" && claudeSettings == movedSettings && codexDir == home + "/codex-work/sessions",
+      "a moved configuration takes the account file, the settings and the Codex logs with it")
+config(#"{"oauthAccount":{"accountUuid":"WORK"}}"#)
+check(claudeAccount().id == "WORK", "the account is read from the moved configuration")
+
+fresh()
+homes = Homes()
+try! original.write(toFile: defaultSettings, atomically: true, encoding: .utf8)
+linkStatusLine(script)
+try! fm.moveItem(atPath: home + "/.claude", toPath: home + "/.claude-away")
+homes = Homes(claude: moved)
+try! original.write(toFile: movedSettings, atomically: true, encoding: .utf8)
+linkStatusLine(script)
+check(statusCommand() == quoted && linkedSettings() == [defaultSettings, movedSettings],
+      "the moved configuration gets the status line too, with no default folder at all, and both files are remembered")
+try! fm.moveItem(atPath: home + "/.claude-away", toPath: home + "/.claude")
+unlinkStatusLine()
+linkStatusLine(script)
+check(statusCommand() == nil, "removed by the user in the moved configuration, it is not added back")
+write("{\n  \"statusLine\": {\"type\": \"command\", \"command\": \(jsonString(quoted))}\n}\n")
+homes = Homes()
+try! Data([0x7B, 0xFF, 0x7D]).write(to: URL(fileURLWithPath: movedSettings))
+check(!unlinkEverywhere() && statusCommand() == quoted, "a file that cannot be read stops the uninstall before anything is touched")
+try! "{\n  \"statusLine\": {\"type\": \"command\", \"command\": \(jsonString(quoted))}\n}\n".write(toFile: movedSettings, atomically: true, encoding: .utf8)
+check(unlinkEverywhere() && statusCommand() == nil && readJSON(movedSettings)?["statusLine"] == nil && settings() == original,
+      "uninstall clears every file it linked, even without knowing the moved configuration")
+
+for file in (try? fm.contentsOfDirectory(atPath: claudeSessionsDir)) ?? [] { try? fm.removeItem(atPath: claudeSessionsDir + "/" + file) }
+try? fm.removeItem(atPath: store.path("claude"))
+homes = Homes(claude: moved)
+func snapshot(_ name: String, _ s: Double, config: String?, folder: String?, observed: Double) {
+    var j: [String: Any] = ["session": ["used_percentage": s, "resets_at": t0 + 3600], "updated": observed, "observed": observed, "started": t0 - 100]
+    if let config { j["config"] = config }
+    if let folder { j["folder"] = folder }
+    writeJSON(j, to: claudeSessionsDir + "/\(name).json")
+    store.reloadClaude()
+}
+let workHome = canonical(moved), baseHome = canonical(home + "/.claude"), otherHome = canonical(home) + "/claude-work-old"
+snapshot("work", 21, config: workHome, folder: workHome + "/projects/p", observed: now() - 50)
+check(store.usage["claude"]?.session?.percent == 21, "a session of the followed configuration counts")
+snapshot("personal", 64, config: baseHome, folder: baseHome + "/projects/p", observed: now() - 40)
+check(store.usage["claude"]?.session?.percent == 21, "a session of another configuration never mixes in")
+snapshot("lookalike", 88, config: otherHome, folder: otherHome + "/projects/p", observed: now() - 30)
+check(store.usage["claude"]?.session?.percent == 21, "a configuration whose name starts like the followed one is still another one")
+snapshot("unknown-config", 45, config: nil, folder: workHome + "/projects/p", observed: now() - 20)
+check(store.usage["claude"]?.session?.percent == 45, "a transcript in the followed folder is enough when the configuration is unknown")
+snapshot("transcripts-moved", 52, config: workHome, folder: canonical(home) + "/elsewhere/p", observed: now() - 10)
+check(store.usage["claude"]?.session?.percent == 52, "running with the followed configuration is enough, wherever the transcript lives")
+snapshot("earlier-build", 33, config: nil, folder: nil, observed: now())
+check(store.usage["claude"]?.session?.percent == 33, "a snapshot written before these were recorded still counts")
+homes = Homes()
 
 prefs.removePersistentDomain(forName: prefsDomain)
 print("\(passed) tests passed, \(failed) failed")

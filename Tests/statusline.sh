@@ -1,8 +1,9 @@
 #!/bin/sh
 # DESIGN ---------------------------------------------------------------------
-# Status line tests: each session writes its own snapshot, a reading older than
-# the one saved never overwrites it, and without a session or a transcript
-# nothing is written. Runs in a temporary folder.
+# Status line tests: each session writes its own snapshot with the physical
+# folders of its transcript and configuration, a reading older than the one saved never overwrites
+# it, unchanged numbers are not written again, and without a session or a
+# transcript nothing is written. Runs in a temporary folder.
 # ----------------------------------------------------------------------------
 set -e
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -43,6 +44,21 @@ rm "$dir/four.json"
 input "" "$tmp/one.jsonl" 50 50 | HOME="$tmp" "$statusline"
 input three /missing 50 50 | HOME="$tmp" "$statusline"
 expect "$(ls "$dir" | wc -l | tr -d ' ')" 2 "no session or no transcript, no write"
+mkdir -p "$tmp/real/projects/p"
+ln -s "$tmp/real" "$tmp/link"
+touch "$tmp/real/projects/p/five.jsonl"
+input five "$tmp/link/projects/p/five.jsonl" 40 60 | HOME="$tmp" "$statusline"
+expect "$("$JQ" -r '.folder' "$dir/five.json")" "$(cd "$tmp/real/projects/p" && pwd -P)" "a snapshot records the physical folder of its transcript"
+inode=$(ls -i "$dir/five.json" | awk '{print $1}')
+input five "$tmp/link/projects/p/five.jsonl" 40 60 | HOME="$tmp" "$statusline"
+expect "$(ls -i "$dir/five.json" | awk '{print $1}')" "$inode" "the same numbers within five minutes are not written again"
+expect "$("$JQ" -r '.config // "none"' "$dir/five.json")" none "without a configuration folder on disk none is recorded"
+touch "$tmp/real/projects/p/six.jsonl"
+input six "$tmp/real/projects/p/six.jsonl" 41 61 | HOME="$tmp" CLAUDE_CONFIG_DIR="$tmp/link" "$statusline"
+expect "$("$JQ" -r '.config' "$dir/six.json")" "$(cd "$tmp/real" && pwd -P)" "a snapshot records the physical configuration folder the session runs with"
+inode=$(ls -i "$dir/six.json" | awk '{print $1}')
+input six "$tmp/real/projects/p/six.jsonl" 41 61 | HOME="$tmp" CLAUDE_CONFIG_DIR="$tmp/link" "$statusline"
+expect "$(ls -i "$dir/six.json" | awk '{print $1}')" "$inode" "with a configuration recorded, the same numbers are not written again either"
 
 echo "$passed tests passed, $failed failed"
 [ "$failed" -eq 0 ]
