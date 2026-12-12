@@ -2,8 +2,7 @@ import Cocoa
 
 // `Allowance --uninstall` runs the same uninstall as the menu item, for uninstall.sh
 if CommandLine.arguments.contains("--uninstall") {
-    uninstallEverything()
-    exit(0)
+    exit(uninstallEverything() ? 0 : 1)
 }
 
 let app = NSApplication.shared

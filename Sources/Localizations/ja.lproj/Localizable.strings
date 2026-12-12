@@ -14,3 +14,5 @@
 "No usage data" = "使用状況データがありません";
 "Open Claude Code or Codex with a plan to see the limits here." = "プランのあるClaude CodeまたはCodexを開くと、ここに制限が表示されます。";
 "This item hides in a minute." = "この項目は1分後に非表示になります。";
+"Uninstall failed" = "アンインストールできませんでした";
+"The Claude Code settings could not be updated, so nothing was removed." = "Claude Codeの設定を更新できなかったため、何も削除されていません。";

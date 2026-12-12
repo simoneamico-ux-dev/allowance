@@ -14,3 +14,5 @@
 "No usage data" = "Tidak ada data penggunaan";
 "Open Claude Code or Codex with a plan to see the limits here." = "Buka Claude Code atau Codex dengan paket untuk melihat batasnya di sini.";
 "This item hides in a minute." = "Item ini akan tersembunyi dalam satu menit.";
+"Uninstall failed" = "Gagal menghapus instalan";
+"The Claude Code settings could not be updated, so nothing was removed." = "Pengaturan Claude Code tidak dapat diperbarui, jadi tidak ada yang dihapus.";

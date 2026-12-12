@@ -14,3 +14,5 @@
 "No usage data" = "사용량 데이터 없음";
 "Open Claude Code or Codex with a plan to see the limits here." = "요금제가 있는 Claude Code 또는 Codex를 열면 여기에 한도가 표시됩니다.";
 "This item hides in a minute." = "이 항목은 1분 후에 사라집니다.";
+"Uninstall failed" = "제거하지 못함";
+"The Claude Code settings could not be updated, so nothing was removed." = "Claude Code 설정을 업데이트할 수 없어 아무것도 제거되지 않았습니다.";

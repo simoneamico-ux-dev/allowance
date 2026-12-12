@@ -14,3 +14,5 @@
 "No usage data" = "उपयोग का कोई डेटा नहीं";
 "Open Claude Code or Codex with a plan to see the limits here." = "यहाँ सीमाएँ देखने के लिए किसी प्लान के साथ Claude Code या Codex खोलें।";
 "This item hides in a minute." = "यह आइटम एक मिनट में छिप जाएगा।";
+"Uninstall failed" = "अनइंस्टॉल नहीं हो सका";
+"The Claude Code settings could not be updated, so nothing was removed." = "Claude Code की सेटिंग्स अपडेट नहीं हो सकीं, इसलिए कुछ भी नहीं हटाया गया।";

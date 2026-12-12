@@ -14,3 +14,5 @@
 "No usage data" = "Sem dados de uso";
 "Open Claude Code or Codex with a plan to see the limits here." = "Abra o Claude Code ou o Codex com um plano para ver os limites aqui.";
 "This item hides in a minute." = "Este item desaparecerá em um minuto.";
+"Uninstall failed" = "Falha na desinstalação";
+"The Claude Code settings could not be updated, so nothing was removed." = "Não foi possível atualizar os ajustes do Claude Code, então nada foi removido.";
