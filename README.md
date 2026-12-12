@@ -27,7 +27,7 @@
 ./install.sh
 ```
 
-Builds `~/Applications/Allowance.app` and opens it. To use it on another Mac, copy the app: it needs no developer tools. Requires macOS 14 and Claude Code or Codex signed in. The interface is in Italian.
+Builds `~/Applications/Allowance.app` and opens it. To use it on another Mac, copy the app: it needs no developer tools. Requires macOS 14 and Claude Code or Codex signed in.
 
 ## Development
 

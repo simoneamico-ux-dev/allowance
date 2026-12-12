@@ -504,7 +504,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var menuOpen = false
     var menuServices: [String] = []
     var rows: [String: (session: NSTextField, weekly: NSTextField)] = [:]
-    let locale = Locale(identifier: "it_IT")
     // Misurato dentro il menu su macOS 27: è dove inizia il testo di "Esci da Allowance"
     let rowInset: CGFloat = 14
 
@@ -516,8 +515,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         // Un'app scaricata e aperta dove si trova gira da una copia temporanea: registrarla per il login non servirebbe
         if Bundle.main.bundlePath.contains("/AppTranslocation/") {
-            message("Sposta Allowance nella cartella Applicazioni",
-                    "Trascina Allowance.app in Applicazioni e aprila da lì: così potrà partire da sola a ogni accensione.")
+            message("Move Allowance to the Applications folder",
+                    "Drag Allowance.app to Applications and open it from there, so it can start on its own at every login.")
             NSApp.terminate(nil)
             return
         }
@@ -568,15 +567,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         alert.informativeText = text
         if let confirm {
             alert.addButton(withTitle: confirm)
-            alert.addButton(withTitle: "Annulla")
+            alert.addButton(withTitle: "Cancel")
         }
         return alert.runModal() == .alertFirstButtonReturn
     }
 
     @objc func uninstall() {
-        guard message("Disinstallare Allowance?",
-                      "Toglie l'avvio al login, la status line di Claude Code collegata da Allowance e i dati in cache, poi sposta l'app nel Cestino.",
-                      confirm: "Disinstalla") else { return }
+        guard message("Uninstall Allowance?",
+                      "This removes the login item, the Claude Code status line linked by Allowance and the cached data, then moves the app to the Trash.",
+                      confirm: "Uninstall") else { return }
         try? FileManager.default.removeItem(atPath: launchAgent)
         unlinkStatusLine()
         try? FileManager.default.removeItem(atPath: cacheDir)
@@ -694,15 +693,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let s = sources.first(where: { $0.key == key }), let u = store.usage[key] else { continue }
             if !menu.items.isEmpty { menu.addItem(.separator()) }
             menu.addItem(textRow(str(s.name, .systemFont(ofSize: 11, weight: .semibold), .secondaryLabelColor), top: 5, bottom: 3).item)
-            let session = textRow(info("Sessione", u.session)), weekly = textRow(info("Settimana", u.weekly))
+            let session = textRow(info("Session", u.session)), weekly = textRow(info("Week", u.weekly))
             menu.addItem(session.item)
             menu.addItem(weekly.item)
             rows[key] = (session.label, weekly.label)
         }
         menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Esci da Allowance", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.addItem(NSMenuItem(title: "Quit Allowance", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         // Voce alternativa: prende il posto di "Esci" tenendo premuto ⌥
-        let remove = NSMenuItem(title: "Disinstalla Allowance…", action: #selector(uninstall), keyEquivalent: "q")
+        let remove = NSMenuItem(title: "Uninstall Allowance…", action: #selector(uninstall), keyEquivalent: "q")
         remove.keyEquivalentModifierMask = [.command, .option]
         remove.isAlternate = true
         remove.target = self
@@ -714,26 +713,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard menuOpen, store.visibleServices() == menuServices else { return }
         for (key, r) in rows {
             guard let u = store.usage[key] else { continue }
-            r.session.attributedStringValue = info("Sessione", u.session)
-            r.weekly.attributedStringValue = info("Settimana", u.weekly)
+            r.session.attributedStringValue = info("Session", u.session)
+            r.weekly.attributedStringValue = info("Week", u.weekly)
         }
     }
 
     func info(_ label: String, _ l: Limit?) -> NSAttributedString {
         var text = "\(label): \(pct(l))"
         if let r = l?.resets, r > Date() {
-            let f = DateFormatter()
-            f.locale = locale
-            f.setLocalizedDateFormatFromTemplate("HH:mm")
-            var when = "alle " + f.string(from: r)
+            let time = DateFormatter()
+            time.setLocalizedDateFormatFromTemplate("jmm")
+            var when = "at " + time.string(from: r)
             let cal = Calendar.current
             if cal.isDateInTomorrow(r) {
-                when = "domani " + when
+                when = "tomorrow " + when
             } else if !cal.isDateInToday(r) {
-                f.setLocalizedDateFormatFromTemplate("EEE")
-                when = f.string(from: r) + " " + when
+                let day = DateFormatter()
+                day.locale = Locale(identifier: "en_US_POSIX")
+                day.setLocalizedDateFormatFromTemplate("EEE")
+                when = day.string(from: r) + " " + when
             }
-            text += " (reset \(when))"
+            text += " (resets \(when))"
         }
         return str(text, .monospacedDigitSystemFont(ofSize: NSFont.menuFont(ofSize: 0).pointSize, weight: .regular))
     }
