@@ -404,22 +404,24 @@ func parseLive(_ r: [Int: [String: Any]]) -> Live {
     if ["apiKey", "amazonBedrock", "gcp"].contains(type) { return .noLimits(account: nil) }
     guard type == "chatgpt" else { return .failed }
     let id = acc["userId"] as? String ?? a["email"] as? String
-    guard let res = r[3]?["result"] as? [String: Any] else { return .failed }
+    // From here the account is known: whatever goes wrong with the limits, a switch still counts
+    let unknown = id.map(Live.accountOnly) ?? .failed
+    guard let res = r[3]?["result"] as? [String: Any] else { return unknown }
     let bucket = (res["rateLimitsByLimitId"] as? [String: Any])?["codex"] as? [String: Any]
         ?? (res["rateLimits"] as? [String: Any]).flatMap { ($0["limitId"] as? String ?? "codex") == "codex" ? $0 : nil }
-    guard let rl = bucket else { return .failed }
+    guard let rl = bucket else { return unknown }
     // "No limits" needs both windows present and explicitly empty; anything else I cannot read is a format change
     if rl["primary"] is NSNull && rl["secondary"] is NSNull { return .noLimits(account: id) }
     var out: [String: Any] = [:]
     for key in ["primary", "secondary"] {
         guard let w = rl[key] as? [String: Any] else { continue }
         guard let p = w["usedPercent"] as? NSNumber, let minutes = (w["windowDurationMins"] as? NSNumber)?.doubleValue,
-              let name = window(minutes) else { return .failed }
+              let name = window(minutes) else { return unknown }
         let entry: [String: Any] = ["used_percentage": p, "resets_at": w["resetsAt"] ?? NSNull()]
-        guard Limit(entry) != nil else { return .failed }
+        guard Limit(entry) != nil else { return unknown }
         out[name] = entry
     }
-    if out.isEmpty { return .failed }
+    if out.isEmpty { return unknown }
     out["updated"] = now()
     return .limits(out, account: id)
 }
@@ -451,7 +453,10 @@ func topLevelValue(_ key: String, in data: Data) -> ConfigValue {
             }
             return n
         }
-        var i = 0, depth = 0, sawRoot = false
+        var i = 0, depth = 0, sawRoot = false, signedOut = false
+        while i < n, blank(b[i]) { i += 1 }
+        // Only an object can be the configuration; anything else is a file being written or replaced
+        guard i < n, b[i] == 0x7B else { return .unreadable }
         while i < n {
             let c = b[i]
             if c == 0x22 {
@@ -463,7 +468,8 @@ func topLevelValue(_ key: String, in data: Data) -> ConfigValue {
                     if j < n, b[j] == 0x3A {
                         j += 1
                         while j < n, blank(b[j]) { j += 1 }
-                        if j + 4 <= n, Array(b[j..<(j + 4)]) == Array("null".utf8) { return .null }
+                        // A null counts only once the document closes, so a half written file is no sign out
+                        if j + 4 <= n, Array(b[j..<(j + 4)]) == Array("null".utf8) { signedOut = true; i = j + 4; continue }
                         guard j < n, b[j] == 0x7B else { return .unreadable }
                         var k = j, d = 0
                         while k < n {
@@ -481,7 +487,8 @@ func topLevelValue(_ key: String, in data: Data) -> ConfigValue {
             if c == 0x7B || c == 0x5B { depth += 1; sawRoot = true } else if c == 0x7D || c == 0x5D { depth -= 1 }
             i += 1
         }
-        return sawRoot && depth == 0 ? .missing : .unreadable
+        guard sawRoot && depth == 0 else { return .unreadable }
+        return signedOut ? .null : .missing
     }
 }
 
@@ -492,7 +499,8 @@ func claudeAccount() -> (readable: Bool, id: String?) {
     guard let size = (try? fm.attributesOfItem(atPath: claudeConfig))?[.size] as? NSNumber, size.intValue <= 64_000_000,
           let data = fm.contents(atPath: claudeConfig) else { return (false, nil) }
     switch topLevelValue("oauthAccount", in: data) {
-    case let .object(account): return (true, account["accountUuid"] as? String)
+    // An account without the identifier I know is a format change, not a sign out
+    case let .object(account): return (account["accountUuid"] is String, account["accountUuid"] as? String)
     case .null, .missing: return (true, nil)
     case .unreadable: return (false, nil)
     }
@@ -502,8 +510,7 @@ func fetchClaudeLive(_ tools: Tools, _ done: @escaping (Live) -> Void) {
     let account = claudeAccount()
     guard account.readable else { done(.failed); return }
     guard let id = account.id else { done(.noLimits(account: nil)); return }
-    guard claudeLiveAllowed() else { done(.accountOnly(id)); return }
-    guard let exe = tools.claude else { done(.failed); return }
+    guard claudeLiveAllowed(), let exe = tools.claude else { done(.accountOnly(id)); return }
     try? FileManager.default.createDirectory(atPath: cacheDir, withIntermediateDirectories: true)
     /*
      * --no-session-persistence keeps every request out of the --resume list.
@@ -515,26 +522,31 @@ func fetchClaudeLive(_ tools: Tools, _ done: @escaping (Live) -> Void) {
     let run = ToolRun(exe, args, environment: tools.environment, cwd: cacheDir) { data, status in
         done(claudeLive(from: data, status: status, account: id))
     }
-    if !run.start(deadline: 30) { done(.failed) }
+    if !run.start(deadline: 30) { done(.accountOnly(id)) }
 }
 
+// Whatever goes wrong, the account read from the configuration is still news: a switch counts even without numbers
 func claudeLive(from data: Data, status: Int32?, account: String) -> Live {
     let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     // /usage is a local command: if a reply, even a failed one, shows model turns, I stop asking for a week
     if let turns = (obj?["num_turns"] as? NSNumber)?.intValue, turns != 0 {
         try? FileManager.default.createDirectory(atPath: cacheDir, withIntermediateDirectories: true)
-        FileManager.default.createFile(atPath: claudeLiveOff, contents: nil)
-        return .failed
+        if !FileManager.default.createFile(atPath: claudeLiveOff, contents: nil) { claudeLiveOffInMemory = Date() }
+        return .accountOnly(account)
     }
     guard status == 0, let obj, obj["is_error"] as? Bool == false, let text = obj["result"] as? String,
-          (obj["num_turns"] as? NSNumber)?.intValue == 0 else { return .failed }
+          (obj["num_turns"] as? NSNumber)?.intValue == 0 else { return .accountOnly(account) }
     // Wording I do not recognize keeps the numbers I have; a lapsed plan shows up as its windows expire
-    guard let limits = parseClaudeUsage(text) else { return .failed }
+    guard let limits = parseClaudeUsage(text) else { return .accountOnly(account) }
     return .limits(limits, account: account)
 }
 
+// Only when the switch could not be written to disk, so a full or locked disk cannot turn it into a retry every 2 minutes
+var claudeLiveOffInMemory: Date?
+
 // A fixed Claude Code gets the live check back at the cost of one try a week at most; a clock moved back ends the wait
 func claudeLiveAllowed() -> Bool {
+    if let set = claudeLiveOffInMemory, (0..<7 * 86400).contains(Date().timeIntervalSince(set)) { return false }
     guard let set = (try? FileManager.default.attributesOfItem(atPath: claudeLiveOff))?[.modificationDate] as? Date else { return true }
     if (0..<7 * 86400).contains(Date().timeIntervalSince(set)) { return false }
     try? FileManager.default.removeItem(atPath: claudeLiveOff)
@@ -553,7 +565,7 @@ func parseClaudeUsage(_ text: String) -> [String: Any]? {
            let d = parseReset(String(text[dr]), zone: String(text[tr])) {
             w["resets_at"] = d.timeIntervalSince1970
         }
-        out[key] = w
+        if Limit(w) != nil { out[key] = w }
     }
     if out.isEmpty { return nil }
     out["updated"] = now()

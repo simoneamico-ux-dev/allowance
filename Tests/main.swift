@@ -84,17 +84,18 @@ if case let .limits(d, account) = claudeLive(from: claudeReply([:]), status: 0, 
 } else {
     check(false, "a clean /usage reply gives the limits")
 }
-if case .failed = claudeLive(from: claudeReply(["is_error": true]), status: 0, account: "A") { check(true, "") } else { check(false, "an error reply is a temporary failure") }
-if case .failed = claudeLive(from: claudeReply(["num_turns": NSNull()]), status: 0, account: "A") { check(true, "") } else { check(false, "a reply without num_turns is not trusted") }
-if case .failed = claudeLive(from: claudeReply([:]), status: 1, account: "A") { check(true, "") } else { check(false, "a non-zero exit is a temporary failure") }
-if case .failed = claudeLive(from: claudeReply(["result": "Something new"]), status: 0, account: "A") { check(true, "") } else { check(false, "unknown wording keeps the numbers, it does not hide the service") }
-if case .failed = claudeLive(from: claudeReply(["num_turns": 2, "is_error": true]), status: 1, account: "A") {
+if case .accountOnly("A") = claudeLive(from: claudeReply(["is_error": true]), status: 0, account: "A") { check(true, "") } else { check(false, "an error reply gives the account without numbers") }
+if case .accountOnly("A") = claudeLive(from: claudeReply(["num_turns": NSNull()]), status: 0, account: "A") { check(true, "") } else { check(false, "a reply without num_turns is not trusted") }
+if case .accountOnly("A") = claudeLive(from: claudeReply([:]), status: 1, account: "A") { check(true, "") } else { check(false, "a non-zero exit gives the account without numbers") }
+if case .accountOnly("A") = claudeLive(from: claudeReply(["result": "Something new"]), status: 0, account: "A") { check(true, "") } else { check(false, "unknown wording keeps the numbers, it does not hide the service") }
+check(parseClaudeUsage("Current session: 5000% used") == nil, "an absurd percentage from /usage is never saved")
+if case .accountOnly("A") = claudeLive(from: claudeReply(["num_turns": 2, "is_error": true]), status: 1, account: "A") {
     check(fm.fileExists(atPath: claudeLiveOff), "model turns in a failed reply still turn the live check off")
 } else {
     check(false, "a failed reply with model turns is rejected")
 }
 try? fm.removeItem(atPath: claudeLiveOff)
-if case .failed = claudeLive(from: claudeReply(["num_turns": 1]), status: 0, account: "A") {
+if case .accountOnly("A") = claudeLive(from: claudeReply(["num_turns": 1]), status: 0, account: "A") {
     check(fm.fileExists(atPath: claudeLiveOff), "a reply that went through the model turns the live check off")
 } else {
     check(false, "a reply that went through the model is rejected")
@@ -107,6 +108,11 @@ fm.createFile(atPath: claudeLiveOff, contents: nil)
 try! fm.setAttributes([.modificationDate: Date().addingTimeInterval(3600)], ofItemAtPath: claudeLiveOff)
 check(claudeLiveAllowed(), "a switch dated in the future, after the clock moved back, does not wait longer")
 try? fm.removeItem(atPath: claudeLiveOff)
+try! fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: cacheDir)
+_ = claudeLive(from: claudeReply(["num_turns": 1]), status: 0, account: "A")
+check(!fm.fileExists(atPath: claudeLiveOff) && !claudeLiveAllowed(), "a switch that cannot be written to disk still holds in memory")
+try! fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cacheDir)
+claudeLiveOffInMemory = nil
 
 // MARK: - Numbers and words
 
@@ -136,6 +142,12 @@ config(#"{"projects":{"p":{"oauthAccount":{"accountUuid":"NESTED"}}}}"#)
 check(claudeAccount() == (true, nil), "a nested key with the same name is not the account")
 config(#"{"oauthAccount":null,"x":1}"#)
 check(claudeAccount() == (true, nil), "a null account means signed out")
+config(#"{"x":1,"oauthAccount":null"#)
+check(claudeAccount().readable == false, "a null in a file still being written is not a sign out")
+config("[]")
+check(claudeAccount().readable == false, "a configuration that is not an object is unreadable, not empty")
+config(#"{"oauthAccount":{"uuid":"renamed"}}"#)
+check(claudeAccount().readable == false, "an account without the identifier I know is a format change, not a sign out")
 config(#"{"a":1,"projects":{"x":"y""#)
 check(claudeAccount().readable == false, "a document that does not close is being rewritten, not signed out")
 config("{\"history\":\"" + String(repeating: "x", count: 6_000_000) + "\",\"oauthAccount\":{\"accountUuid\":\"BIG\"}}")
@@ -235,7 +247,8 @@ if case let .limits(d, _) = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": pr
 } else {
     check(false, "the codex bucket is found by id")
 }
-if case .failed = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": premium])]) { check(true, "") } else { check(false, "only another bucket is a format change") }
+if case .accountOnly("user-1") = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": premium])]) { check(true, "") } else { check(false, "only another bucket is a format change") }
+if case .accountOnly("user-1") = parseLive([2: chatgpt]) { check(true, "") } else { check(false, "limits that never came still let a known account count") }
 if case let .noLimits(a) = parseLive([2: reply(2, ["account": NSNull()])]) { check(a == nil, "Codex signed out") } else { check(false, "Codex signed out has no limits") }
 if case let .noLimits(a) = parseLive([2: reply(2, ["account": ["type": "apiKey"]])]) { check(a == nil, "Codex with an API key") } else { check(false, "Codex with an API key has no plan limits") }
 if case .failed = parseLive([2: reply(2, ["account": ["type": "enterprise-sso"]])]) { check(true, "") } else { check(false, "an unknown account type is a format change, not a sign out") }
@@ -243,10 +256,10 @@ if case .failed = parseLive([2: reply(2, ["user": "renamed field"])]) { check(tr
 if case .failed = parseLive([2: ["id": 2, "error": ["message": "offline"]]]) { check(true, "") } else { check(false, "a Codex error is temporary") }
 check(window(299) == "session" && window(10079) == "weekly" && window(1440) == nil && window(0) == nil, "windows a few minutes off still count, a daily one does not")
 let daily: [String: Any] = ["primary": ["usedPercent": 5, "windowDurationMins": 1440, "resetsAt": t0 + 3600]]
-if case .failed = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": daily])]) { check(true, "") } else { check(false, "an unknown window length is not shown as the 5 hour one") }
-if case .failed = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": ["windows": codexWindows]])]) { check(true, "") } else { check(false, "renamed window fields are a format change, not an expired plan") }
+if case .accountOnly = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": daily])]) { check(true, "") } else { check(false, "an unknown window length is not shown as the 5 hour one") }
+if case .accountOnly = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": ["windows": codexWindows]])]) { check(true, "") } else { check(false, "renamed window fields are a format change, not an expired plan") }
 let absurd: [String: Any] = ["primary": ["usedPercent": 1e9, "windowDurationMins": 300, "resetsAt": t0 + 3600]]
-if case .failed = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": absurd])]) { check(true, "") } else { check(false, "an absurd percentage never replaces a good reading") }
+if case .accountOnly = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": absurd])]) { check(true, "") } else { check(false, "an absurd percentage never replaces a good reading") }
 if case let .noLimits(a) = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": ["primary": NSNull(), "secondary": NSNull()]])]) {
     check(a == "user-1", "signed in without limits")
 } else {
