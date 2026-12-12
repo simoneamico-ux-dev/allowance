@@ -110,6 +110,8 @@ check(resetPhrase(until: start.addingTimeInterval(10), from: start, locale: engl
 check(Limit(["used_percentage": 1e30]) == nil, "an absurd percentage is rejected instead of crashing")
 check(Limit(["used_percentage": -5]) == nil, "a negative percentage is rejected")
 check(Limit(["used_percentage": 42, "resets_at": t0 + 1000 * 86400])?.resets == nil, "a reset years away is ignored")
+check(fillWidth(16, track: 20) == 3.2 && fillWidth(40, track: 20) == 8 && fillWidth(72, track: 20) == 14.4, "the bar fill is proportional to the percentage")
+check(fillWidth(0, track: 20) == 0 && fillWidth(0.5, track: 20) == 1.5 && fillWidth(250, track: 20) == 20, "an empty bar stays empty, a tiny value stays visible, overflow is capped")
 let almost = Limit(["used_percentage": 89.6, "resets_at": t0 + 3600])
 check(pct(almost) == "90%" && color(almost) == .systemRed, "the red threshold matches the rounded digits")
 

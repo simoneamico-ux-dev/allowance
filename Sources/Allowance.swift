@@ -577,6 +577,11 @@ func trimmed(_ img: NSImage) -> NSImage {
     return NSImage(cgImage: crop, size: NSSize(width: side, height: side))
 }
 
+// Strictly proportional, so 16% never looks like 20%; a hair of 1.5 points keeps any usage above zero visible
+func fillWidth(_ used: Double, track: CGFloat) -> CGFloat {
+    used <= 0 ? 0 : max(1.5, track * CGFloat(min(used, 100)) / 100)
+}
+
 // Colors resolve on every draw, so the item follows a light or dark menu bar on its own
 func barImage(_ list: [(icon: NSImage?, symbol: String, usage: Usage)]) -> NSImage {
     let H: CGFloat = 22, iconSize: CGFloat = 15, barW: CGFloat = 20, gap: CGFloat = 9
@@ -607,9 +612,10 @@ func barImage(_ list: [(icon: NSImage?, symbol: String, usage: Usage)]) -> NSIma
                 NSBezierPath(roundedRect: track, xRadius: 2, yRadius: 2).fill()
                 if let used = l?.used, used > 0 {
                     var fill = track
-                    fill.size.width = max(track.height, barW * CGFloat(min(used, 100)) / 100)
+                    fill.size.width = fillWidth(used, track: barW)
+                    let radius = min(2, fill.width / 2)
                     color(l).setFill()
-                    NSBezierPath(roundedRect: fill, xRadius: 2, yRadius: 2).fill()
+                    NSBezierPath(roundedRect: fill, xRadius: radius, yRadius: radius).fill()
                 }
                 let t = str(pct(l), font, color(l))
                 t.draw(at: NSPoint(x: x0 + colW[i] - t.size().width, y: y))
