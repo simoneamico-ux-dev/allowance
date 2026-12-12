@@ -453,8 +453,9 @@ func parseLive(_ r: [Int: [String: Any]]) -> Live {
 
 // MARK: - Claude
 
+// A missing key and a null one both mean no account
 enum ConfigValue {
-    case object([String: Any]), null, missing, unreadable
+    case object([String: Any]), absent, unreadable
 }
 
 /*
@@ -478,7 +479,7 @@ func topLevelValue(_ key: String, in data: Data) -> ConfigValue {
             }
             return n
         }
-        var i = 0, depth = 0, sawRoot = false, signedOut = false
+        var i = 0, depth = 0, sawRoot = false
         while i < n, blank(b[i]) { i += 1 }
         // Only an object can be the configuration; anything else is a file being written or replaced
         guard i < n, b[i] == 0x7B else { return .unreadable }
@@ -494,7 +495,7 @@ func topLevelValue(_ key: String, in data: Data) -> ConfigValue {
                         j += 1
                         while j < n, blank(b[j]) { j += 1 }
                         // A null counts only once the document closes, so a half written file is no sign out
-                        if j + 4 <= n, Array(b[j..<(j + 4)]) == Array("null".utf8) { signedOut = true; i = j + 4; continue }
+                        if j + 4 <= n, Array(b[j..<(j + 4)]) == Array("null".utf8) { i = j + 4; continue }
                         guard j < n, b[j] == 0x7B else { return .unreadable }
                         var k = j, d = 0
                         while k < n {
@@ -512,8 +513,7 @@ func topLevelValue(_ key: String, in data: Data) -> ConfigValue {
             if c == 0x7B || c == 0x5B { depth += 1; sawRoot = true } else if c == 0x7D || c == 0x5D { depth -= 1 }
             i += 1
         }
-        guard sawRoot && depth == 0 else { return .unreadable }
-        return signedOut ? .null : .missing
+        return sawRoot && depth == 0 ? .absent : .unreadable
     }
 }
 
@@ -526,7 +526,7 @@ func claudeAccount() -> (readable: Bool, id: String?) {
     switch topLevelValue("oauthAccount", in: data) {
     // An account without the identifier I know is a format change, not a sign out
     case let .object(account): return (account["accountUuid"] is String, account["accountUuid"] as? String)
-    case .null, .missing: return (true, nil)
+    case .absent: return (true, nil)
     case .unreadable: return (false, nil)
     }
 }
