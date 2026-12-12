@@ -192,6 +192,18 @@ let seenByTool = runTool("/bin/sh", ["-c", #"printf '%s|%s' "${CLAUDE_CONFIG_DIR
 check(seenByTool.map { String(decoding: $0.data, as: UTF8.self) == "/x/claude/|unset" } ?? false,
       "tools get the followed folders exactly as the shell has them, and an unset one is removed even when Allowance inherited it")
 unsetenv("CODEX_HOME")
+let probeBin = home + "/probe-bin"
+try! fm.createDirectory(atPath: probeBin, withIntermediateDirectories: true)
+for name in ["claude", "codex"] {
+    fm.createFile(atPath: probeBin + "/" + name, contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755])
+}
+for shell in ["/bin/sh", "/bin/bash", "/bin/zsh"] {
+    let answer = runTool(shell, ["-c", shellProbe], deadline: 5,
+                         environment: ["PATH": probeBin + ":/usr/bin:/bin", "CLAUDE_CONFIG_DIR": "/x/work/", "CODEX_HOME": nil])
+    let found = toolsFromShell(answer.map { String(decoding: $0.data, as: UTF8.self) } ?? "")
+    check(found.path == probeBin + ":/usr/bin:/bin" && found.claude == probeBin + "/claude" && found.codex == probeBin + "/codex"
+          && found.homes == Homes(claude: "/x/work/", codex: nil), "the shell probe gets the same answers from \(shell)")
+}
 
 // MARK: - Codex replies
 

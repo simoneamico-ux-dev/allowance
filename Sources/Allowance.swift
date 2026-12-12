@@ -288,12 +288,16 @@ func toolsFromShell(_ output: String) -> Tools {
 /*
  * A login item starts with a bare PATH, so tools installed through Homebrew, npm
  * or a version manager would not be found. I ask the user's shell once, with a
- * deadline, and fall back to the usual locations.
+ * deadline, and fall back to the usual locations. The probe uses no variables and
+ * no command substitution, so fish answers like bash and zsh: printenv gives the
+ * exported values the tools inherit, where fish would join a quoted PATH with spaces.
  */
+let shellProbe = #"printf '\n@path='; printenv PATH; echo; printf '@claude='; command -v claude; echo; "#
+    + #"printf '@codex='; command -v codex; echo; printf '@claudehome='; printenv CLAUDE_CONFIG_DIR; echo; "#
+    + #"printf '@codexhome='; printenv CODEX_HOME; echo"#
+
 func resolveTools(_ done: @escaping (Tools) -> Void) {
     let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
-    let script = #"printf '\n@path=%s\n' "$PATH"; printf '@claude=%s\n' "$(command -v claude)"; printf '@codex=%s\n' "$(command -v codex)"; "#
-        + #"printf '@claudehome=%s\n' "$CLAUDE_CONFIG_DIR"; printf '@codexhome=%s\n' "$CODEX_HOME""#
     let finish = { (data: Data) in
         var tools = toolsFromShell(String(decoding: data, as: UTF8.self))
         let fm = FileManager.default
@@ -304,7 +308,7 @@ func resolveTools(_ done: @escaping (Tools) -> Void) {
         if fm.isExecutableFile(atPath: codexNative) { tools.codex = codexNative }
         done(tools)
     }
-    let run = ToolRun(shell, ["-ilc", script], environment: ["PATH": "/usr/bin:/bin"]) { data, _ in finish(data) }
+    let run = ToolRun(shell, ["-ilc", shellProbe], environment: ["PATH": "/usr/bin:/bin"]) { data, _ in finish(data) }
     if !run.start(deadline: 5) { finish(Data()) }
 }
 
