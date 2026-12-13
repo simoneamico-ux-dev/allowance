@@ -62,6 +62,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return { transfer.cancel() }
     }
     var optionHeld = { NSEvent.modifierFlags.contains(.option) }
+    // Starting the helper and quitting, replaced in the tests so that they never do either
+    var spawnHelper: (String, [String]) -> Bool = spawnDetached
+    var quit: () -> Void = { NSApp.terminate(nil) }
     var lastDrawn = ""
     var fetching: Set<Service> = []
     var lastAutoRefresh = Date.distantPast
@@ -101,8 +104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         setupLoginItem()
-        update.manual = updatesOn && prefs.bool(forKey: "manualUpdate")
-        for service in Service.allCases { icons[service] = logo(service, in: installedApps(service)) }
+        for service in Service.allCases { icons[service] = serviceLogo(service) }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         self.item = item
         item.autosaveName = "allowance"
@@ -173,6 +175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard message(String(format: L("Uninstall %@?"), "Allowance"),
                       String(format: L("This removes the login item, the Claude Code status line linked by %@ and the cached data, then moves the app to the Trash."), "Allowance"),
                       confirm: L("Uninstall")) else { return }
+        stopUpdates()
         guard uninstallEverything() else {
             message(L("Uninstall failed"), L("The Claude Code settings could not be updated, so nothing was removed."))
             return
@@ -191,8 +194,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // The state of the item now; the menu forces the neutral minute on, since it only opens while the item shows
     func state(at now: Date, neutralShown: Bool? = nil) -> ItemState {
         let list = readings(store.usage, at: now) { self.current($0, at: now) }
+        // An update left to the user keeps the item in the bar, so its row can be reached
         return itemState(list, offline: offline, checking: !checking.isEmpty && now < checkingUntil,
-                         neutralShown: neutralShown ?? (neutralUntil > now))
+                         neutralShown: neutralShown ?? (neutralUntil > now || manualUpdate))
     }
 
     @objc func render() { redraw(at: Date()) }

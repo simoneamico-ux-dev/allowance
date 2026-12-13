@@ -80,6 +80,7 @@ extension AppDelegate {
         checkingUntil.addTimeInterval(shift)
         neutralUntil.addTimeInterval(shift)
         nextResolve.addTimeInterval(shift)
+        update.retry?.addTimeInterval(shift)
         for s in Service.allCases { checks[s, default: Checks()].clockChanged(at: now) }
         lastAutoRefresh = .distantPast
         store.load()

@@ -34,7 +34,7 @@ extension AppDelegate: NSMenuDelegate {
         let now = Date(), state = state(at: now, neutralShown: true)
         menuComposition = menuShape(state, offline: offline)
         // An update that could not install on its own leads to the release page, at the top where it is seen
-        if update.manual && updatesOn {
+        if manualUpdate {
             let row = NSMenuItem(title: String(format: L("Update %@ Manually…"), "Allowance"), action: #selector(openReleases), keyEquivalent: "")
             row.target = self
             menu.addItem(row)
