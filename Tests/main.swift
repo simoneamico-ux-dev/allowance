@@ -245,6 +245,11 @@ check(c.due(age: 30, at: moment(30)), "a service never checked is asked at once"
 c.start(at: moment(-1))
 c.finish(settled: true, reading: moment(0), age: 0, at: moment(0))
 check(!c.due(age: 119, at: moment(119)) && c.due(age: 120, at: moment(120)), "a service is asked again when its numbers turn two minutes old")
+var files = Checks()
+files.start(at: moment(-400))
+files.finish(settled: true, reading: moment(-400), age: 0, at: moment(-399))
+check(!files.due(age: 110, at: moment(110)) && files.due(age: 120, at: moment(120)),
+      "numbers from the files are checked when they turn two minutes old, however long ago the last check answered")
 check(!c.due(age: 30, at: moment(598)) && c.due(age: 30, at: moment(599)),
       "fresh numbers from the files skip the check, but every ten minutes it runs anyway, for an account switch")
 // Asked at two minutes and failed: the numbers stay, and one more try comes a minute after the answer
@@ -932,7 +937,6 @@ check(["settings.json", "other.json", "folder.json", "unreadable.json"].allSatis
       && (try? fm.destinationOfSymbolicLink(atPath: claudeSessionsDir + "/linked.json")) != nil,
       "pruning removes only snapshots: never another file, a link, a folder or a file it cannot read")
 for name in ["settings.json", "other.json", "linked.json", "folder.json", "unreadable.json"] { try? fm.removeItem(atPath: claudeSessionsDir + "/" + name) }
-store.pruneSessions()
 check(!fm.fileExists(atPath: claudeSessionsDir + "/far-future.json") && fm.fileExists(atPath: claudeSessionsDir + "/from-the-future.json"),
       "a reading days in the future is removed, a slightly early one waits")
 check(!fm.fileExists(atPath: claudeSessionsDir + "/too-old.json") && fm.fileExists(atPath: claudeSessionsDir + "/week-old.json"),
@@ -1125,6 +1129,17 @@ MainActor.assumeIsolated {
     app.received(.limits(windows(9, 10).merging(["updated": now()]) { $1 }, account: "B"), for: .codex, generation: current)
     check(app.checks[.codex]?.failures == 0 && app.lastDrawn == "codex9%+10%+", "new live numbers end the failures and the dashes")
 }
+
+// A Claude session dated a little ahead keeps the bar visible after a sign out is saved, so the check is not settled
+for file in (try? fm.contentsOfDirectory(atPath: claudeSessionsDir)) ?? [] { try? fm.removeItem(atPath: claudeSessionsDir + "/" + file) }
+homes = Homes()
+writeJSON(windows(10, 20).merging(["account": "Z", "updated": now() - 10, "observed": now() - 10]) { $1 }, to: store.path(.claude))
+writeJSON(["session": ["used_percentage": 12.0, "resets_at": t0 + 3600], "updated": now() + 100, "observed": now() + 100,
+           "started": now() + 50, "config": canonical(home + "/.claude")], to: claudeSessionsDir + "/ahead.json")
+check(!store.apply(.noLimits(account: nil), to: .claude) && store.usage[.claude]?.visible(at: Date()) == true,
+      "a sign out saved while a session still shows numbers does not settle the check")
+try? fm.removeItem(atPath: claudeSessionsDir + "/ahead.json")
+try? fm.removeItem(atPath: store.path(.claude))
 
 prefs.removePersistentDomain(forName: prefsDomain)
 print("\(passed) tests passed, \(failed) failed")
