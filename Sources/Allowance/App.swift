@@ -16,8 +16,9 @@
  *
  * Anything unexpected is a temporary failure, never a change: an error or an
  * unknown format keeps the numbers I already have. Once they are over three
- * minutes old a failed check or a missing connection replaces them with dashes
- * until new numbers arrive. A failure on fresh numbers gets one more try.
+ * minutes old a failed check, a missing connection or the weekly suspension of
+ * the Claude check replaces them with dashes until new numbers arrive, even
+ * across a restart. A failure on fresh numbers gets one more try a minute later.
  * Checks.swift keeps those rules and the schedule. A service disappears only when
  * its account is gone, when the provider explicitly reports no limits twice in a
  * row, or when all its windows have expired.
@@ -51,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // Bumped when the followed folders change: a reading begun before is dropped on arrival
     var generation = 0
     var resetTimer: Timer?
+    var retryTimers: [Service: Timer] = [:]
     var lastDrawn = ""
     var fetching: Set<Service> = []
     var lastAutoRefresh = Date.distantPast
@@ -208,7 +210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item?.button?.setAccessibilityValue(spoken(state, now: now))
         resetTimer?.invalidate()
         resetTimer = nil
-        let watched = Service.allCases.filter { offline || (checks[$0]?.failures ?? 0) >= 2 }
+        let watched = Service.allCases.filter { unchecked($0) || (checks[$0]?.failures ?? 0) >= 2 }
         var dashed: [Service] = []
         if case let .services(readings) = state { dashed = readings.filter { !$0.current }.map(\.service) }
         if let next = nextRender(after: now, usage: store.usage, neutralUntil: neutralUntil,
@@ -220,6 +222,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             resetTimer = t
         }
         updateOpenMenu(at: now)
+        saveDoubts()
     }
 
     // A dissolve, the transition Apple keeps even with Reduce Motion: the item fades in, fades out and changes picture softly

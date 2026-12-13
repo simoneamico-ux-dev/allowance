@@ -1,8 +1,9 @@
 /* DESIGN ------------------------------------------------------------------
  * When to ask: FSEvents for the files the tools write, a live check when the
  * numbers turn two minutes old while the Mac is in use and the network is there,
- * and right away when the network comes back. A reading begun for folders no
- * longer followed is dropped when it arrives.
+ * a minute after the answer of a first failure, and right away when the network
+ * comes back. A reading begun for folders no longer followed is dropped when it
+ * arrives, and no second request for a service starts while one is running.
  * ------------------------------------------------------------------------- */
 
 import Cocoa
@@ -35,14 +36,17 @@ extension AppDelegate {
     // Where Claude Code and Codex live; a change moves everything with them, the history of the checks included
     func follow(_ new: Homes) {
         guard following != new else {
-            // A watch that could not start is tried again at every discovery
-            if stream == nil { watch() }
+            // A watch that could not start is tried again at every discovery, and reads once what it missed meanwhile
+            if stream == nil {
+                watch()
+                if stream != nil { store.reloadClaude(); rescanCodex(); render() }
+            }
             return
         }
         following = new
         homes = new
+        // A request still running keeps its place, so no second one starts beside it: its answer is dropped when it ends
         generation += 1
-        fetching.removeAll()
         lastAutoRefresh = .distantPast
         store.noLimitsBefore.removeAll()
         watch()
@@ -52,7 +56,7 @@ extension AppDelegate {
         for s in Service.allCases {
             let same = previous[s] != nil && previous[s]?.updated(at: now) == store.usage[s]?.updated(at: now)
             let keep = same ? checks[s] : nil
-            checks[s] = Checks(doubted: keep?.doubted, beforeCorrection: keep?.beforeCorrection)
+            checks[s] = Checks(doubted: keep?.doubted ?? savedDoubt(s), beforeCorrection: keep?.beforeCorrection)
         }
         rescanCodex()
         render()
@@ -64,8 +68,9 @@ extension AppDelegate {
     }
 
     @objc func screensSlept() { screensAsleep = true }
-    @objc func screensWoke() { screensAsleep = false; refreshIfEligible() }
-    @objc func woke() { refreshIfEligible() }
+    // A wake redraws at once: a reset or a stale reading passed while asleep, even when no check may start
+    @objc func screensWoke() { screensAsleep = false; render(); refreshIfEligible() }
+    @objc func woke() { render(); refreshIfEligible() }
 
     @objc func clockChanged() {
         // The rings and the neutral minute count elapsed seconds, even across a correction of the wall clock
@@ -74,6 +79,7 @@ extension AppDelegate {
         clockReference = (now, steady)
         checkingUntil.addTimeInterval(shift)
         neutralUntil.addTimeInterval(shift)
+        nextResolve.addTimeInterval(shift)
         for s in Service.allCases { checks[s, default: Checks()].clockChanged(at: now) }
         lastAutoRefresh = .distantPast
         store.load()
@@ -111,9 +117,12 @@ extension AppDelegate {
         neutralUntil = Date().addingTimeInterval(60)
     }
 
+    // While the Claude live check is off for the week nothing can confirm its numbers, as when offline
+    func unchecked(_ service: Service) -> Bool { offline || (service == .claude && !claudeLiveAllowed()) }
+
     func current(_ service: Service, at now: Date) -> Bool {
         let reading = store.usage[service]?.updated(at: now)
-        let current = (checks[service] ?? Checks()).current(reading: reading, age: store.age(service, at: now), offline: offline)
+        let current = (checks[service] ?? Checks()).current(reading: reading, age: store.age(service, at: now), offline: unchecked(service))
         if !current { checks[service, default: Checks()].doubt(reading, at: now) }
         return current
     }
@@ -161,13 +170,38 @@ extension AppDelegate {
     }
 
     func received(_ live: Live, for service: Service, generation: Int) {
-        guard self.generation == generation else { return }
         fetching.remove(service)
+        guard self.generation == generation else { return }
         let settled = store.apply(live, to: service)
         let usage = store.usage[service], now = Date()
         checks[service, default: Checks()].finish(settled: settled, reading: usage?.updated(at: now), age: store.age(service, at: now), at: now)
+        // A first failure gets its second try a minute after the answer, not at the next half-minute tick
+        retryTimers[service]?.invalidate()
+        retryTimers[service] = nil
+        if checks[service]?.failures == 1 {
+            let t = Timer(fireAt: now.addingTimeInterval(60), interval: 0, target: self, selector: #selector(liveTick), userInfo: nil, repeats: false)
+            t.tolerance = 1
+            RunLoop.main.add(t, forMode: .common)
+            retryTimers[service] = t
+        }
         checked(service)
         render()
+    }
+
+    // Dashes outlive a restart: the doubted reading is kept per service and configuration
+    func doubtKey(_ service: Service) -> String {
+        "doubted." + service.rawValue + ":" + canonical(service == .claude ? claudeHome : codexDir)
+    }
+
+    func savedDoubt(_ service: Service) -> Date? {
+        (prefs.object(forKey: doubtKey(service)) as? Double).map { Date(timeIntervalSince1970: $0) }
+    }
+
+    func saveDoubts() {
+        for s in Service.allCases {
+            let key = doubtKey(s), value = checks[s]?.doubted?.timeIntervalSince1970
+            if prefs.object(forKey: key) as? Double != value { prefs.set(value, forKey: key) }
+        }
     }
 
     func rescanCodex() {

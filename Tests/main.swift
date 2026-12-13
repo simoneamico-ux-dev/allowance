@@ -632,6 +632,8 @@ try! fm.setAttributes([.modificationDate: Date()], ofItemAtPath: resumed)
 try! fm.setAttributes([.modificationDate: Date().addingTimeInterval(-600)], ofItemAtPath: rollout)
 check(latestCodex(in: codexDir, after: 0)?.json["updated"] as? Double == parseDate("2026-12-01T10:00:00.000Z")?.timeIntervalSince1970,
       "the newest event wins over the most recently modified file")
+check(latestCodex(in: codexDir, after: 0, excluding: ["rollout-a.jsonl"])?.json["updated"] as? Double
+      == parseDate("2026-11-20T10:00:00.000Z")?.timeIntervalSince1970, "a log excluded by name is skipped by the scan")
 
 // MARK: - Snapshots and accounts
 
@@ -1138,9 +1140,14 @@ MainActor.assumeIsolated {
     check(app.checks[.codex]?.failures == 1, "an immediate failure on first discovery counts once")
     app.stopWatching()
     try! fm.moveItem(atPath: claudeSessionsDir, toPath: home + "/old-snapshots")
+    let missedLive = readJSON(app.store.path(.claude))
+    writeJSON(windows(41, 42).merging(["updated": now(), "observed": now()]) { $1 }, to: app.store.path(.claude))
     app.resolved(old)
     check(fm.fileExists(atPath: claudeSessionsDir) && app.checks[.codex]?.failures == 1,
           "the next discovery retries an absent watch without repeating the checks")
+    check(app.stream != nil && app.store.usage[.claude]?.session?.percent == 41, "a watch started late reads once what it missed")
+    if let missedLive { writeJSON(missedLive, to: app.store.path(.claude)) } else { try? fm.removeItem(atPath: app.store.path(.claude)) }
+    app.store.reloadClaude()
     app.store.save(windows(5, 6).merging(["updated": now() - 300, "account": "A"]) { $1 }, as: .codex)
     let previous = app.generation
     app.received(.failed, for: .codex, generation: previous)
@@ -1152,11 +1159,12 @@ MainActor.assumeIsolated {
     app.lastAutoRefresh = Date()
     app.resolved(new)
     check(app.checks[.codex]?.started == nil && app.checks[.codex]?.answered == nil && app.checks[.codex]?.failures == 0
-          && app.fetching.isEmpty && app.store.noLimitsBefore.isEmpty && app.lastAutoRefresh == .distantPast && app.lastDrawn == "codex-",
+          && app.store.noLimitsBefore.isEmpty && app.lastAutoRefresh == .distantPast && app.lastDrawn == "codex-",
           "switching folders forgets the old checks but cannot revive the very same saved numbers")
+    check(app.fetching == [.codex], "a request still running keeps its place, so no second one starts beside it")
     app.received(.noLimits(account: nil), for: .codex, generation: previous)
-    check(app.lastDrawn == "codex-" && app.store.usage[.codex]?.session?.percent == 5,
-          "a reply for the previous configuration cannot sign out the new one")
+    check(app.lastDrawn == "codex-" && app.store.usage[.codex]?.session?.percent == 5 && app.fetching.isEmpty,
+          "a reply for the previous configuration cannot sign out the new one, and frees the place for the next check")
     try? fm.removeItem(atPath: app.store.path(.claude))
     writeJSON(["config": workHome, "started": t0 - 500, "observed": t0 - 300, "session": ["used_percentage": 42]],
               to: claudeSessionsDir + "/work.json")
@@ -1181,6 +1189,59 @@ MainActor.assumeIsolated {
     app.received(.limits(windows(9, 10).merging(["updated": now()]) { $1 }, account: "B"), for: .codex, generation: current)
     check(app.checks[.codex]?.failures == 0 && app.lastDrawn == "codex9%+10%+", "new live numbers end the failures and the dashes")
 }
+
+MainActor.assumeIsolated {
+    let app = AppDelegate()
+    app.idleSeconds = { 0 }
+    defer { app.resetTimer?.invalidate(); app.retryTimers.values.forEach { $0.invalidate() } }
+    app.networkChanged(true)
+    // Decision C: with the live check off for the week, Claude numbers past three minutes are dashes, as offline
+    fm.createFile(atPath: claudeLiveOff, contents: nil)
+    let suspendedAt = now() - 170
+    app.store.usage[.claude] = reading(2, 4, updated: suspendedAt)
+    app.redraw(at: Date())
+    check(app.current(.claude, at: Date()) && !app.current(.claude, at: Date().addingTimeInterval(15)),
+          "while the live check is suspended, Claude numbers turn to dashes past three minutes")
+    check(abs((app.resetTimer?.fireDate.timeIntervalSince1970 ?? 0) - (suspendedAt + 181)) < 2,
+          "while the live check is suspended, the bar wakes at the three minute boundary")
+    try? fm.removeItem(atPath: claudeLiveOff)
+    app.store.usage[.claude] = nil
+    app.checks[.claude] = nil
+
+    // A first failure is retried exactly a minute after its answer; a second one waits for the usual schedule
+    app.store.save(windows(6, 7).merging(["updated": now() - 600, "account": "R"]) { $1 }, as: .codex)
+    app.received(.failed, for: .codex, generation: app.generation)
+    check(abs((app.retryTimers[.codex]?.fireDate.timeIntervalSinceNow ?? 0) - 60) < 2 && app.lastDrawn == "codex-",
+          "a first failure schedules its retry a minute after the answer")
+    app.received(.failed, for: .codex, generation: app.generation)
+    check(app.retryTimers[.codex] == nil, "a second failure leaves the retry to the two minute schedule")
+
+    // The dashes survive a restart: a new delegate restores the doubt for the same configuration
+    let again = AppDelegate()
+    again.idleSeconds = { 0 }
+    defer { again.resetTimer?.invalidate() }
+    again.store.load()
+    again.resolved(Tools(homes: homes))
+    again.redraw(at: Date())
+    check(again.checks[.codex]?.doubted != nil && again.lastDrawn == "codex-", "dashes outlive a restart of the app")
+    app.store.save(windows(6, 7).merging(["updated": now(), "account": "R"]) { $1 }, as: .codex)
+    again.store.load()
+    again.redraw(at: Date())
+    check(again.lastDrawn == "codex6%+7%+", "newer numbers end the restored dashes")
+
+    // A wake redraws at once, and the next discovery moves with a clock correction
+    again.store.usage[.codex] = reading(8, 9, updated: now())
+    again.screensSlept()
+    again.woke()
+    check(again.lastDrawn == "codex8%+9%+", "a wake redraws even when no check may start")
+    again.nextResolve = Date().addingTimeInterval(3600)
+    let planned = again.nextResolve
+    again.clockReference = (wall: Date().addingTimeInterval(-600), steady: ContinuousClock.now)
+    again.clockChanged()
+    check(abs(again.nextResolve.timeIntervalSince(planned) - 600) < 2, "the next discovery moves with a clock correction")
+    for key in prefs.dictionaryRepresentation().keys where key.hasPrefix("doubted.") { prefs.removeObject(forKey: key) }
+}
+check(!shellProbe.contains("; printenv"), "the probe reads the environment with /usr/bin/printenv, whatever PATH the profile leaves")
 
 // A Claude session dated a little ahead keeps the bar visible after a sign out is saved, so the check is not settled
 for file in (try? fm.contentsOfDirectory(atPath: claudeSessionsDir)) ?? [] { try? fm.removeItem(atPath: claudeSessionsDir + "/" + file) }

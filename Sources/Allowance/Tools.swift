@@ -89,9 +89,9 @@ func saveHomes(_ homes: Homes) {
  * no command substitution, so fish answers like bash and zsh: printenv gives the
  * exported values the tools inherit, where fish would join a quoted PATH with spaces.
  */
-let shellProbe = #"printf '\n@path='; printenv PATH; echo; printf '@claude='; command -v claude; echo; "#
-    + #"printf '@codex='; command -v codex; echo; printf '@claudehome='; printenv CLAUDE_CONFIG_DIR; echo; "#
-    + #"printf '@codexhome='; printenv CODEX_HOME; echo; printf '@end=\n'"#
+let shellProbe = #"printf '\n@path='; /usr/bin/printenv PATH; echo; printf '@claude='; command -v claude; echo; "#
+    + #"printf '@codex='; command -v codex; echo; printf '@claudehome='; /usr/bin/printenv CLAUDE_CONFIG_DIR; echo; "#
+    + #"printf '@codexhome='; /usr/bin/printenv CODEX_HOME; echo; printf '@end=\n'"#
 
 func resolveTools(_ done: @escaping (Tools) -> Void) {
     let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
