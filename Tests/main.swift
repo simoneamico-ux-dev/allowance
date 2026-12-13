@@ -1389,6 +1389,259 @@ writeJSON(windows(45, 50).merging(["updated": true]) { $1 }, to: store.path(.cod
 store.load()
 check(store.usage[.codex] == nil, "a cached event needs a numeric time")
 
+// MARK: Updates of the published copies
+
+check(secRequirement(requirement(appIdentifier)) != nil && secRequirement(requirement(appIdentifier + ".dmg", notarized: false)) != nil,
+      "the signing requirements are valid")
+check(!Release.built && !publishedCopy(), "a copy built without the release flag never checks for updates")
+check(buildNumber("12\n") == 12 && buildNumber(" 7 ") == 7 && buildNumber("0") == nil && buildNumber("-3") == nil
+      && buildNumber("12a") == nil && buildNumber("") == nil && buildNumber("99999999999999999999999") == nil && buildNumber(nil) == nil,
+      "a build number is a positive integer and nothing else")
+let dayStart = Date(timeIntervalSince1970: 1_800_000_000)
+check(updateDue(now: dayStart, last: nil, retry: nil) && !updateDue(now: dayStart, last: dayStart.addingTimeInterval(-86_000), retry: nil)
+      && updateDue(now: dayStart, last: dayStart.addingTimeInterval(-86_400), retry: nil),
+      "updates are checked once a day from the last check")
+check(updateDue(now: dayStart, last: dayStart.addingTimeInterval(3600), retry: nil) && !updateDue(now: dayStart, last: dayStart.addingTimeInterval(60), retry: nil),
+      "a clock moved back is no reason to wait a day, a small skew is")
+check(!updateDue(now: dayStart, last: nil, retry: dayStart.addingTimeInterval(60)) && updateDue(now: dayStart, last: nil, retry: dayStart),
+      "after an error the next check waits for its retry time")
+check(trustedHop(URL(string: "https://github.com/a"), hops: 1) && trustedHop(URL(string: "https://objects.githubusercontent.com/b"), hops: 5)
+      && !trustedHop(URL(string: "http://github.com/a"), hops: 1) && !trustedHop(URL(string: "https://example.com/a"), hops: 1)
+      && !trustedHop(URL(string: "https://github.com/a"), hops: 6) && !trustedHop(nil, hops: 1),
+      "downloads follow only secure redirects among GitHub's own hosts, and only a few")
+
+// The physical path: /var is a link to /private/var, and a copy reached through a link is not replaced on its own
+try! fm.createDirectory(atPath: home + "/updates", withIntermediateDirectories: true)
+let updates = physical(home + "/updates")!
+func makeApp(_ path: String, build: String = "5", marker: String) {
+    try! fm.createDirectory(atPath: path + "/Contents/MacOS", withIntermediateDirectories: true)
+    let info: NSDictionary = ["CFBundleIdentifier": appIdentifier, "CFBundleVersion": build, "CFBundleExecutable": "Allowance", "CFBundlePackageType": "APPL"]
+    info.write(toFile: path + "/Contents/Info.plist", atomically: true)
+    fm.createFile(atPath: path + "/Contents/MacOS/Allowance", contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755])
+    fm.createFile(atPath: path + "/marker", contents: Data(marker.utf8))
+}
+func marker(_ path: String) -> String? { try? String(contentsOfFile: path + "/marker", encoding: .utf8) }
+
+// Image layout
+for (name, extra) in [("plain", ""), ("link", "Applications"), ("odd", "Extra.txt"), ("elsewhere", "Applications-elsewhere")] {
+    let root = updates + "/image-" + name
+    makeApp(root + "/Allowance.app", marker: name)
+    try? fm.createDirectory(atPath: root + "/.fseventsd", withIntermediateDirectories: true)
+    if extra == "Applications" { try! fm.createSymbolicLink(atPath: root + "/Applications", withDestinationPath: "/Applications") }
+    if extra == "Applications-elsewhere" { try! fm.createSymbolicLink(atPath: root + "/Applications", withDestinationPath: "/tmp") }
+    if extra == "Extra.txt" { fm.createFile(atPath: root + "/Extra.txt", contents: Data()) }
+}
+try! fm.createDirectory(atPath: updates + "/image-linked", withIntermediateDirectories: true)
+try! fm.createSymbolicLink(atPath: updates + "/image-linked/Allowance.app", withDestinationPath: updates + "/image-plain/Allowance.app")
+check(imageApp(in: URL(fileURLWithPath: updates + "/image-plain")) != nil && imageApp(in: URL(fileURLWithPath: updates + "/image-link")) != nil,
+      "an image holds the app, beside at most the link to Applications")
+check(imageApp(in: URL(fileURLWithPath: updates + "/image-odd")) == nil && imageApp(in: URL(fileURLWithPath: updates + "/image-elsewhere")) == nil
+      && imageApp(in: URL(fileURLWithPath: updates + "/image-linked")) == nil && imageApp(in: URL(fileURLWithPath: updates + "/missing")) == nil,
+      "an image with anything else, a link elsewhere or a linked app is refused")
+
+// Signatures
+let adhoc = updates + "/adhoc/Allowance.app"
+makeApp(adhoc, marker: "adhoc")
+check(!verified(URL(fileURLWithPath: adhoc), satisfying: requirement(appIdentifier)), "an unsigned app is refused")
+check(bundleMatches(URL(fileURLWithPath: adhoc), build: 5) && !bundleMatches(URL(fileURLWithPath: adhoc), build: 6)
+      && !bundleMatches(URL(fileURLWithPath: updates + "/image-linked/missing.app"), build: 5),
+      "the copy must carry our identifier and exactly the build announced")
+runSystemTool("/usr/bin/codesign", ["--force", "--sign", "-", adhoc])
+check(!verified(URL(fileURLWithPath: adhoc), satisfying: requirement(appIdentifier)) && !appMatches(URL(fileURLWithPath: adhoc), build: 5),
+      "an app signed ad hoc, as a source build is, is refused")
+let calculator = URL(fileURLWithPath: "/System/Applications/Calculator.app")
+check(verified(calculator, satisfying: "anchor apple") && !verified(calculator, satisfying: requirement("com.apple.calculator")),
+      "the check accepts a real signature and still demands our team")
+
+// Replacing the app
+let mine = updates + "/mine/Allowance.app"
+makeApp(mine, marker: "old")
+try! fm.createSymbolicLink(atPath: updates + "/alias", withDestinationPath: updates + "/mine")
+check(replaceable(URL(fileURLWithPath: mine)) && !replaceable(URL(fileURLWithPath: updates + "/alias/Allowance.app")),
+      "only the user's own copy, reached without links, is replaced on its own")
+try! fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: updates + "/mine")
+check(!replaceable(URL(fileURLWithPath: mine)), "a copy in a folder the user cannot write is left to the user")
+try! fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: updates + "/mine")
+let staged = updates + "/stage/Allowance.app"
+makeApp(staged, marker: "new")
+check(swapApps(URL(fileURLWithPath: staged), URL(fileURLWithPath: mine)) && marker(mine) == "new" && marker(staged) == "old",
+      "the new app and the old one swap places in one step")
+check(!swapApps(URL(fileURLWithPath: updates + "/nothing/Allowance.app"), URL(fileURLWithPath: mine)) && marker(mine) == "new",
+      "a failed swap leaves the app in place")
+
+// The last step, run from the old app once it has quit
+func exitedPid() -> pid_t {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+    try! p.run()
+    p.waitUntilExit()
+    return p.processIdentifier
+}
+func finishScene(_ name: String) -> (installed: URL, staged: URL) {
+    let installed = updates + "/finish-\(name)/Applications/Allowance.app", staged = updates + "/finish-\(name)/stage/Allowance.app"
+    makeApp(installed, marker: "old")
+    makeApp(staged, build: "9", marker: "new")
+    return (URL(fileURLWithPath: installed), URL(fileURLWithPath: staged))
+}
+var launched: [String] = []
+var scene = finishScene("ok")
+check(finishUpdate(staged: scene.staged, installed: scene.installed, pid: exitedPid(), build: 9, check: { _, _ in true }, open: { launched.append(marker($0.path) ?? ""); return true })
+      && marker(scene.installed.path) == "new" && launched == ["new"] && !fm.fileExists(atPath: scene.staged.deletingLastPathComponent().path),
+      "an update swaps the apps, opens the new one and clears the old")
+launched = []
+scene = finishScene("refused")
+prefs.removeObject(forKey: "failedBuild")
+check(!finishUpdate(staged: scene.staged, installed: scene.installed, pid: exitedPid(), build: 9, check: { _, _ in true },
+                    open: { launched.append(marker($0.path) ?? ""); return launched.count > 1 })
+      && marker(scene.installed.path) == "old" && launched == ["new", "old"] && prefs.integer(forKey: "failedBuild") == 9,
+      "a new app that macOS refuses to open is swapped back, the old one opens and that build is not retried")
+launched = []
+scene = finishScene("unverified")
+check(!finishUpdate(staged: scene.staged, installed: scene.installed, pid: exitedPid(), build: 9, check: { _, _ in false }, open: { launched.append(marker($0.path) ?? ""); return true })
+      && marker(scene.installed.path) == "old" && launched == ["old"],
+      "a copy that fails its last check is never put in place, and the old app opens again")
+launched = []
+scene = finishScene("running")
+check(!finishUpdate(staged: scene.staged, installed: scene.installed, pid: getpid(), build: 9, wait: 0.3, check: { _, _ in true }, open: { launched.append(marker($0.path) ?? ""); return true })
+      && marker(scene.installed.path) == "old" && launched.isEmpty,
+      "nothing is replaced while the old app is still running")
+
+// The schedule, with the network replaced by files written on the spot
+MainActor.assumeIsolated {
+    let app = AppDelegate()
+    app.idleSeconds = { 0 }
+    defer { app.resetTimer?.invalidate() }
+    app.isPublished = true
+    app.installedApp = URL(fileURLWithPath: updates + "/installed/Allowance.app")
+    makeApp(app.installedApp.path, build: "3", marker: "installed")
+    app.installedBuild = 3
+    var asked: [URL] = [], cancelled = 0, answer: String? = "3", pending: ((URL?) -> Void)?, imageFails = false
+    app.download = { url, destination, _, done in
+        asked.append(url)
+        if url == Release.build, let answer {
+            try? Data(answer.utf8).write(to: destination)
+            done(destination)
+        } else if url == Release.image, answer != nil, !imageFails {
+            try? Data("not an image".utf8).write(to: destination)
+            done(destination)
+        } else {
+            pending = done
+        }
+        return { cancelled += 1 }
+    }
+    func settle() { let start = Date(); while app.update.cancel != nil && Date().timeIntervalSince(start) < 10 { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) } }
+    for key in ["lastUpdateCheck", "automaticUpdatesOff", "manualUpdate", "failedBuild"] { prefs.removeObject(forKey: key) }
+
+    prefs.set(true, forKey: "automaticUpdatesOff")
+    app.networkChanged(true)
+    check(asked.isEmpty, "with automatic updates off nothing is asked")
+    prefs.set(false, forKey: "automaticUpdatesOff")
+    app.updateTick()
+    settle()
+    check(asked == [Release.build] && prefs.object(forKey: "lastUpdateCheck") != nil && !app.update.manual,
+          "the same build as the installed one ends the check for the day")
+    app.optionHeld = { false }
+    let quiet = NSMenu()
+    app.menuNeedsUpdate(quiet)
+    check(quiet.items.first?.title != String(format: L("Update %@ Manually…"), "Allowance"), "with nothing to do the menu has no update row")
+    app.updateTick()
+    check(asked.count == 1, "a second check waits a day")
+
+    prefs.removeObject(forKey: "lastUpdateCheck")
+    answer = nil
+    app.updateTick()
+    pending?(nil)
+    settle()
+    check(abs((app.update.retry?.timeIntervalSinceNow ?? 0) - 3600) < 5 && prefs.object(forKey: "lastUpdateCheck") == nil,
+          "a network error waits an hour and does not count as the day's check")
+    app.updateTick()
+    check(asked.count == 2, "nothing is asked again before the hour")
+
+    app.update.retry = nil
+    answer = "4"
+    try! fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: updates + "/installed")
+    app.updateTick()
+    settle()
+    check(app.update.manual && prefs.bool(forKey: "manualUpdate") && asked.last == Release.build,
+          "a newer build the user's copy cannot take on its own becomes the menu row, without downloading it")
+    try! fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: updates + "/installed")
+    app.optionHeld = { false }
+    let menu = NSMenu()
+    app.menuNeedsUpdate(menu)
+    check(menu.items.first?.title == String(format: L("Update %@ Manually…"), "Allowance") && !menu.items.contains { $0.title == L("Automatic Updates") },
+          "the menu leads to the release page at the top, and hides the switch without Option")
+
+    prefs.removeObject(forKey: "lastUpdateCheck")
+    imageFails = true
+    app.updateTick()
+    var waited = Date()
+    while asked.last != Release.image && Date().timeIntervalSince(waited) < 10 { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    pending?(nil)
+    waited = Date()
+    while app.update.retry == nil && Date().timeIntervalSince(waited) < 10 { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    check(asked.suffix(2) == [Release.build, Release.image] && abs((app.update.retry?.timeIntervalSinceNow ?? 0) - 3600) < 5
+          && prefs.integer(forKey: "failedBuild") == 0 && prefs.object(forKey: "lastUpdateCheck") == nil,
+          "a download cut short is tried again in an hour, without giving up on that build")
+    imageFails = false
+    app.update.retry = nil
+    app.idleSeconds = { 700 }
+    let beforeIdle = asked.count
+    app.liveTick()
+    check(asked.count == beforeIdle + 1, "updates are checked even while the Mac is idle, when live checks are not")
+    app.idleSeconds = { 0 }
+    settle()
+    waited = Date()
+    while app.update.cancel != nil && Date().timeIntervalSince(waited) < 10 { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    for key in ["lastUpdateCheck", "failedBuild", "manualUpdate"] { prefs.removeObject(forKey: key) }
+    app.update.manual = false
+    app.updateTick()
+    settle()
+    let start = Date()
+    while app.update.cancel != nil || (prefs.integer(forKey: "failedBuild") != 4 && Date().timeIntervalSince(start) < 10) { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    check(asked.suffix(2) == [Release.build, Release.image] && prefs.integer(forKey: "failedBuild") == 4 && app.update.manual && app.update.staged == nil,
+          "an image that fails its checks is never installed, and that build is left to the user")
+    prefs.removeObject(forKey: "lastUpdateCheck")
+    let before = asked.count
+    app.updateTick()
+    settle()
+    check(asked.count == before + 1 && app.update.manual, "a build that failed once is not downloaded again")
+
+    prefs.removeObject(forKey: "lastUpdateCheck")
+    prefs.removeObject(forKey: "failedBuild")
+    answer = nil
+    app.updateTick()
+    let late = pending
+    app.optionHeld = { true }
+    app.menuNeedsUpdate(menu)
+    let toggle = menu.items.first { $0.title == L("Automatic Updates") }
+    check(toggle?.state == .on, "with Option held the menu shows the switch, on by default")
+    app.toggleAutomaticUpdates()
+    late?(nil)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+    check(prefs.bool(forKey: "automaticUpdatesOff") && cancelled > 0 && app.update.cancel == nil && app.update.retry == nil && !app.update.manual,
+          "switching updates off stops what is in flight, and a late answer changes nothing")
+    app.menuNeedsUpdate(menu)
+    check(menu.items.first { $0.title == L("Automatic Updates") }?.state == .off && menu.items.first?.title != String(format: L("Update %@ Manually…"), "Allowance"),
+          "switched off, the menu shows the switch off and no update row")
+
+    app.idleSeconds = { 400 }
+    check(app.readyToInstall, "an idle Mac with the menu closed is ready to install")
+    app.menuOpen = true
+    check(!app.readyToInstall, "an open menu postpones the installation")
+    app.menuOpen = false
+    app.idleSeconds = { 30 }
+    check(!app.readyToInstall, "a Mac in use postpones the installation")
+    for key in ["lastUpdateCheck", "automaticUpdatesOff", "manualUpdate", "failedBuild"] { prefs.removeObject(forKey: key) }
+}
+let identifierScript = Process(), identifierOut = Pipe()
+identifierScript.executableURL = URL(fileURLWithPath: "/bin/sh")
+identifierScript.arguments = [URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().path + "/Tools/identifier.sh"]
+identifierScript.standardOutput = identifierOut
+try! identifierScript.run()
+identifierScript.waitUntilExit()
+check(String(data: identifierOut.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) == appIdentifier + "\n",
+      "the build scripts read the same identifier as the app")
+
 // Logos come from the installed apps at launch: fake apps in the test home stand in for Claude.app and ChatGPT.app
 func writePNG(_ path: String, side: Int, _ draw: (CGContext) -> Void) {
     let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,

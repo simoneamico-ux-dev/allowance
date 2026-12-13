@@ -22,3 +22,5 @@
 "Usage on other devices may be higher." = "他のデバイスでの使用量はこれより多い可能性があります。";
 "Limits will appear when the connection is back." = "接続が回復すると、ここに制限が表示されます。";
 "Not available" = "利用できません";
+"Automatic Updates" = "自動アップデート";
+"Update %@ Manually…" = "%@を手動でアップデート…";

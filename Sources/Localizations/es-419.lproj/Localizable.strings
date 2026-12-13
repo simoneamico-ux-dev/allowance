@@ -22,3 +22,5 @@
 "Usage on other devices may be higher." = "El uso en otros dispositivos puede ser mayor.";
 "Limits will appear when the connection is back." = "Los límites aparecerán cuando vuelva la conexión.";
 "Not available" = "No disponible";
+"Automatic Updates" = "Actualizaciones automáticas";
+"Update %@ Manually…" = "Actualizar %@ manualmente…";

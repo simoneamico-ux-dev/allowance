@@ -70,7 +70,7 @@ extension AppDelegate {
     @objc func screensSlept() { screensAsleep = true }
     // A wake redraws at once: a reset or a stale reading passed while asleep, even when no check may start
     @objc func screensWoke() { screensAsleep = false; render(); refreshIfEligible() }
-    @objc func woke() { render(); refreshIfEligible() }
+    @objc func woke() { render(); refreshIfEligible(); updateTick() }
 
     @objc func clockChanged() {
         // The rings and the neutral minute count elapsed seconds, even across a correction of the wall clock
@@ -105,6 +105,7 @@ extension AppDelegate {
                 checks[s, default: Checks()].doubt(store.usage[s]?.updated(at: now))
             }
             if eligible() { refreshAll() }
+            updateTick()
         } else {
             for service in checking { checked(service) }
         }
@@ -141,6 +142,8 @@ extension AppDelegate {
 
     // While you use a service the reading already arrives for free
     @objc func liveTick() {
+        // Updates install precisely while the Mac is idle, so they come before the check that skips an idle Mac
+        updateTick()
         guard eligible() else { return }
         if Date() >= nextResolve { resolve() }
         let now = Date()

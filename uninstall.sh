@@ -7,7 +7,7 @@
 # ----------------------------------------------------------------------------
 app="$HOME/Applications/Allowance.app"
 id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null)
-if [ "$id" != "local.allowance" ]; then
+if [ "$id" != "$(sh "$(dirname "$0")/Tools/identifier.sh")" ]; then
   echo "Allowance.app is not in ~/Applications, nothing to remove."
   exit 1
 fi

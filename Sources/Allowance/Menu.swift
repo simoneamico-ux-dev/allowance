@@ -1,7 +1,9 @@
 /* DESIGN ------------------------------------------------------------------
  * The menu explains what the bar shows: the limits with their reset times, or why
  * there are none. An open menu cannot be rebuilt, so while it stays open only its
- * texts change, ages and countdowns included.
+ * texts change, ages and countdowns included. An update that could not install
+ * on its own adds one row at the top; the switch for automatic updates appears
+ * only when the menu opens with Option held, beside Uninstall.
  * ------------------------------------------------------------------------- */
 
 import Cocoa
@@ -31,6 +33,13 @@ extension AppDelegate: NSMenuDelegate {
         notes = [:]
         let now = Date(), state = state(at: now, neutralShown: true)
         menuComposition = menuShape(state, offline: offline)
+        // An update that could not install on its own leads to the release page, at the top where it is seen
+        if update.manual && updatesOn {
+            let row = NSMenuItem(title: String(format: L("Update %@ Manually…"), "Allowance"), action: #selector(openReleases), keyEquivalent: "")
+            row.target = self
+            menu.addItem(row)
+            menu.addItem(.separator())
+        }
         func header(_ text: String) {
             menu.addItem(textRow(str(text, .systemFont(ofSize: 11, weight: .semibold), .secondaryLabelColor), top: 5, bottom: 3).item)
         }
@@ -73,6 +82,13 @@ extension AppDelegate: NSMenuDelegate {
             }
         }
         menu.addItem(.separator())
+        // Shown only when the menu opens with Option held, beside Uninstall, and only in copies that update
+        if isPublished && optionHeld() {
+            let automatic = NSMenuItem(title: L("Automatic Updates"), action: #selector(toggleAutomaticUpdates), keyEquivalent: "")
+            automatic.target = self
+            automatic.state = prefs.bool(forKey: "automaticUpdatesOff") ? .off : .on
+            menu.addItem(automatic)
+        }
         menu.addItem(NSMenuItem(title: String(format: L("Quit %@"), "Allowance"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         // Alternate item: it replaces "Quit" while Option is held
         let remove = NSMenuItem(title: String(format: L("Uninstall %@…"), "Allowance"), action: #selector(uninstall), keyEquivalent: "q")

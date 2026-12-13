@@ -53,6 +53,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var generation = 0
     var resetTimer: Timer?
     var retryTimers: [Service: Timer] = [:]
+    var update = UpdateState()
+    lazy var isPublished = publishedCopy()
+    var installedApp = Bundle.main.bundleURL
+    var installedBuild = currentBuild
+    var download: (URL, URL, Int, @escaping (URL?) -> Void) -> () -> Void = { url, destination, limit, done in
+        let transfer = UpdateTransfer(url, to: destination, limit: limit, done: done)
+        return { transfer.cancel() }
+    }
+    var optionHeld = { NSEvent.modifierFlags.contains(.option) }
     var lastDrawn = ""
     var fetching: Set<Service> = []
     var lastAutoRefresh = Date.distantPast
@@ -79,7 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ note: Notification) {
         // Started at login and then double clicked: the running copy shows itself and this one leaves
-        if NSRunningApplication.runningApplications(withBundleIdentifier: "local.allowance").contains(where: { $0 != .current }) {
+        if NSRunningApplication.runningApplications(withBundleIdentifier: appIdentifier).contains(where: { $0 != .current }) {
             DistributedNotificationCenter.default().postNotificationName(reopenNotification, object: nil, deliverImmediately: true)
             NSApp.terminate(nil)
             return
@@ -92,6 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         setupLoginItem()
+        update.manual = updatesOn && prefs.bool(forKey: "manualUpdate")
         for service in Service.allCases { icons[service] = logo(service, in: installedApps(service)) }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         self.item = item
@@ -260,6 +270,6 @@ func uninstallEverything() -> Bool {
     guard unlinkEverywhere() else { return false }
     try? SMAppService.mainApp.unregister()
     try? FileManager.default.removeItem(atPath: cacheDir)
-    prefs.removePersistentDomain(forName: "local.allowance")
+    prefs.removePersistentDomain(forName: appIdentifier)
     return true
 }
