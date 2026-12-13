@@ -6,7 +6,7 @@
  * I chose dependency-free tests compiled together with the app's sources. They
  * create a fresh temporary home (ALLOWANCE_HOME, set by run.sh), so a link
  * planted in a folder used before cannot lead them to real files. Preferences
- * live separately in a suite named for this run, cleared at the end.
+ * live in a suite stored inside that home, so they go with it.
  * ------------------------------------------------------------------------- */
 
 import Foundation
@@ -39,10 +39,13 @@ try? fm.createDirectory(atPath: home + "/.claude", withIntermediateDirectories: 
 try? fm.createDirectory(atPath: codexDir, withIntermediateDirectories: true)
 check(!allowedHome("/private/tmp-other/missing-\(UUID())") && !allowedHome("/tmp-other/missing-\(UUID())") && allowedHome(home),
       "even a nonexistent home needs a real temporary parent")
-func testDomain() -> String { "local.allowance.tests." + UUID().uuidString }
-let prefsDomain = testDomain()
-check(prefsDomain != testDomain(), "separate test runs have their own preferences")
+// A suite named by a path lives in that file: inside the fresh test home, each run has its own and leaves nothing behind
+let prefsDomain = home + "/preferences"
 prefs = UserDefaults(suiteName: prefsDomain)!
+prefs.set(true, forKey: "probe")
+CFPreferencesAppSynchronize(prefsDomain as CFString)
+check(fm.fileExists(atPath: prefsDomain + ".plist"), "the test preferences are kept inside the test home")
+prefs.removeObject(forKey: "probe")
 
 func percent(_ json: [String: Any]?, _ window: String) -> Double? {
     (json?[window] as? [String: Any])?["used_percentage"] as? Double
@@ -1387,9 +1390,6 @@ store.load()
 check(store.usage[.codex] == nil, "a cached event needs a numeric time")
 
 prefs.removePersistentDomain(forName: prefsDomain)
-// An emptied suite still leaves its file behind: this run's own file, and nothing else, goes too
-CFPreferencesAppSynchronize(prefsDomain as CFString)
-try? fm.removeItem(at: fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences/\(prefsDomain).plist"))
 check(prefs.persistentDomain(forName: prefsDomain)?.isEmpty != false, "the test suite leaves no preferences")
 print("\(passed) tests passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
