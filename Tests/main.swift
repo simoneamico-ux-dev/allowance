@@ -4,8 +4,9 @@
  * configurations moved with CLAUDE_CONFIG_DIR or CODEX_HOME.
  *
  * I chose dependency-free tests compiled together with the app's sources. They
- * run only inside a temporary folder (ALLOWANCE_HOME, set by run.sh) and refuse
- * to start otherwise, so they can never touch real data. Every case comes from a
+ * run only inside a new, empty temporary folder (ALLOWANCE_HOME, set by run.sh)
+ * and refuse to start otherwise, so they can never touch real data, not even
+ * through a link planted in a folder used before. Every case comes from a
  * behavior actually observed or from a failure found in review.
  * ------------------------------------------------------------------------- */
 
@@ -17,8 +18,9 @@ func resolved(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSy
 let temporary = [resolved(NSTemporaryDirectory()), "/private/tmp", "/private/var/folders"]
 guard let testHome = ProcessInfo.processInfo.environment["ALLOWANCE_HOME"].map(resolved),
       testHome != resolved(NSHomeDirectoryForUser(NSUserName()) ?? "/"),
-      temporary.contains(where: { testHome.hasPrefix($0 + "/") }) else {
-    print("Refusing to run: set ALLOWANCE_HOME to a temporary folder, as Tests/run.sh does")
+      temporary.contains(where: { testHome.hasPrefix($0 + "/") }),
+      mkdir(home, 0o700) == 0 else {
+    print("Refusing to run: set ALLOWANCE_HOME to a new, empty temporary folder, as Tests/run.sh does")
     exit(2)
 }
 
@@ -262,27 +264,30 @@ check(claudeAccount().readable == false, "a document that does not close is bein
 config("{\"history\":\"" + String(repeating: "x", count: 6_000_000) + "\",\"oauthAccount\":{\"accountUuid\":\"BIG\"}}")
 check(claudeAccount().id == "BIG", "a configuration larger than the old 5 MB limit is still read")
 config(#"{"oauthAccount":{"accountUuid":"OFF"}}"#)
-fm.createFile(atPath: claudeLiveOff, contents: nil)
-var followed: Live?
-fetchClaudeLive(Tools()) { followed = $0 }
-if case .accountOnly("OFF")? = followed { check(true, "") } else { check(false, "with the live check off the account is still followed") }
-config(#"{"oauthAccount":null}"#)
-fetchClaudeLive(Tools()) { followed = $0 }
-if case .noLimits(nil)? = followed { check(true, "") } else { check(false, "with the live check off a sign out is still noticed") }
-try? fm.removeItem(atPath: claudeLiveOff)
-config(#"{"oauthAccount":{"accountUuid":"LIVE"}}"#)
 let fakeClaude = home + "/fake-claude"
 fm.createFile(atPath: fakeClaude, contents: Data(#"""
 #!/bin/sh
+: > called
 [ -z "$CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" ] && shown=7 || shown=0
 printf '{"type":"result","is_error":false,"num_turns":0,"result":"Current session: %s%% used"}' "$shown"
 """#.utf8), attributes: [.posixPermissions: 0o755])
-var asked: Live?
-fetchClaudeLive(Tools(claude: fakeClaude)) { asked = $0 }
-let askedAt = Date()
-while asked == nil && Date().timeIntervalSince(askedAt) < 10 { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
-if case let .limits(d, account)? = asked {
-    check(account == "LIVE" && percent(d, "session") == 7, "the live check runs claude with its traffic untouched, or /usage loses the limits")
+func askClaude() -> Live? {
+    var asked: Live?
+    fetchClaudeLive(Tools(claude: fakeClaude)) { asked = $0 }
+    let askedAt = Date()
+    while asked == nil && Date().timeIntervalSince(askedAt) < 10 { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    return asked
+}
+fm.createFile(atPath: claudeLiveOff, contents: nil)
+if case .accountOnly("OFF")? = askClaude() { check(true, "") } else { check(false, "with the live check off the account is still followed") }
+config(#"{"oauthAccount":null}"#)
+if case .noLimits(nil)? = askClaude() { check(true, "") } else { check(false, "with the live check off a sign out is still noticed") }
+check(!fm.fileExists(atPath: cacheDir + "/called"), "with the live check off the tool never runs")
+try? fm.removeItem(atPath: claudeLiveOff)
+config(#"{"oauthAccount":{"accountUuid":"LIVE"}}"#)
+if case let .limits(d, account)? = askClaude() {
+    check(fm.fileExists(atPath: cacheDir + "/called") && account == "LIVE" && percent(d, "session") == 7,
+          "the live check runs claude with its traffic untouched, or /usage loses the limits")
 } else {
     check(false, "the live check runs claude and reads its reply")
 }
