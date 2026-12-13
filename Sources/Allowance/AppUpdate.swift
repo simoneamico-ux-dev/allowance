@@ -4,18 +4,23 @@
  * the latest build from a fixed address. If it is higher I download the disk
  * image, verify its Developer ID signature before opening it, copy the app out
  * and verify that too: our team, our identifier, notarized, the very build
- * announced. With the menu closed and the Mac idle for five minutes I hand over
- * to a copy of myself, in a session of its own, that waits for me to quit,
- * checks that the installed app is still mine, older and the user's to replace,
- * swaps the two apps in a single step and opens the new one. If the new one does
- * not stay running, the old one goes back.
+ * announced.
+ *
+ * With the menu closed and the Mac idle for five minutes I write down the
+ * handoff (the folder, the builds, and the identity on disk of the folder and of
+ * both apps), start a copy of myself in a session of its own and quit. The
+ * helper finds everything again by identity, never by a path it is given. Once
+ * I have quit it swaps the two apps in a single step and opens the new one,
+ * which confirms by writing its build into the folder once it is in the menu
+ * bar. Without that confirmation the old app goes back, but only if both apps
+ * are still the ones swapped; anything that no longer matches is left in place.
  *
  * What cannot happen on its own becomes one menu row to the release page, whose
  * address is written here: a copy that is not the user's to replace, a build
- * that failed its checks, three attempts at a build that came to nothing. While
- * the row waits the item stays in the bar, even with nothing else to show. A
- * network error only waits an hour. Copies built from source never ask
- * anything, and with the switch off nothing is asked at all.
+ * that failed its checks or is too large, three attempts at a build that came
+ * to nothing. While the row waits the item stays in the bar, even with nothing
+ * else to show. A network error only waits an hour. Copies built from source
+ * never ask anything, and with the switch off nothing is asked at all.
  * ------------------------------------------------------------------------- */
 
 import Cocoa
@@ -52,14 +57,30 @@ func secRequirement(_ text: String) -> SecRequirement? {
     return SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess ? requirement : nil
 }
 
+// A signature found wrong is a verdict; a file that could not be read, or Security failing, is not
+enum Verdict { case valid, invalid, unknown }
+
+let definitiveFailures: Set<OSStatus> = [
+    errSecCSUnsigned, errSecCSSignatureFailed, errSecCSSignatureInvalid, errSecCSSignatureUntrusted, errSecCSSignatureNotVerifiable,
+    errSecCSSignatureUnsupported, errSecCSReqFailed, errSecCSReqInvalid, errSecCSInvalidTeamIdentifier, errSecCSRevokedNotarization,
+    errSecCSBadResource, errSecCSResourcesInvalid, errSecCSResourcesNotSealed, errSecCSResourcesNotFound, errSecCSResourceDirectoryFailed,
+    errSecCSWeakResourceRules, errSecCSWeakResourceEnvelope, errSecCSBadMainExecutable, errSecCSNoMainExecutable, errSecCSBadObjectFormat,
+    errSecCSBadNestedCode, errSecCSBadBundleFormat, errSecCSInfoPlistFailed, errSecCSUnsealedAppRoot, errSecCSBadDiskImageFormat,
+    errSecCSInvalidSymlink,
+]
+
 // An app or a disk image on disk, every architecture and every nested piece
-func verified(_ url: URL, satisfying text: String) -> Bool {
+func verdict(_ url: URL, satisfying text: String) -> Verdict {
     var code: SecStaticCode?
-    guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code,
-          let requirement = secRequirement(text) else { return false }
+    guard let requirement = secRequirement(text) else { return .invalid }
+    let created = SecStaticCodeCreateWithPath(url as CFURL, [], &code)
+    guard created == errSecSuccess, let code else { return definitiveFailures.contains(created) ? .invalid : .unknown }
     let flags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSCheckNestedCode | kSecCSStrictValidate)
-    return SecStaticCodeCheckValidityWithErrors(code, flags, requirement, nil) == errSecSuccess
+    let status = SecStaticCodeCheckValidityWithErrors(code, flags, requirement, nil)
+    return status == errSecSuccess ? .valid : definitiveFailures.contains(status) ? .invalid : .unknown
 }
+
+func verified(_ url: URL, satisfying text: String) -> Bool { verdict(url, satisfying: text) == .valid }
 
 // Only a copy signed by our team asks for updates: one built from source never does. Checked without the network
 func publishedCopy() -> Bool {
@@ -121,18 +142,39 @@ func imageApp(in root: URL) -> URL? {
 // The new app takes the place of the old one in one step: the path is never empty, even if the Mac goes off
 func swapApps(_ a: URL, _ b: URL) -> Bool { renamex_np(a.path, b.path, UInt32(RENAME_SWAP)) == 0 }
 
-// A system tool with fixed arguments and a deadline, called from a background queue
+// A system tool with fixed arguments and a deadline, called away from the main thread
 @discardableResult
 func runSystemTool(_ path: String, _ arguments: [String], deadline: TimeInterval = 120) -> Bool {
+    systemTool(path, arguments, deadline: deadline, keep: false) != nil
+}
+
+// Its output goes to a file of its own, so a long answer cannot block it; nil when it fails
+func systemToolOutput(_ path: String, _ arguments: [String], deadline: TimeInterval = 60) -> Data? {
+    systemTool(path, arguments, deadline: deadline, keep: true)
+}
+
+private func systemTool(_ path: String, _ arguments: [String], deadline: TimeInterval, keep: Bool) -> Data? {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: path)
     process.arguments = arguments
     process.standardInput = FileHandle.nullDevice
-    process.standardOutput = FileHandle.nullDevice
     process.standardError = FileHandle.nullDevice
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("allowance-tool-\(UUID().uuidString)")
+    var handle: FileHandle?
+    if keep {
+        guard FileManager.default.createFile(atPath: file.path, contents: nil), let opened = try? FileHandle(forWritingTo: file) else { return nil }
+        handle = opened
+        process.standardOutput = opened
+    } else {
+        process.standardOutput = FileHandle.nullDevice
+    }
+    defer {
+        try? handle?.close()
+        if keep { try? FileManager.default.removeItem(at: file) }
+    }
     let done = DispatchSemaphore(value: 0)
     process.terminationHandler = { _ in done.signal() }
-    guard (try? process.run()) != nil else { return false }
+    guard (try? process.run()) != nil else { return nil }
     guard done.wait(timeout: .now() + deadline) == .success else {
         // A tool that ignores the request to stop is ended for good
         process.terminate()
@@ -140,9 +182,26 @@ func runSystemTool(_ path: String, _ arguments: [String], deadline: TimeInterval
             kill(process.processIdentifier, SIGKILL)
             _ = done.wait(timeout: .now() + 5)
         }
-        return false
+        return nil
     }
-    return process.terminationStatus == 0
+    guard process.terminationStatus == 0 else { return nil }
+    return keep ? (try? Data(contentsOf: file)) ?? Data() : Data()
+}
+
+// The identity of a folder on disk: the same device and inode, whichever path leads to it now. Never a link
+struct FileID: Equatable {
+    let device: Int64, inode: Int64
+
+    init(device: Int64, inode: Int64) {
+        self.device = device
+        self.inode = inode
+    }
+
+    init?(_ url: URL) {
+        var info = stat()
+        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return nil }
+        self.init(device: Int64(info.st_dev), inode: Int64(bitPattern: info.st_ino))
+    }
 }
 
 // MARK: Staging
@@ -152,17 +211,20 @@ func stagingFolder(for app: URL) -> URL? {
     try? FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: app, create: true)
 }
 
-// A folder of mine holds only what I put there: the image, the folder it is attached at, the app
+// A folder of mine holds only what I put there: the image, the folder it is attached at, the app, the new app's confirmation
 func isStaging(_ folder: URL) -> Bool {
     guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return false }
-    return Set(names).isSubset(of: ["Allowance.dmg", "image", "Allowance.app"])
+    return Set(names).isSubset(of: ["Allowance.dmg", "image", "Allowance.app", "launched"])
 }
 
-// Removed piece by piece, never through an attached image; a folder holding anything else stays as it is
+// Removed piece by piece, each only if it is the kind of thing I put there; never through an attached image
 func clearStaging(_ folder: URL) {
     guard isStaging(folder) else { return }
-    try? FileManager.default.removeItem(at: folder.appendingPathComponent("Allowance.dmg"))
-    try? FileManager.default.removeItem(at: folder.appendingPathComponent("Allowance.app"))
+    for (name, kind) in [("Allowance.dmg", S_IFREG), ("launched", S_IFREG), ("Allowance.app", S_IFDIR)] {
+        let item = folder.appendingPathComponent(name)
+        var info = stat()
+        if lstat(item.path, &info) == 0, info.st_mode & S_IFMT == kind { try? FileManager.default.removeItem(at: item) }
+    }
     rmdir(folder.appendingPathComponent("image").path)
     rmdir(folder.path)
 }
@@ -172,30 +234,59 @@ func isMountPoint(_ folder: URL) -> Bool {
     return stat(folder.path, &inner) == 0 && stat(folder.deletingLastPathComponent().path, &outer) == 0 && inner.st_dev != outer.st_dev
 }
 
-// A signature or an image that is not ours is rejected for good; anything else may go better in an hour
+// The devices hdiutil still lists for an image, found by the image's path; nil when hdiutil cannot say
+func attachedDevices(of image: URL) -> [String]? {
+    guard let data = systemToolOutput("/usr/bin/hdiutil", ["info", "-plist"]),
+          let info = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any] else { return nil }
+    let target = physical(image.path) ?? image.path
+    let images = info["images"] as? [[String: Any]] ?? []
+    return images.filter { ($0["image-path"] as? String).map { physical($0) ?? $0 } == target }.compactMap { attached in
+        // The whole disk, whose name is the shortest of its entries
+        (attached["system-entities"] as? [[String: Any]])?.compactMap { $0["dev-entry"] as? String }.min { $0.count < $1.count }
+    }
+}
+
+// Detached by device, so an image attached without a volume goes too; true once hdiutil no longer lists it
+@discardableResult
+func detachAll(_ image: URL) -> Bool {
+    for force in [false, true] {
+        guard let devices = attachedDevices(of: image) else { continue }
+        if devices.isEmpty { return true }
+        for device in devices { runSystemTool("/usr/bin/hdiutil", ["detach", device, "-quiet"] + (force ? ["-force"] : [])) }
+    }
+    return attachedDevices(of: image)?.isEmpty == true
+}
+
+// A signature or an image that is not ours, or too large, is rejected for good; anything else may go better in an hour
 enum Preparation: Equatable { case ready(URL), rejected, failed }
 
-// The image attached read only and hidden at a folder of mine, and detached on every path, even after an attach that ran out of time
-func attached(_ image: URL, at mount: URL, _ body: (URL) -> Preparation) -> Preparation {
+// The image attached read only and hidden at a folder of mine, and detached on every path
+func attached(_ image: URL, at mount: URL, going: () -> Bool = { true }, _ body: (URL) -> Preparation) -> Preparation {
     let mounted = runSystemTool("/usr/bin/hdiutil", ["attach", image.path, "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount.path, "-quiet"])
-    let result = mounted && isMountPoint(mount) ? body(mount) : .failed
-    for force in [false, true] where isMountPoint(mount) {
-        runSystemTool("/usr/bin/hdiutil", ["detach", mount.path, "-quiet"] + (force ? ["-force"] : []))
-    }
-    // A volume left attached would stay hidden until the next restart: the attempt counts as failed
-    return isMountPoint(mount) && result != .rejected ? .failed : result
+    let result = mounted && isMountPoint(mount) && going() ? body(mount) : .failed
+    // A device left attached would stay until the next restart: the attempt counts as failed, unless it was rejected anyway
+    return detachAll(image) || result == .rejected ? result : .failed
 }
 
 // Verified before it is opened, the app on it verified, copied out and verified again. `going` turns false when updates are switched off
 func prepare(image: URL, build: Int, in folder: URL, going: () -> Bool = { true }) -> Preparation {
     let mount = folder.appendingPathComponent("image"), copy = folder.appendingPathComponent("Allowance.app")
-    guard verified(image, satisfying: requirement(appIdentifier + ".dmg")) else { return .rejected }
+    switch verdict(image, satisfying: requirement(appIdentifier + ".dmg")) {
+    case .invalid: return .rejected
+    case .unknown: return .failed
+    case .valid: break
+    }
     guard going(), (try? FileManager.default.createDirectory(at: mount, withIntermediateDirectories: false)) != nil else { return .failed }
-    return attached(image, at: mount) { root in
-        guard let app = imageApp(in: root), bundleInfo(app)["CFBundleIdentifier"] as? String == appIdentifier,
-              verified(app, satisfying: requirement(appIdentifier)) else { return .rejected }
+    return attached(image, at: mount, going: going) { root in
+        guard let app = imageApp(in: root) else { return .failed }
+        guard bundleInfo(app)["CFBundleIdentifier"] as? String == appIdentifier else { return .rejected }
+        switch verdict(app, satisfying: requirement(appIdentifier)) {
+        case .invalid: return .rejected
+        case .unknown: return .failed
+        case .valid: break
+        }
         // Another build means the release changed after its number was read
-        guard bundleMatches(app, build: build), going(), runSystemTool("/usr/bin/ditto", [app.path, copy.path]),
+        guard bundleMatches(app, build: build), going(), runSystemTool("/usr/bin/ditto", [app.path, copy.path]), going(),
               appMatches(copy, build: build) else { return .failed }
         return .ready(copy)
     }
@@ -203,56 +294,94 @@ func prepare(image: URL, build: Int, in folder: URL, going: () -> Bool = { true 
 
 // MARK: The last step
 
-/*
- * The last step runs from the old app once it has quit, as `Allowance
- * --finish-update`. While it waited the user may have installed another copy:
- * only my own app, older than the new one and still the user's to replace, is
- * swapped. The new app must still be running a few seconds after it opens;
- * otherwise the old one goes back. A build that does not install is not tried
- * again on its own, and the menu leads to the release page.
- */
-func finishUpdate(staged: URL, installed: URL, pid: pid_t, build: Int, wait: TimeInterval = 30,
-                  check: (URL, Int) -> Bool = appMatches, open: (URL) -> Bool = openApp) -> Bool {
-    let folder = staged.deletingLastPathComponent()
-    guard staged.lastPathComponent == "Allowance.app", folder.path != installed.deletingLastPathComponent().path, isStaging(folder) else { return false }
-    let started = Date()
+// What the helper needs, written down by the app just before it starts it, and found again by identity
+struct Handoff: Equatable {
+    let folder: URL, build: Int, oldBuild: Int
+    let folderID: FileID, oldID: FileID, newID: FileID
+
+    init?(folder: URL, build: Int, installed: URL, oldBuild: Int) {
+        guard let folderID = FileID(folder), let oldID = FileID(installed), let newID = FileID(folder.appendingPathComponent("Allowance.app")),
+              oldID != newID, FileID(installed.deletingLastPathComponent()) != folderID else { return nil }
+        self.init(folder: folder, build: build, oldBuild: oldBuild, folderID: folderID, oldID: oldID, newID: newID)
+    }
+
+    init(folder: URL, build: Int, oldBuild: Int, folderID: FileID, oldID: FileID, newID: FileID) {
+        // The folder by its path alone, so the same folder compares equal however its address was made
+        self.folder = URL(fileURLWithPath: folder.path, isDirectory: true)
+        (self.build, self.oldBuild, self.folderID, self.oldID, self.newID) = (build, oldBuild, folderID, oldID, newID)
+    }
+
+    var record: [String: Any] {
+        ["folder": folder.path, "build": build, "oldBuild": oldBuild, "ids": [folderID, oldID, newID].flatMap { [$0.device, $0.inode] }]
+    }
+
+    init?(record: [String: Any]?) {
+        guard let record, let path = record["folder"] as? String, let build = record["build"] as? Int, let oldBuild = record["oldBuild"] as? Int,
+              let ids = record["ids"] as? [Int64], ids.count == 6 else { return nil }
+        self.init(folder: URL(fileURLWithPath: path), build: build, oldBuild: oldBuild, folderID: FileID(device: ids[0], inode: ids[1]),
+                  oldID: FileID(device: ids[2], inode: ids[3]), newID: FileID(device: ids[4], inode: ids[5]))
+    }
+}
+
+func waitForExit(_ pid: pid_t, within wait: TimeInterval) -> Bool {
+    let started = ContinuousClock.now
     while kill(pid, 0) == 0 {
-        // The old app did not quit: it goes on as it is, and the update is left to the user
-        guard Date().timeIntervalSince(started) < wait else {
-            clearStaging(folder)
-            return leftToUser(build)
-        }
+        guard (ContinuousClock.now - started) / .seconds(1) < wait else { return false }
         usleep(100_000)
     }
-    let info = bundleInfo(installed)
-    guard info["CFBundleIdentifier"] as? String == appIdentifier else {
-        clearStaging(folder)
+    return true
+}
+
+/*
+ * The last step runs from the old app once it has quit, as `Allowance
+ * --finish-update`. The installed app must still be the very one that started
+ * it, the folder the one it prepared, holding the same copy. After the swap the
+ * new app has to confirm; if it does not, the two go back only when both are
+ * still where the swap left them. A build that does not install is not tried
+ * again on its own, and the menu leads to the release page.
+ */
+func finishUpdate(_ handoff: Handoff, installed: URL, pid: pid_t, wait: TimeInterval = 120,
+                  check: (URL, Int) -> Bool = appMatches, open: (URL) -> Bool = openApp,
+                  launch: (URL, URL, Int) -> Launch = launchUpdated, reveal: (URL) -> Void = revealInFinder) -> Bool {
+    let folder = handoff.folder, staged = folder.appendingPathComponent("Allowance.app")
+    let ours = { FileID(folder) == handoff.folderID && FileID(staged) == handoff.newID && isStaging(folder) }
+    // The app did not quit: it carries on, and shows the update as left to the user
+    guard waitForExit(pid, within: wait) else {
+        if ours() { clearStaging(folder) }
+        return leftToUser(handoff.build)
+    }
+    guard FileID(installed) == handoff.oldID, check(installed, handoff.oldBuild) else {
+        if ours() { clearStaging(folder) }
+        // Something else is there now: it is opened only if it is a signed Allowance of its own
+        let info = bundleInfo(installed)
+        if info["CFBundleIdentifier"] as? String == appIdentifier, let build = buildNumber(info["CFBundleVersion"] as? String),
+           check(installed, build) { _ = open(installed) }
         return false
     }
-    guard (buildNumber(info["CFBundleVersion"] as? String) ?? 0) < build else {
-        clearStaging(folder)
+    guard ours(), replaceable(installed), check(staged, handoff.build), swapApps(staged, installed) else {
+        if ours() { clearStaging(folder) }
+        leftToUser(handoff.build)
         _ = open(installed)
         return false
     }
-    guard replaceable(installed), check(staged, build), swapApps(staged, installed) else {
-        clearStaging(folder)
-        leftToUser(build)
-        _ = open(installed)
-        return false
-    }
-    if open(installed) {
-        clearStaging(folder)
+    switch launch(installed, folder, handoff.build) {
+    case .confirmed:
+        // The old app now waits where the new one was, and goes only if it is still that app
+        if FileID(staged) == handoff.oldID { clearStaging(folder) }
         return true
-    }
-    leftToUser(build)
-    // If even the swap back fails, nothing is deleted: the old app opens from where it waits
-    guard swapApps(staged, installed) else {
-        _ = open(staged)
+    case .inconclusive:
+        // The new app is still starting: nothing is swapped back or removed
+        return false
+    case .failed:
+        leftToUser(handoff.build)
+        guard FileID(installed) == handoff.newID, FileID(staged) == handoff.oldID, swapApps(staged, installed) else {
+            keepPrevious(staged, id: handoff.oldID, beside: installed, reveal: reveal)
+            return false
+        }
+        clearStaging(folder)
+        _ = open(installed)
         return false
     }
-    clearStaging(folder)
-    _ = open(installed)
-    return false
 }
 
 @discardableResult
@@ -263,22 +392,52 @@ func leftToUser(_ build: Int) -> Bool {
     return false
 }
 
-// Opened, and still running a few seconds later: a crash at launch, or another copy already running, would have ended it
-func openApp(_ app: URL) -> Bool {
-    guard runSystemTool("/usr/bin/open", ["-g", app.path], deadline: 60) else { return false }
-    let executable = app.appendingPathComponent("Contents/MacOS/Allowance").path, started = Date()
-    var seen: Date?
-    while Date().timeIntervalSince(started) < 30 {
-        if runningCopies(of: executable).isEmpty {
-            if seen != nil { return false }
-        } else if let seen, Date().timeIntervalSince(seen) >= 3 {
-            return true
-        } else if seen == nil {
-            seen = Date()
+// When the two cannot go back, the previous app leaves temporary storage for a place beside the installed one, shown in Finder
+func keepPrevious(_ staged: URL, id: FileID, beside installed: URL, reveal: (URL) -> Void) {
+    guard FileID(staged) == id else { return }
+    let kept = installed.deletingLastPathComponent().appendingPathComponent("Allowance (previous).app")
+    reveal((try? FileManager.default.moveItem(at: staged, to: kept)) != nil ? kept : staged)
+}
+
+func revealInFinder(_ item: URL) { runSystemTool("/usr/bin/open", ["-R", item.path], deadline: 30) }
+
+func openApp(_ app: URL) -> Bool { runSystemTool("/usr/bin/open", ["-g", app.path], deadline: 60) }
+
+enum Launch { case confirmed, failed, inconclusive }
+
+// The new app is told where to confirm, and confirms once it is in the menu bar
+func launchUpdated(_ app: URL, confirmingIn folder: URL, build: Int) -> Launch {
+    guard runSystemTool("/usr/bin/open", ["-g", app.path, "--args", "--updated", folder.path], deadline: 60) else { return .failed }
+    return awaitLaunch(confirmation: folder.appendingPathComponent("launched"), build: build,
+                       executable: app.appendingPathComponent("Contents/MacOS/Allowance").path)
+}
+
+// Failed when the app never runs, or runs and ends without confirming; inconclusive when it still runs unconfirmed at the deadline
+func awaitLaunch(confirmation: URL, build: Int, executable: String, grace: TimeInterval = 20, deadline: TimeInterval = 120) -> Launch {
+    let started = ContinuousClock.now
+    var seen = false, misses = 0
+    let confirmed = { buildNumber(try? String(contentsOf: confirmation, encoding: .utf8)) == build }
+    while !confirmed() {
+        let running = !runningCopies(of: executable).isEmpty, elapsed = (ContinuousClock.now - started) / .seconds(1)
+        if running {
+            seen = true
+            misses = 0
+        } else {
+            misses += 1
+            if (seen && misses >= 2) || (!seen && elapsed >= grace) { return confirmed() ? .confirmed : .failed }
         }
-        usleep(200_000)
+        if elapsed >= deadline { return running ? .inconclusive : .failed }
+        usleep(250_000)
     }
-    return false
+    return .confirmed
+}
+
+// Opened by the last step of an update: I confirm in the folder it watches
+func confirmUpdate(arguments: [String], build: Int) {
+    guard let i = arguments.firstIndex(of: "--updated"), i + 1 < arguments.count else { return }
+    let folder = URL(fileURLWithPath: arguments[i + 1])
+    guard isStaging(folder) else { return }
+    try? Data("\(build)".utf8).write(to: folder.appendingPathComponent("launched"))
 }
 
 // The processes running this executable, other than me
@@ -311,9 +470,12 @@ func spawnDetached(_ path: String, _ arguments: [String]) -> Bool {
 // MARK: Network
 
 // One download through GitHub's own hosts, with no cookies, cache or stored credentials, and a size limit
+// What a download comes to: a file, nothing, or something larger than allowed
+enum Download: Equatable { case saved(URL), failed, oversized }
+
 final class UpdateTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-    private let destination: URL, limit: Int, done: (URL?) -> Void
-    private var hops = 0, saved: URL?
+    private let destination: URL, limit: Int, done: (Download) -> Void
+    private var hops = 0, saved: URL?, tooLarge = false
     private var session: URLSession?
 
     static func configuration() -> URLSessionConfiguration {
@@ -329,7 +491,7 @@ final class UpdateTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Sen
     }
 
     init(_ url: URL, to destination: URL, limit: Int, configuration: URLSessionConfiguration = UpdateTransfer.configuration(),
-         done: @escaping (URL?) -> Void) {
+         done: @escaping (Download) -> Void) {
         self.destination = destination
         self.limit = limit
         self.done = done
@@ -350,19 +512,25 @@ final class UpdateTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Sen
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
                     totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
         // Stopped as soon as the size is known to be too large, announced or written
-        if totalBytesWritten > limit || totalBytesExpectedToWrite > limit { downloadTask.cancel() }
+        guard totalBytesWritten > limit || totalBytesExpectedToWrite > limit else { return }
+        tooLarge = true
+        downloadTask.cancel()
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         let size = (try? FileManager.default.attributesOfItem(atPath: location.path)[.size] as? Int) ?? nil
-        guard (downloadTask.response as? HTTPURLResponse)?.statusCode == 200, let size, size <= limit,
-              (try? FileManager.default.moveItem(at: location, to: destination)) != nil else { return }
+        guard (downloadTask.response as? HTTPURLResponse)?.statusCode == 200, let size else { return }
+        guard size <= limit else {
+            tooLarge = true
+            return
+        }
+        guard (try? FileManager.default.moveItem(at: location, to: destination)) != nil else { return }
         saved = destination
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         session.finishTasksAndInvalidate()
-        done(error == nil ? saved : nil)
+        if error == nil, let saved { done(.saved(saved)) } else { done(tooLarge ? .oversized : .failed) }
     }
 }
 
@@ -382,6 +550,10 @@ struct UpdateState {
     var staged: (app: URL, build: Int)?
     // Attempts at one build that came to nothing: the third leaves it to the user until the next day
     var attempts: (build: Int, count: Int)?
+    // The folder of an image being prepared, detached if I quit meanwhile
+    var preparing: URL?
+    // Set by uninstall: nothing starts again before the app quits
+    var ended = false
     let run = UpdateRun()
 }
 
@@ -394,7 +566,7 @@ extension AppDelegate {
 
     // The half minute tick, a wake and a network that comes back all land here
     func updateTick(at now: Date = Date()) {
-        guard updatesOn else { return }
+        guard updatesOn, !update.ended else { return }
         let last = (prefs.object(forKey: "lastUpdateCheck") as? Double).map { Date(timeIntervalSince1970: $0) }
         let due = updateDue(now: now, last: last, retry: update.retry)
         if let staged = update.staged {
@@ -407,8 +579,11 @@ extension AppDelegate {
         }
         guard networkUp == true, update.cancel == nil, due else { return }
         let run = update.run.current, file = FileManager.default.temporaryDirectory.appendingPathComponent("allowance-build-\(UUID().uuidString)")
-        update.cancel = download(Release.build, file, 64) { saved in
-            let build = buildNumber(saved.flatMap { try? String(contentsOf: $0, encoding: .utf8) })
+        update.cancel = download(Release.build, file, 64) { result in
+            guard case let .saved(saved) = result else {
+                return DispatchQueue.main.async { MainActor.assumeIsolated { self.announced(nil, run: run) } }
+            }
+            let build = buildNumber(try? String(contentsOf: saved, encoding: .utf8))
             try? FileManager.default.removeItem(at: file)
             DispatchQueue.main.async { MainActor.assumeIsolated { self.announced(build, run: run) } }
         }
@@ -429,16 +604,23 @@ extension AppDelegate {
         guard build != prefs.integer(forKey: "failedBuild"), replaceable(app), let folder = stagingFolder(for: app)
         else { return checkedUpdates(manual: build) }
         let image = folder.appendingPathComponent("Allowance.dmg"), generation = update.run
-        update.cancel = download(Release.image, image, Release.maxImage) { saved in
+        update.preparing = folder
+        update.cancel = download(Release.image, image, Release.maxImage) { result in
             DispatchQueue.global(qos: .utility).async {
                 let going = { generation.current == run }
-                let result = saved.map { going() ? prepare(image: $0, build: build, in: folder, going: going) : .failed } ?? .failed
-                DispatchQueue.main.async { MainActor.assumeIsolated { self.prepared(result, build: build, folder: folder, run: run) } }
+                let outcome: Preparation = switch result {
+                case let .saved(saved): going() ? prepare(image: saved, build: build, in: folder, going: going) : .failed
+                // Larger than any release of mine: downloading it again would end the same way
+                case .oversized: .rejected
+                case .failed: .failed
+                }
+                DispatchQueue.main.async { MainActor.assumeIsolated { self.prepared(outcome, build: build, folder: folder, run: run) } }
             }
         }
     }
 
     func prepared(_ result: Preparation, build: Int, folder: URL, run: Int) {
+        if update.preparing == folder { update.preparing = nil }
         guard run == update.run.current else { return clearStaging(folder) }
         update.cancel = nil
         switch result {
@@ -477,21 +659,28 @@ extension AppDelegate {
     func install(_ staged: (app: URL, build: Int)) {
         update.staged = nil
         let folder = staged.app.deletingLastPathComponent()
-        // The copy may be gone, or the user may have installed another build meanwhile: then nothing happens today
-        guard FileManager.default.fileExists(atPath: staged.app.path),
-              buildNumber(bundleInfo(installedApp)["CFBundleVersion"] as? String) == installedBuild else { return clearStaging(folder) }
-        guard spawnHelper(installedApp.appendingPathComponent("Contents/MacOS/Allowance").path,
-                          ["--finish-update", staged.app.path, String(getpid()), String(staged.build)]) else {
+        // Checked now, while I can still carry on: my own signed copy, the very one I run from, and the copy I prepared
+        guard let handoff = Handoff(folder: folder, build: staged.build, installed: installedApp, oldBuild: installedBuild),
+              handoff.oldID == launchID, isStaging(folder), verifyApp(installedApp, installedBuild) else { return clearStaging(folder) }
+        prefs.set(handoff.record, forKey: "handoff")
+        prefs.synchronize()
+        guard spawnHelper(installedApp.appendingPathComponent("Contents/MacOS/Allowance").path, ["--finish-update", String(getpid())]) else {
+            prefs.removeObject(forKey: "handoff")
             clearStaging(folder)
             return checkedUpdates(manual: staged.build)
         }
         quit()
     }
 
-    // A candidate that was never installed is not left behind, and the next launch checks again
+    // Nothing of an update outlives me: an image being prepared is detached, a candidate never installed is removed
     func applicationWillTerminate(_ note: Notification) {
+        if let folder = update.preparing {
+            detachAll(folder.appendingPathComponent("Allowance.dmg"))
+            clearStaging(folder)
+        }
         guard update.staged != nil else { return }
         dropStaged()
+        // The next launch checks again
         prefs.removeObject(forKey: "lastUpdateCheck")
     }
 

@@ -57,7 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     lazy var isPublished = publishedCopy()
     var installedApp = Bundle.main.bundleURL
     var installedBuild = currentBuild
-    var download: (URL, URL, Int, @escaping (URL?) -> Void) -> () -> Void = { url, destination, limit, done in
+    var download: (URL, URL, Int, @escaping (Download) -> Void) -> () -> Void = { url, destination, limit, done in
         let transfer = UpdateTransfer(url, to: destination, limit: limit, done: done)
         return { transfer.cancel() }
     }
@@ -65,6 +65,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // Starting the helper and quitting, replaced in the tests so that they never do either
     var spawnHelper: (String, [String]) -> Bool = spawnDetached
     var quit: () -> Void = { NSApp.terminate(nil) }
+    var verifyApp: (URL, Int) -> Bool = appMatches
+    // The app on disk I was started from: the helper starts only while it is still there
+    lazy var launchID = FileID(installedApp)
     var lastDrawn = ""
     var fetching: Set<Service> = []
     var lastAutoRefresh = Date.distantPast
@@ -104,6 +107,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         setupLoginItem()
+        _ = launchID
+        prefs.removeObject(forKey: "handoff")
         for service in Service.allCases { icons[service] = serviceLogo(service) }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         self.item = item
@@ -115,6 +120,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.delegate = self
         item.menu = menu
         item.isVisible = false
+        // Opened by an update: the helper waits for this to keep the new version
+        confirmUpdate(arguments: CommandLine.arguments, build: installedBuild)
 
         // The network state comes first and on a queue of its own, so no check starts offline behind a long scan
         network.pathUpdateHandler = { path in
@@ -175,6 +182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard message(String(format: L("Uninstall %@?"), "Allowance"),
                       String(format: L("This removes the login item, the Claude Code status line linked by %@ and the cached data, then moves the app to the Trash."), "Allowance"),
                       confirm: L("Uninstall")) else { return }
+        update.ended = true
         stopUpdates()
         guard uninstallEverything() else {
             message(L("Uninstall failed"), L("The Claude Code settings could not be updated, so nothing was removed."))

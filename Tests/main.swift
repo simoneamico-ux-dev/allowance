@@ -15,6 +15,16 @@ import AppKit
 // One line at a time, so a crash cannot swallow the failures printed before it
 setvbuf(stdout, nil, _IOLBF, 0)
 
+// Two modes of this binary, for the update tests that need another process: report its session, or wait and end
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--report-session" {
+    try? "\(getsid(0)) \(getpid())".write(toFile: CommandLine.arguments[2], atomically: true, encoding: .utf8)
+    exit(0)
+}
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--linger", let seconds = Double(CommandLine.arguments[2]) {
+    Thread.sleep(forTimeInterval: seconds)
+    exit(0)
+}
+
 // Symlinks and "/." spellings are resolved first, so only a real temporary folder passes.
 // Resolving drops "/private" from a path that exists, so both spellings of /tmp count
 func resolved(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().standardized.path }
@@ -1458,6 +1468,9 @@ check(!verified(URL(fileURLWithPath: adhoc), satisfying: requirement(appIdentifi
 let calculator = URL(fileURLWithPath: "/System/Applications/Calculator.app")
 check(verified(calculator, satisfying: "anchor apple") && !verified(calculator, satisfying: requirement("com.apple.calculator")),
       "the check accepts a real signature and still demands our team")
+check(verdict(URL(fileURLWithPath: adhoc), satisfying: requirement(appIdentifier)) == .invalid
+      && verdict(URL(fileURLWithPath: updates + "/adhoc/Missing.app"), satisfying: requirement(appIdentifier)) == .unknown,
+      "a wrong signature is a verdict, a copy that cannot be read is not")
 
 // Replacing the app
 let mine = updates + "/mine/Allowance.app"
@@ -1480,6 +1493,7 @@ let tidy = updates + "/tidy", crowded = updates + "/crowded"
 makeApp(tidy + "/Allowance.app", marker: "tidy")
 try! fm.createDirectory(atPath: tidy + "/image", withIntermediateDirectories: true)
 fm.createFile(atPath: tidy + "/Allowance.dmg", contents: Data())
+fm.createFile(atPath: tidy + "/launched", contents: Data("5".utf8))
 makeApp(crowded + "/Allowance.app", marker: "crowded")
 fm.createFile(atPath: crowded + "/notes.txt", contents: Data("keep".utf8))
 check(isStaging(URL(fileURLWithPath: tidy)) && !isStaging(URL(fileURLWithPath: crowded)) && !isStaging(URL(fileURLWithPath: updates + "/missing")),
@@ -1488,6 +1502,11 @@ clearStaging(URL(fileURLWithPath: crowded))
 clearStaging(URL(fileURLWithPath: tidy))
 check(!fm.fileExists(atPath: tidy) && marker(crowded + "/Allowance.app") == "crowded" && fm.fileExists(atPath: crowded + "/notes.txt"),
       "a staging folder is removed, a folder holding anything else is left as it is")
+let odd = updates + "/odd-kinds"
+try! fm.createDirectory(atPath: odd + "/Allowance.dmg", withIntermediateDirectories: true)
+fm.createFile(atPath: odd + "/Allowance.dmg/notes.txt", contents: Data("keep".utf8))
+clearStaging(URL(fileURLWithPath: odd))
+check(fm.fileExists(atPath: odd + "/Allowance.dmg/notes.txt"), "only the kind of thing I put there is removed: a folder named like the image stays")
 
 // A real disk image, attached and detached as an update does
 let imageSource = updates + "/dmg-source"
@@ -1509,8 +1528,15 @@ let attachResult = attached(dmg, at: dmgStage.appendingPathComponent("image")) {
 check(attachResult == .ready(dmgStage.appendingPathComponent("image")) && seenOnImage == "dmg" && survived
       && !isMountPoint(dmgStage.appendingPathComponent("image")),
       "an image is attached, read, never cleared through, and detached")
+check(attachedDevices(of: dmg) == [], "the image is no longer attached")
 clearStaging(dmgStage)
 check(!fm.fileExists(atPath: dmgStage.path), "the staging folder goes once the image is detached")
+let bare = stagingFolder(for: URL(fileURLWithPath: updates))!, bareImage = bare.appendingPathComponent("Allowance.dmg")
+runSystemTool("/usr/bin/hdiutil", ["create", "-quiet", "-volname", "Allowance", "-srcfolder", imageSource, "-format", "UDZO", bareImage.path])
+runSystemTool("/usr/bin/hdiutil", ["attach", bareImage.path, "-readonly", "-nomount", "-quiet"])
+check(attachedDevices(of: bareImage)?.count == 1 && detachAll(bareImage) && attachedDevices(of: bareImage) == [],
+      "an image attached without a volume is found and detached by its device")
+clearStaging(bare)
 let junkStage = stagingFolder(for: URL(fileURLWithPath: updates))!
 fm.createFile(atPath: junkStage.path + "/Allowance.dmg", contents: Data("not an image".utf8))
 try! fm.createDirectory(at: junkStage.appendingPathComponent("image"), withIntermediateDirectories: false)
@@ -1518,22 +1544,51 @@ check(attached(junkStage.appendingPathComponent("Allowance.dmg"), at: junkStage.
       "an image that does not attach counts as a failed attempt")
 clearStaging(junkStage)
 
-// Processes
-let sleeper = Process()
-sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
-sleeper.arguments = ["10"]
-try! sleeper.run()
-check(runningCopies(of: "/bin/sleep").contains(sleeper.processIdentifier) && runningCopies(of: CommandLine.arguments[0]).isEmpty,
+// Processes: copies of this test binary stand in for the apps
+let lingering = updates + "/lingering/Allowance"
+try! fm.createDirectory(atPath: updates + "/lingering", withIntermediateDirectories: true)
+try! fm.copyItem(atPath: CommandLine.arguments[0], toPath: lingering)
+func linger(_ seconds: Double) -> Process {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: lingering)
+    process.arguments = ["--linger", String(seconds)]
+    try! process.run()
+    return process
+}
+let sleeper = linger(10)
+check(runningCopies(of: lingering) == [sleeper.processIdentifier] && runningCopies(of: CommandLine.arguments[0]).isEmpty,
       "the running copies of an executable are found by path, leaving me out")
 sleeper.terminate()
 sleeper.waitUntilExit()
 let sessionFile = updates + "/session"
-check(spawnDetached("/bin/sh", ["-c", "echo \"$$ $(ps -o pgid= -p $$)\" > \"$0.tmp\" && mv \"$0.tmp\" \"$0\"", sessionFile]), "the helper starts")
+check(spawnDetached(CommandLine.arguments[0], ["--report-session", sessionFile]), "the helper starts")
 let spawnStart = Date()
 while !fm.fileExists(atPath: sessionFile) && Date().timeIntervalSince(spawnStart) < 10 { usleep(50_000) }
-let session = ((try? String(contentsOfFile: sessionFile, encoding: .utf8)) ?? "").split(separator: " ").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-check(session.count == 2 && session[0] == session[1] && session[0] != String(getpgrp()),
-      "the helper runs in a session of its own, so ending the app does not end it")
+let session = ((try? String(contentsOfFile: sessionFile, encoding: .utf8)) ?? "").split(separator: " ").map(String.init)
+check(session.count == 2 && session[0] == session[1] && session[0] != String(getsid(0)),
+      "the helper leads a session of its own, so ending the app does not end it")
+
+// The new app confirms its launch; the helper waits for that, and tells a failure from a slow start
+let confirmFolder = updates + "/confirm"
+makeApp(confirmFolder + "/Allowance.app", marker: "confirm")
+confirmUpdate(arguments: ["Allowance", "--updated", confirmFolder], build: 7)
+let confirmation = URL(fileURLWithPath: confirmFolder + "/launched")
+check((try? String(contentsOf: confirmation, encoding: .utf8)) == "7", "opened by an update, the new app writes its build where it was asked")
+confirmUpdate(arguments: ["Allowance", "--updated", crowded], build: 7)
+confirmUpdate(arguments: ["Allowance"], build: 7)
+check(!fm.fileExists(atPath: crowded + "/launched"), "it writes nothing in a folder that is not a staging folder, or when not asked")
+check(awaitLaunch(confirmation: confirmation, build: 7, executable: lingering, grace: 0.5, deadline: 2) == .confirmed
+      && awaitLaunch(confirmation: confirmation, build: 8, executable: lingering, grace: 0.5, deadline: 2) == .failed,
+      "a confirmation counts only with the build expected, and an app that never runs has failed")
+var lingerer = linger(1)
+check(awaitLaunch(confirmation: confirmation, build: 8, executable: lingering, grace: 5, deadline: 10) == .failed,
+      "an app that runs and ends without confirming has failed")
+lingerer.waitUntilExit()
+lingerer = linger(10)
+check(awaitLaunch(confirmation: confirmation, build: 8, executable: lingering, grace: 0.5, deadline: 1) == .inconclusive,
+      "an app still running unconfirmed at the deadline is not taken for a failure")
+lingerer.terminate()
+lingerer.waitUntilExit()
 
 // The last step, run from the old app once it has quit
 func exitedPid() -> pid_t {
@@ -1543,74 +1598,108 @@ func exitedPid() -> pid_t {
     p.waitUntilExit()
     return p.processIdentifier
 }
-func finishScene(_ name: String, installedBuild: String = "5", identifier: String = appIdentifier) -> (installed: URL, staged: URL) {
-    let installed = updates + "/finish-\(name)/Applications/Allowance.app", staged = updates + "/finish-\(name)/stage/Allowance.app"
-    makeApp(installed, build: installedBuild, identifier: identifier, marker: "old")
-    makeApp(staged, build: "9", marker: "new")
-    return (URL(fileURLWithPath: installed), URL(fileURLWithPath: staged))
+func forgetUpdates() { for key in ["lastUpdateCheck", "automaticUpdatesOff", "manualBuild", "failedBuild", "handoff"] { prefs.removeObject(forKey: key) } }
+struct Scene { let installed: URL, staged: URL, folder: URL, handoff: Handoff }
+func finishScene(_ name: String) -> Scene {
+    let installed = URL(fileURLWithPath: updates + "/finish-\(name)/Applications/Allowance.app")
+    let folder = URL(fileURLWithPath: updates + "/finish-\(name)/stage")
+    makeApp(installed.path, marker: "old")
+    makeApp(folder.path + "/Allowance.app", build: "9", marker: "new")
+    return Scene(installed: installed, staged: folder.appendingPathComponent("Allowance.app"), folder: folder,
+                 handoff: Handoff(folder: folder, build: 9, installed: installed, oldBuild: 5)!)
 }
-func forgetUpdates() { for key in ["lastUpdateCheck", "automaticUpdatesOff", "manualBuild", "failedBuild"] { prefs.removeObject(forKey: key) } }
-var launched: [String] = []
-func opener(_ result: @escaping (Int) -> Bool = { _ in true }) -> (URL) -> Bool {
-    { url in launched.append(marker(url.path) ?? url.path); return result(launched.count) }
+var events: [String] = []
+// Our apps are told apart by identifier and build, as the real check does after the signature
+let bundleCheck: (URL, Int) -> Bool = { url, build in bundleMatches(url, build: build) }
+func finish(_ scene: Scene, pid: pid_t? = nil, wait: TimeInterval = 120, check: @escaping (URL, Int) -> Bool = bundleCheck,
+            launch: @escaping (URL) -> Launch = { _ in .confirmed }) -> Bool {
+    finishUpdate(scene.handoff, installed: scene.installed, pid: pid ?? exitedPid(), wait: wait, check: check,
+                 open: { events.append("open " + (marker($0.path) ?? $0.lastPathComponent)); return true },
+                 launch: { app, folder, build in
+                     events.append("launch " + (marker(app.path) ?? "?"))
+                     return folder.path == scene.folder.path && build == 9 ? launch(app) : .failed
+                 },
+                 reveal: { events.append("reveal " + $0.lastPathComponent) })
 }
+let record = finishScene("record").handoff
+check(Handoff(record: record.record) == record && Handoff(record: nil) == nil && Handoff(record: ["folder": "/tmp", "build": 9]) == nil,
+      "the handoff survives the trip through the preferences, and a partial one is refused")
+check(Handoff(folder: URL(fileURLWithPath: updates + "/finish-record/Applications"), build: 9,
+              installed: URL(fileURLWithPath: updates + "/finish-record/Applications/Allowance.app"), oldBuild: 5) == nil,
+      "the folder of the installed app can never be taken for a staging folder")
 forgetUpdates()
+events = []
 var scene = finishScene("ok")
-check(finishUpdate(staged: scene.staged, installed: scene.installed, pid: exitedPid(), build: 9, check: { _, _ in true }, open: opener())
-      && marker(scene.installed.path) == "new" && launched == ["new"] && !fm.fileExists(atPath: scene.staged.deletingLastPathComponent().path)
+check(finish(scene) && marker(scene.installed.path) == "new" && events == ["launch new"] && !fm.fileExists(atPath: scene.folder.path)
       && prefs.object(forKey: "manualBuild") == nil,
-      "an update swaps the apps, opens the new one and clears the old")
-launched = []
+      "an update swaps the apps, the new one confirms, and the old one is removed")
+events = []
 scene = finishScene("refused")
-check(!finishUpdate(staged: scene.staged, installed: scene.installed, pid: exitedPid(), build: 9, check: { _, _ in true }, open: opener { $0 > 1 })
-      && marker(scene.installed.path) == "old" && launched == ["new", "old"] && prefs.integer(forKey: "failedBuild") == 9
-      && prefs.integer(forKey: "manualBuild") == 9 && !fm.fileExists(atPath: scene.staged.deletingLastPathComponent().path),
-      "a new app that does not stay running is swapped back, the old one opens and that build is left to the user")
+check(!finish(scene, launch: { _ in .failed }) && marker(scene.installed.path) == "old" && events == ["launch new", "open old"]
+      && prefs.integer(forKey: "failedBuild") == 9 && prefs.integer(forKey: "manualBuild") == 9 && !fm.fileExists(atPath: scene.folder.path),
+      "a new app that does not confirm is swapped back, the old one opens and that build is left to the user")
 forgetUpdates()
-launched = []
-scene = finishScene("stuck")
-let stuckFolder = scene.staged.deletingLastPathComponent()
-let refusedApp = scene.installed.deletingLastPathComponent().path + "/Refused.app"
-check(!finishUpdate(staged: scene.staged, installed: scene.installed, pid: exitedPid(), build: 9, check: { _, _ in true }, open: { url in
-        launched.append(url.path)
-        if launched.count == 1 { try? fm.moveItem(atPath: scene.installed.path, toPath: refusedApp) }
-        return false
+events = []
+scene = finishScene("slow")
+check(!finish(scene, launch: { _ in .inconclusive }) && marker(scene.installed.path) == "new" && marker(scene.staged.path) == "old"
+      && events == ["launch new"] && prefs.object(forKey: "manualBuild") == nil,
+      "a new app still starting is left running, and nothing is swapped back or removed")
+events = []
+scene = finishScene("replaced")
+let replacedScene = scene
+check(!finish(scene, launch: { app in
+        try? fm.removeItem(at: replacedScene.installed)
+        makeApp(replacedScene.installed.path, build: "12", marker: "user")
+        return .failed
       })
-      && launched == [scene.installed.path, scene.staged.path] && marker(stuckFolder.path + "/Allowance.app") == "old"
-      && marker(refusedApp) == "new" && prefs.integer(forKey: "manualBuild") == 9,
-      "when even the swap back fails nothing is deleted, and the old app is opened from where it waits")
+      && marker(scene.installed.path) == "user" && marker(scene.installed.deletingLastPathComponent().path + "/Allowance (previous).app") == "old"
+      && events == ["launch new", "reveal Allowance (previous).app"],
+      "if another app took the place during the launch, it stays, and the previous one is kept beside it and shown")
 forgetUpdates()
-launched = []
+events = []
 scene = finishScene("unverified")
-check(!finishUpdate(staged: scene.staged, installed: scene.installed, pid: exitedPid(), build: 9, check: { _, _ in false }, open: opener())
-      && marker(scene.installed.path) == "old" && launched == ["old"] && prefs.integer(forKey: "manualBuild") == 9
-      && !fm.fileExists(atPath: scene.staged.deletingLastPathComponent().path),
+check(!finish(scene, check: { url, build in url.path != scene.staged.path && bundleMatches(url, build: build) })
+      && marker(scene.installed.path) == "old" && events == ["open old"] && prefs.integer(forKey: "manualBuild") == 9
+      && !fm.fileExists(atPath: scene.folder.path),
       "a copy that fails its last check is never put in place, the old app opens again and the menu leads to the page")
 forgetUpdates()
-launched = []
-scene = finishScene("newer", installedBuild: "12")
-check(!finishUpdate(staged: scene.staged, installed: scene.installed, pid: exitedPid(), build: 9, check: { _, _ in true }, open: opener())
-      && marker(scene.installed.path) == "old" && launched == ["old"] && prefs.object(forKey: "manualBuild") == nil,
-      "a newer build installed meanwhile is never replaced by an older one")
-launched = []
-scene = finishScene("foreign", identifier: "com.example.other")
-check(!finishUpdate(staged: scene.staged, installed: scene.installed, pid: exitedPid(), build: 9, check: { _, _ in true }, open: opener())
-      && marker(scene.installed.path) == "old" && launched.isEmpty,
+events = []
+scene = finishScene("newer")
+try! fm.removeItem(at: scene.installed)
+makeApp(scene.installed.path, build: "12", marker: "newer")
+check(!finish(scene) && marker(scene.installed.path) == "newer" && events == ["open newer"] && prefs.object(forKey: "manualBuild") == nil
+      && !fm.fileExists(atPath: scene.folder.path),
+      "an app installed meanwhile is never replaced, and is opened if it is a signed Allowance")
+events = []
+scene = finishScene("edited")
+let edited: NSDictionary = ["CFBundleIdentifier": appIdentifier, "CFBundleVersion": "12", "CFBundleExecutable": "Allowance"]
+edited.write(toFile: scene.installed.path + "/Contents/Info.plist", atomically: true)
+check(!finish(scene) && marker(scene.installed.path) == "old" && events == ["open old"],
+      "the very folder I started from, changed meanwhile, is not replaced either")
+events = []
+scene = finishScene("foreign")
+try! fm.removeItem(at: scene.installed)
+makeApp(scene.installed.path, identifier: "com.example.other", marker: "foreign")
+check(!finish(scene) && marker(scene.installed.path) == "foreign" && events.isEmpty,
       "another app found in place of mine is neither replaced nor opened")
-launched = []
+events = []
 scene = finishScene("crowded")
-fm.createFile(atPath: scene.staged.deletingLastPathComponent().path + "/notes.txt", contents: Data("keep".utf8))
-check(!finishUpdate(staged: scene.staged, installed: scene.installed, pid: exitedPid(), build: 9, check: { _, _ in true }, open: opener())
-      && marker(scene.installed.path) == "old" && marker(scene.staged.path) == "new" && launched.isEmpty
-      && fm.fileExists(atPath: scene.staged.deletingLastPathComponent().path + "/notes.txt"),
-      "a folder that is not a staging folder of mine is never touched")
-check(!finishUpdate(staged: scene.installed, installed: scene.installed, pid: exitedPid(), build: 9, check: { _, _ in true }, open: opener())
-      && marker(scene.installed.path) == "old" && launched.isEmpty,
-      "the installed app can never be taken for the new one")
+fm.createFile(atPath: scene.folder.path + "/notes.txt", contents: Data("keep".utf8))
+check(!finish(scene) && marker(scene.installed.path) == "old" && marker(scene.staged.path) == "new" && events == ["open old"]
+      && fm.fileExists(atPath: scene.folder.path + "/notes.txt") && prefs.integer(forKey: "manualBuild") == 9,
+      "a folder holding something else is never touched, and the old app opens again")
+forgetUpdates()
+events = []
+scene = finishScene("swapped-folder")
+try! fm.removeItem(at: scene.folder)
+makeApp(scene.staged.path, build: "9", marker: "impostor")
+check(!finish(scene) && marker(scene.installed.path) == "old" && marker(scene.staged.path) == "impostor" && events == ["open old"],
+      "a folder with the same name but not the one prepared is never used nor removed")
+forgetUpdates()
+events = []
 scene = finishScene("running")
-check(!finishUpdate(staged: scene.staged, installed: scene.installed, pid: getpid(), build: 9, wait: 0.3, check: { _, _ in true }, open: opener())
-      && marker(scene.installed.path) == "old" && launched.isEmpty && prefs.integer(forKey: "manualBuild") == 9
-      && !fm.fileExists(atPath: scene.staged.deletingLastPathComponent().path),
+check(!finish(scene, pid: getpid(), wait: 0.3) && marker(scene.installed.path) == "old" && events.isEmpty
+      && prefs.integer(forKey: "manualBuild") == 9 && !fm.fileExists(atPath: scene.folder.path),
       "nothing is replaced while the old app is still running, and the update is left to the user")
 forgetUpdates()
 
@@ -1620,10 +1709,16 @@ final class GitHubStub: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         guard let url = request.url, url.path != "/hang" else { return }
+        if url.path == "/announced" {
+            // Announced too large, then only a little arrives: only the announcement can stop it
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                                                                  headerFields: ["Content-Length": "1000000"])!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(count: 70_000))
+            return
+        }
         let (status, body, headers): (Int, Data, [String: String]) = switch url.path {
         case "/ok": (200, Data("42\n".utf8), [:])
         case "/missing": (404, Data("Not Found".utf8), [:])
-        case "/announced": (200, Data(count: 1000), ["Content-Length": "1000"])
         default: (200, Data(count: 1000), [:])
         }
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!,
@@ -1635,27 +1730,30 @@ final class GitHubStub: URLProtocol, @unchecked Sendable {
 }
 final class Completions: @unchecked Sendable {
     private let lock = NSLock()
-    private var list: [URL?] = []
+    private var list: [Download] = []
     let first = DispatchSemaphore(value: 0)
-    func add(_ url: URL?) { lock.withLock { list.append(url) }; first.signal() }
-    var all: [URL?] { lock.withLock { list } }
+    func add(_ result: Download) { lock.withLock { list.append(result) }; first.signal() }
+    var all: [Download] { lock.withLock { list } }
 }
-func transfer(_ path: String, limit: Int = 64, cancel: Bool = false) -> (results: [URL?], file: String?) {
+func transfer(_ path: String, limit: Int = 64, cancel: Bool = false, wait: Double = 10) -> (results: [Download], file: String?) {
     let destination = URL(fileURLWithPath: updates + "/transfer-\(UUID().uuidString)")
     let configuration = UpdateTransfer.configuration()
     configuration.protocolClasses = [GitHubStub.self]
     let completions = Completions()
     let running = UpdateTransfer(URL(string: "https://github.com" + path)!, to: destination, limit: limit, configuration: configuration) { completions.add($0) }
     if cancel { running.cancel() }
-    _ = completions.first.wait(timeout: .now() + 10)
+    _ = completions.first.wait(timeout: .now() + wait)
+    running.cancel()
     usleep(200_000)
     return (completions.all, try? String(contentsOf: destination, encoding: .utf8))
 }
 let fetched = transfer("/ok")
-check(fetched.results.count == 1 && fetched.results[0] != nil && fetched.file == "42\n", "a download lands where it was asked, and ends once")
-let refused = [transfer("/missing"), transfer("/announced"), transfer("/big"), transfer("/hang", cancel: true)]
-check(refused.allSatisfy { $0.results.count == 1 && $0.results[0] == nil && $0.file == nil },
-      "an error page, a size above the limit, announced or written, and a cancelled download all end once and save nothing")
+check(fetched.results.count == 1 && fetched.results[0] != .failed && fetched.file == "42\n", "a download lands where it was asked, and ends once")
+let failedTransfers = [transfer("/missing"), transfer("/hang", cancel: true)]
+check(failedTransfers.allSatisfy { $0.results == [.failed] && $0.file == nil }, "an error page and a cancelled download end once, saving nothing")
+let oversized = [transfer("/announced", limit: 100_000, wait: 3), transfer("/big")]
+check(oversized.allSatisfy { $0.results == [.oversized] && $0.file == nil },
+      "a download above the limit, announced or written, stops as too large and saves nothing")
 let hopper = UpdateTransfer(URL(string: "https://github.com/hang")!, to: URL(fileURLWithPath: updates + "/hops"), limit: 64,
                             configuration: { let c = UpdateTransfer.configuration(); c.protocolClasses = [GitHubStub.self]; return c }()) { _ in }
 let hopTask = URLSession.shared.dataTask(with: URL(string: "https://github.com/hang")!)
@@ -1666,6 +1764,11 @@ for target in ["https://example.com/a", "https://objects.githubusercontent.com/b
 }
 hopper.cancel()
 check(hops == [false, true, true, true, true, false], "a redirect elsewhere is refused, and so is a sixth one")
+
+// The texts of a menu, its titles and the labels of its rows
+func menuTexts(_ menu: NSMenu) -> [String] {
+    menu.items.flatMap { item in [item.title] + (item.view?.subviews.compactMap { ($0 as? NSTextField)?.stringValue } ?? []) }
+}
 
 // The schedule, with the network replaced by files written on the spot
 MainActor.assumeIsolated {
@@ -1679,15 +1782,20 @@ MainActor.assumeIsolated {
     app.installedApp = URL(fileURLWithPath: updates + "/installed/Allowance.app")
     makeApp(app.installedApp.path, build: "3", marker: "installed")
     app.installedBuild = 3
-    var asked: [URL] = [], cancelled = 0, answer: String? = "3", pending: ((URL?) -> Void)?, imageFails = false
+    app.launchID = FileID(app.installedApp)
+    var verifiedInstalled = true
+    app.verifyApp = { url, build in url == app.installedApp && build == 3 && verifiedInstalled }
+    var asked: [URL] = [], cancelled = 0, answer: String? = "3", pending: ((Download) -> Void)?, imageFails = false, imageTooLarge = false
     app.download = { url, destination, _, done in
         asked.append(url)
         if url == Release.build, let answer {
             try? Data(answer.utf8).write(to: destination)
-            done(destination)
+            done(.saved(destination))
+        } else if url == Release.image, imageTooLarge {
+            done(.oversized)
         } else if url == Release.image, answer != nil, !imageFails {
             try? Data("not an image".utf8).write(to: destination)
-            done(destination)
+            done(.saved(destination))
         } else {
             pending = done
         }
@@ -1719,7 +1827,7 @@ MainActor.assumeIsolated {
     prefs.removeObject(forKey: "lastUpdateCheck")
     answer = nil
     app.updateTick()
-    pending?(nil)
+    pending?(.failed)
     settle()
     check(abs((app.update.retry?.timeIntervalSinceNow ?? 0) - 3600) < 5 && prefs.object(forKey: "lastUpdateCheck") == nil,
           "a network error waits an hour and does not count as the day's check")
@@ -1759,7 +1867,7 @@ MainActor.assumeIsolated {
         app.update.retry = nil
         app.updateTick()
         spin { asked.last == Release.image && app.update.cancel != nil }
-        pending?(nil)
+        pending?(.failed)
         spin { app.update.cancel == nil }
         if attempt == 1 {
             check(asked.suffix(2) == [Release.build, Release.image] && abs((app.update.retry?.timeIntervalSinceNow ?? 0) - 3600) < 5
@@ -1785,6 +1893,26 @@ MainActor.assumeIsolated {
     app.updateTick()
     settle()
     check(asked.count == before + 1 && app.manualUpdate, "a build that failed once is not downloaded again")
+    forgetUpdates()
+    imageTooLarge = true
+    app.updateTick()
+    spin { app.update.cancel == nil && prefs.integer(forKey: "failedBuild") == 4 }
+    check(prefs.integer(forKey: "failedBuild") == 4 && app.manualUpdate && prefs.object(forKey: "lastUpdateCheck") != nil && app.update.retry == nil,
+          "an image larger than any release is left to the user at once, not downloaded again and again")
+    imageTooLarge = false
+    let noted = NSMenu()
+    app.store.usage = [:]
+    app.checking.removeAll()
+    app.neutralUntil = .distantPast
+    app.menuNeedsUpdate(noted)
+    check(!menuTexts(noted).contains(L("This item hides in a minute.")) && menuTexts(noted).contains(String(format: L("Update %@ Manually…"), "Allowance")),
+          "while the row waits the menu does not say the item will hide")
+    forgetUpdates()
+    app.update.ended = true
+    let beforeEnd = asked.count
+    app.updateTick()
+    check(asked.count == beforeEnd, "once uninstall has begun, nothing is asked any more")
+    app.update.ended = false
 
     // A prepared candidate
     let candidate = stagingFolder(for: app.installedApp)!
@@ -1808,13 +1936,20 @@ MainActor.assumeIsolated {
           "quitting with an update not yet installed leaves nothing behind, and the next launch checks again")
     app.install((URL(fileURLWithPath: updates + "/gone/Allowance.app"), 4))
     check(app.update.staged == nil, "a prepared copy that has gone is simply dropped")
-    let changed = stagingFolder(for: app.installedApp)!
-    makeApp(changed.path + "/Allowance.app", build: "4", marker: "changed")
-    app.installedBuild = 2
-    app.install((changed.appendingPathComponent("Allowance.app"), 4))
-    check(!fm.fileExists(atPath: changed.path), "an app replaced on disk while running is not replaced again")
-    app.installedBuild = 3
-    check(spawned.isEmpty && quits == 0, "a candidate that is dropped starts no helper and does not quit")
+    let unsigned = stagingFolder(for: app.installedApp)!
+    makeApp(unsigned.path + "/Allowance.app", build: "4", marker: "unsigned")
+    verifiedInstalled = false
+    app.install((unsigned.appendingPathComponent("Allowance.app"), 4))
+    verifiedInstalled = true
+    check(!fm.fileExists(atPath: unsigned.path), "the helper never starts from an installed copy that is not my own signed one")
+    let moved = stagingFolder(for: app.installedApp)!
+    makeApp(moved.path + "/Allowance.app", build: "4", marker: "moved")
+    let launchedFrom = app.launchID
+    app.launchID = FileID(device: 0, inode: 0)
+    app.install((moved.appendingPathComponent("Allowance.app"), 4))
+    app.launchID = launchedFrom
+    check(!fm.fileExists(atPath: moved.path), "an app replaced on disk while running is not replaced again")
+    check(spawned.isEmpty && quits == 0 && prefs.object(forKey: "handoff") == nil, "a candidate that is dropped starts no helper and does not quit")
 
     // Installing, with the helper and the quit only recorded
     let ready = stagingFolder(for: app.installedApp)!
@@ -1823,18 +1958,34 @@ MainActor.assumeIsolated {
     prefs.set(Date().timeIntervalSince1970, forKey: "lastUpdateCheck")
     app.idleSeconds = { 400 }
     app.updateTick()
-    check(spawned == [[app.installedApp.path + "/Contents/MacOS/Allowance", "--finish-update", ready.path + "/Allowance.app", String(getpid()), "4"]]
-          && quits == 1 && app.update.staged == nil && fm.fileExists(atPath: ready.path + "/Allowance.app"),
-          "on an idle Mac the helper is started from the installed app with the prepared copy, and the app quits")
+    let handed = Handoff(record: prefs.dictionary(forKey: "handoff"))
+    check(spawned == [[app.installedApp.path + "/Contents/MacOS/Allowance", "--finish-update", String(getpid())]] && quits == 1
+          && handed == Handoff(folder: ready, build: 4, installed: app.installedApp, oldBuild: 3) && app.update.staged == nil
+          && fm.fileExists(atPath: ready.path + "/Allowance.app"),
+          "on an idle Mac the handoff is written down, the helper starts from the installed app with my pid only, and the app quits")
+    prefs.removeObject(forKey: "handoff")
     spawnWorks = false
     let unstarted = stagingFolder(for: app.installedApp)!
     makeApp(unstarted.path + "/Allowance.app", build: "4", marker: "unstarted")
     app.update.staged = (unstarted.appendingPathComponent("Allowance.app"), 4)
     app.updateTick()
-    check(spawned.count == 2 && quits == 1 && !fm.fileExists(atPath: unstarted.path) && app.manualUpdate,
+    check(spawned.count == 2 && quits == 1 && !fm.fileExists(atPath: unstarted.path) && app.manualUpdate && prefs.object(forKey: "handoff") == nil,
           "a helper that cannot start leaves the app running, and the update to the user")
     app.idleSeconds = { 0 }
     clearStaging(ready)
+
+    // Quitting while an image is attached
+    let preparing = stagingFolder(for: app.installedApp)!, preparingImage = preparing.appendingPathComponent("Allowance.dmg")
+    runSystemTool("/usr/bin/hdiutil", ["create", "-quiet", "-volname", "Allowance", "-srcfolder", imageSource, "-format", "UDZO", preparingImage.path])
+    try! fm.createDirectory(at: preparing.appendingPathComponent("image"), withIntermediateDirectories: false)
+    runSystemTool("/usr/bin/hdiutil", ["attach", preparingImage.path, "-readonly", "-nobrowse", "-noautoopen",
+                                       "-mountpoint", preparing.path + "/image", "-quiet"])
+    app.update.preparing = preparing
+    let wasAttached = attachedDevices(of: preparingImage)?.count == 1
+    app.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+    check(wasAttached && attachedDevices(of: preparingImage) == [] && !fm.fileExists(atPath: preparing.path),
+          "quitting while an image is being prepared detaches it and removes its folder")
+    app.update.preparing = nil
 
     // Switching off
     forgetUpdates()
@@ -1849,7 +2000,7 @@ MainActor.assumeIsolated {
     app.toggleAutomaticUpdates()
     let lateFile = URL(fileURLWithPath: updates + "/late-build")
     try! Data("4".utf8).write(to: lateFile)
-    late?(lateFile)
+    late?(.saved(lateFile))
     RunLoop.main.run(until: Date().addingTimeInterval(0.2))
     check(prefs.bool(forKey: "automaticUpdatesOff") && cancelled > 0 && app.update.cancel == nil && app.update.retry == nil
           && !app.manualUpdate && asked.count == beforeOff,
@@ -1861,10 +2012,10 @@ MainActor.assumeIsolated {
     let afterOn = asked.count
     let again = pending
     try! Data("4".utf8).write(to: lateFile)
-    late?(lateFile)
+    late?(.saved(lateFile))
     RunLoop.main.run(until: Date().addingTimeInterval(0.2))
     check(asked.count == afterOn && app.update.cancel != nil, "switched off and on again, an answer to the earlier request is still dropped")
-    again?(nil)
+    again?(.failed)
     settle()
 
     app.idleSeconds = { 400 }

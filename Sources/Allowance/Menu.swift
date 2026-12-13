@@ -58,7 +58,8 @@ extension AppDelegate: NSMenuDelegate {
             case .offline: menu.addItem(textRow(str(L("Limits will appear when the connection is back."), rowFont)).item)
             case .noData:
                 menu.addItem(textRow(str(L("Open Claude Code or Codex with a plan to see the limits here."), rowFont)).item)
-                menu.addItem(textRow(str(L("This item hides in a minute."), rowFont)).item)
+                // An update left to the user keeps the item, so it does not hide
+                if !manualUpdate { menu.addItem(textRow(str(L("This item hides in a minute."), rowFont)).item) }
             }
         case let .services(readings):
             // Offline, the cause comes first and a reminder last: other devices may have used the same quota meanwhile
