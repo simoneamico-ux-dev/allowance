@@ -92,11 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         setupLoginItem()
-        for service in Service.allCases {
-            if let url = Bundle.main.url(forResource: service.rawValue, withExtension: "png"), let img = NSImage(contentsOf: url) {
-                icons[service] = trimmed(img)
-            }
-        }
+        for service in Service.allCases { icons[service] = logo(service, in: installedApps(service)) }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         self.item = item
         item.autosaveName = "allowance"

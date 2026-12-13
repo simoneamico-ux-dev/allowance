@@ -1389,6 +1389,47 @@ writeJSON(windows(45, 50).merging(["updated": true]) { $1 }, to: store.path(.cod
 store.load()
 check(store.usage[.codex] == nil, "a cached event needs a numeric time")
 
+// Logos come from the installed apps at launch: fake apps in the test home stand in for Claude.app and ChatGPT.app
+func writePNG(_ path: String, side: Int, _ draw: (CGContext) -> Void) {
+    let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+                        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    draw(ctx)
+    try! fm.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+    try! NSBitmapImageRep(cgImage: ctx.makeImage()!).representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
+}
+func alpha(_ image: CGImage, _ x: Int, _ y: Int) -> UInt8 {
+    let ctx = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,
+                        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    return ctx.data!.bindMemory(to: UInt8.self, capacity: image.width * image.height * 4)[(y * image.width + x) * 4 + 3]
+}
+let apps = home + "/apps"
+let claudeFile = "/Contents/Resources/TrayIconTemplate@3x.png", codexFile = "/Contents/Resources/icon-codex-light.png"
+try? fm.createDirectory(atPath: apps + "/Empty.app/Contents/Resources", withIntermediateDirectories: true)
+writePNG(apps + "/Claude.app" + claudeFile, side: 72) { $0.setFillColor(.black); $0.fill(CGRect(x: 10, y: 20, width: 40, height: 30)) }
+let claudeLogo = logo(.claude, in: [URL(fileURLWithPath: apps + "/Empty.app"), URL(fileURLWithPath: apps + "/Claude.app")])
+check(claudeLogo?.size == NSSize(width: 40, height: 40), "the Claude logo comes from the first app that has it, trimmed to its shape")
+writePNG(apps + "/ChatGPT.app" + codexFile, side: 256) { c in
+    c.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)); c.fill(CGRect(x: 0, y: 0, width: 256, height: 256))
+    c.setFillColor(CGColor(srgbRed: 0.2, green: 0.3, blue: 1, alpha: 1)); c.fill(CGRect(x: 100, y: 100, width: 100, height: 100))
+    c.setFillColor(CGColor(srgbRed: 0.9, green: 0.9, blue: 0.92, alpha: 1)); c.fill(CGRect(x: 130, y: 140, width: 40, height: 20))
+}
+let codexColor = NSImage(contentsOfFile: apps + "/ChatGPT.app" + codexFile)!.cgImage(forProposedRect: nil, context: nil, hints: nil)!
+let mark = codexMark(codexColor)
+check(mark?.width == 64 && mark.map { alpha($0, 4, 4) > 200 && alpha($0, 32, 32) < 40 } == true,
+      "the Codex logo keeps the blue cloud and drops the light mark inside it")
+check(logo(.codex, in: [URL(fileURLWithPath: apps + "/ChatGPT.app")]) != nil, "an installed ChatGPT.app gives the Codex logo")
+writePNG(apps + "/Plain.app" + codexFile, side: 64) { c in
+    c.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)); c.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+    c.setFillColor(.black); c.fill(CGRect(x: 16, y: 16, width: 32, height: 32))
+}
+check(logo(.codex, in: [URL(fileURLWithPath: apps + "/Plain.app"), URL(fileURLWithPath: apps + "/ChatGPT.app")]) == nil,
+      "a redesigned monochrome icon shows the symbol rather than a wrong logo")
+check(logo(.claude, in: [URL(fileURLWithPath: apps + "/Empty.app")]) == nil && logo(.codex, in: []) == nil,
+      "without the apps the bar shows the symbols")
+check(installedApps(.claude).first?.path == "/Applications/Claude.app" && installedApps(.codex).first?.path == "/Applications/ChatGPT.app",
+      "the usual place of each app is tried first")
+
 prefs.removePersistentDomain(forName: prefsDomain)
 check(prefs.persistentDomain(forName: prefsDomain)?.isEmpty != false, "the test suite leaves no preferences")
 print("\(passed) tests passed, \(failed) failed")

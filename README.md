@@ -42,4 +42,4 @@ Tests/run.sh                           # logic, status line and translation test
 
 ---
 
-<p align="center">MIT License. Not affiliated with Anthropic or OpenAI. The service logos are read from the installed apps at build time.</p>
+<p align="center">MIT License. Not affiliated with Anthropic or OpenAI. The service logos are read from the installed apps at launch.</p>

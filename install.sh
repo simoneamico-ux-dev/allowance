@@ -4,8 +4,9 @@
 # installs itself (login item and Claude Code status line).
 #
 # I chose a universal binary, Apple Silicon and Intel, carrying everything it
-# needs (icons and status line): moving it to another Mac only takes copying the
-# app, with no developer tools. This script is only needed to build it.
+# needs (its icon and the status line): moving it to another Mac only takes
+# copying the app, with no developer tools. The service logos are read by the
+# app from the apps installed on each Mac. This script is only needed to build it.
 # ----------------------------------------------------------------------------
 set -e
 root="$(cd "$(dirname "$0")" && pwd)"
@@ -34,12 +35,6 @@ lipo -create -output "$new/Contents/MacOS/Allowance" "$tmp/arm64" "$tmp/x86_64"
 cp "$root/Sources/statusline.sh" "$new/Contents/Resources/statusline.sh"
 cp -R "$root/Sources/Localizations/"*.lproj "$new/Contents/Resources/"
 chmod +x "$new/Contents/Resources/statusline.sh"
-
-# The logos are not in the repository: I take them from the installed apps, and without them the app shows a symbol
-claude_icon=/Applications/Claude.app/Contents/Resources/TrayIconTemplate@3x.png
-codex_icon=/Applications/ChatGPT.app/Contents/Resources/icon-codex-light.png
-[ -f "$claude_icon" ] && cp "$claude_icon" "$new/Contents/Resources/claude.png"
-[ -f "$codex_icon" ] && { swift "$root/Tools/codexicon.swift" "$codex_icon" "$new/Contents/Resources/codex.png" || echo "Codex logo skipped, the app will show a symbol."; }
 
 swift "$root/Tools/appicon.swift" "$tmp/icon-1024.png"
 mkdir -p "$tmp/AppIcon.iconset"
