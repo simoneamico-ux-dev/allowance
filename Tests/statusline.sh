@@ -2,9 +2,8 @@
 # DESIGN ---------------------------------------------------------------------
 # Status line tests: each session writes its own snapshot with the physical
 # folders of its transcript and configuration, dated by its last reply; a reading
-# older than the one saved never overwrites it, an idle session is not written
-# again even when its transcript is touched, a damaged or future snapshot is
-# replaced, and without a session, a transcript or a reply nothing is written.
+# older than a dated reply never overwrites it. A damaged, future or unversioned
+# snapshot gives way once. Without usable limits the transcript stays unread.
 # Runs in a temporary folder.
 # ----------------------------------------------------------------------------
 set -e
@@ -110,6 +109,42 @@ input eight "$tmp/eight.jsonl" 30 30 | HOME="$tmp" "$statusline"
 printf '{"type":"assistant","timestamp":"yesterday"}\n' > "$tmp/nine.jsonl"
 input nine "$tmp/nine.jsonl" 30 30 | HOME="$tmp" "$statusline"
 expect "$(session eight)/$(session nine)" none/none "a transcript without a reply, or with a time I cannot read, writes nothing"
+
+for bad in '{}' true '"weekly"' '{"used_percentage":true,"resets_at":1}' '{"used_percentage":"7","resets_at":1}' \
+    '{"used_percentage":-1,"resets_at":1}' '{"used_percentage":1001,"resets_at":1}' '{"used_percentage":3}' \
+    '{"used_percentage":3,"resets_at":true}' '{"used_percentage":3,"resets_at":"soon"}'; do
+  printf '{"session_id":"one","transcript_path":"%s","rate_limits":{"five_hour":%s,"seven_day":{}}}' "$tmp/one.jsonl" "$bad" \
+    | HOME="$tmp" "$statusline"
+  expect "$(session one)" 19 "bad windows leave the good snapshot alone ($bad)"
+done
+input one "$tmp/one.jsonl" false 1000 | HOME="$tmp" "$statusline"
+expect "$("$JQ" -r '[has("session"),.weekly.used_percentage] | join("/")' "$dir/one.json")" false/1000 "only the usable week is saved"
+input one "$tmp/one.jsonl" 0 false | HOME="$tmp" "$statusline"
+expect "$("$JQ" -r '[.session.used_percentage,has("weekly")] | join("/")' "$dir/one.json")" 0/false "zero is a usable session"
+
+reply "$tmp/real reply.jsonl" 2026-12-12T10:00:00
+printf '%s\n' '{"type":"assistant","timestamp":"2026-12-12T10:03:00.123Z","isApiErrorMessage":true}' \
+  '{"type":"assistant","timestamp":"2026-12-12T10:05:00.000Z","message":{"model":"<synthetic>"}}' >> "$tmp/real reply.jsonl"
+printf '{"session":{"used_percentage":51},"updated":%s,"observed":%s}\n' "$at" "$at" > "$dir/legacy.json"
+input legacy "$tmp/real reply.jsonl" 51 20 | HOME="$tmp" "$statusline"
+expect "$("$JQ" -r '.observed' "$dir/legacy.json")" "$(epoch 2026-12-12T10:00:00)" "a genuine reply replaces a legacy file date, ignoring errors"
+input legacy "$tmp/older.jsonl" 2 3 | HOME="$tmp" "$statusline"
+expect "$(session legacy)" 51 "the corrected snapshot refuses older replies again"
+
+# Count the processes that read the input and catch a scan of the transcript
+sed 's|^JQ=/usr/bin/jq$|JQ="$HOME/gnubin/jq"|' "$statusline" > "$tmp/count.sh"
+cat > "$tmp/gnubin/jq" <<'SH'
+#!/bin/sh
+echo jq >> "$HOME/calls"
+exec "$REAL_JQ" "$@"
+SH
+printf '#!/bin/sh\necho tail >> "$HOME/calls"\nexec /usr/bin/tail "$@"\n' > "$tmp/gnubin/tail"
+chmod +x "$tmp/gnubin/jq" "$tmp/gnubin/tail"
+input one "$tmp/one.jsonl" true false | HOME="$tmp" REAL_JQ="$JQ" PATH="$tmp/gnubin:$PATH" sh "$tmp/count.sh"
+expect "$(cat "$tmp/calls")" jq "without usable limits only the input is read, once"
+: > "$tmp/calls"
+input one "$tmp/one.jsonl" 19 76 | HOME="$tmp" REAL_JQ="$JQ" PATH="$tmp/gnubin:$PATH" sh "$tmp/count.sh"
+expect "$(grep -c '^jq$' "$tmp/calls")" 3 "one jq each for the input, transcript and snapshot"
 
 echo "$passed tests passed, $failed failed"
 [ "$failed" -eq 0 ]
