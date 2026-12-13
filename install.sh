@@ -11,6 +11,8 @@
 set -e
 root="$(cd "$(dirname "$0")" && pwd)"
 app="$HOME/Applications/Allowance.app"
+# Read once, so a failure stops here rather than inside a comparison
+expected=$(sh "$root/Tools/identifier.sh")
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
@@ -31,7 +33,7 @@ codesign --force --sign - "$new"
 # Something else at this path is not mine to replace
 if [ -d "$app" ]; then
   id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null)
-  if [ "$id" != "$(sh "$root/Tools/identifier.sh")" ]; then
+  if [ -z "$id" ] || [ "$id" != "$expected" ]; then
     echo "$app belongs to another app, so I left it alone."
     exit 1
   fi

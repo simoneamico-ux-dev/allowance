@@ -6,8 +6,10 @@
 # app itself. The source stays where it is.
 # ----------------------------------------------------------------------------
 app="$HOME/Applications/Allowance.app"
+# Both identifiers must be read: two empty answers are not a match
+expected=$(sh "$(dirname "$0")/Tools/identifier.sh") || exit 1
 id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null)
-if [ "$id" != "$(sh "$(dirname "$0")/Tools/identifier.sh")" ]; then
+if [ -z "$expected" ] || [ -z "$id" ] || [ "$id" != "$expected" ]; then
   echo "Allowance.app is not in ~/Applications, nothing to remove."
   exit 1
 fi
