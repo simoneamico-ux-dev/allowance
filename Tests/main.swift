@@ -1677,6 +1677,20 @@ edited.write(toFile: scene.installed.path + "/Contents/Info.plist", atomically: 
 check(!finish(scene) && marker(scene.installed.path) == "old" && events == ["open old"],
       "the very folder I started from, changed meanwhile, is not replaced either")
 events = []
+scene = finishScene("twin")
+try! fm.removeItem(at: scene.installed)
+makeApp(scene.installed.path, marker: "twin")
+check(!finish(scene) && marker(scene.installed.path) == "twin" && events == ["open twin"] && !fm.fileExists(atPath: scene.folder.path),
+      "an identical copy put in place of the app that started me is not replaced: only that very folder is")
+events = []
+scene = finishScene("moved")
+try! fm.moveItem(at: scene.folder, to: scene.folder.deletingLastPathComponent().appendingPathComponent("prepared"))
+try! fm.createDirectory(at: scene.folder, withIntermediateDirectories: false)
+try! fm.moveItem(at: scene.folder.deletingLastPathComponent().appendingPathComponent("prepared/Allowance.app"), to: scene.staged)
+check(!finish(scene) && marker(scene.installed.path) == "old" && marker(scene.staged.path) == "new" && events == ["open old"],
+      "the prepared copy moved into another folder of the same name is neither used nor removed")
+forgetUpdates()
+events = []
 scene = finishScene("foreign")
 try! fm.removeItem(at: scene.installed)
 makeApp(scene.installed.path, identifier: "com.example.other", marker: "foreign")
