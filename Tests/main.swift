@@ -4,10 +4,9 @@
  * configurations moved with CLAUDE_CONFIG_DIR or CODEX_HOME.
  *
  * I chose dependency-free tests compiled together with the app's sources. They
- * run only inside a new, empty temporary folder (ALLOWANCE_HOME, set by run.sh)
- * and refuse to start otherwise, so they can never touch real data, not even
- * through a link planted in a folder used before. Every case comes from a
- * behavior actually observed or from a failure found in review.
+ * create a fresh temporary home (ALLOWANCE_HOME, set by run.sh), so a link
+ * planted in a folder used before cannot lead them to real files. Preferences
+ * live separately in a suite named for this run, cleared at the end.
  * ------------------------------------------------------------------------- */
 
 import Foundation
@@ -15,10 +14,13 @@ import AppKit
 
 // Symlinks and "/." spellings are resolved first, so only a real temporary folder passes
 func resolved(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().standardized.path }
-let temporary = [resolved(NSTemporaryDirectory()), "/private/tmp", "/private/var/folders"]
-guard let testHome = ProcessInfo.processInfo.environment["ALLOWANCE_HOME"].map(resolved),
-      testHome != resolved(NSHomeDirectoryForUser(NSUserName()) ?? "/"),
-      temporary.contains(where: { testHome.hasPrefix($0 + "/") }),
+func allowedHome(_ path: String) -> Bool {
+    let testHome = resolved(path)
+    let temporary = [resolved(NSTemporaryDirectory()), "/private/tmp", "/private/var/folders"]
+    return testHome != resolved(NSHomeDirectoryForUser(NSUserName()) ?? "/")
+        && temporary.contains(where: { testHome.hasPrefix($0 + "/") })
+}
+guard let testHome = ProcessInfo.processInfo.environment["ALLOWANCE_HOME"], allowedHome(testHome),
       mkdir(home, 0o700) == 0 else {
     print("Refusing to run: set ALLOWANCE_HOME to a new, empty temporary folder, as Tests/run.sh does")
     exit(2)
@@ -34,9 +36,12 @@ let fm = FileManager.default
 try? fm.createDirectory(atPath: claudeSessionsDir, withIntermediateDirectories: true)
 try? fm.createDirectory(atPath: home + "/.claude", withIntermediateDirectories: true)
 try? fm.createDirectory(atPath: codexDir, withIntermediateDirectories: true)
-let prefsDomain = "local.allowance.tests"
+check(!allowedHome("/private/tmp-other/missing-\(UUID())") && allowedHome(home),
+      "even a nonexistent home needs a real temporary parent")
+func testDomain() -> String { "local.allowance.tests." + UUID().uuidString }
+let prefsDomain = testDomain()
+check(prefsDomain != testDomain(), "separate test runs have their own preferences")
 prefs = UserDefaults(suiteName: prefsDomain)!
-prefs.removePersistentDomain(forName: prefsDomain)
 
 func percent(_ json: [String: Any]?, _ window: String) -> Double? {
     (json?[window] as? [String: Any])?["used_percentage"] as? Double
@@ -145,6 +150,13 @@ let sample: [String: Any] = ["session": ["used_percentage": 27], "weekly": ["use
 let currentItem = barImage([Reading(service: .claude, usage: Usage(sample))])
 let staleItem = barImage([Reading(service: .claude, usage: Usage(sample), current: false)])
 check(staleItem.size.width < currentItem.size.width - 15, "a reading that is not current shows dashes in place of bars and numbers")
+let pixels = NSBitmapImageRep(data: staleItem.tiffRepresentation!)!
+let ink = (0..<pixels.pixelsHigh).filter {
+    (pixels.colorAt(x: pixels.pixelsWide - 4, y: $0)?.alphaComponent ?? 0) > 0
+}
+let middle = pixels.pixelsHigh / 2
+check(ink.contains { $0 < middle } && ink.contains { $0 > middle } && !ink.contains(middle),
+      "the dashed image draws a separate stroke in each row")
 let delegateMethods = [#selector(NSMenuDelegate.menuNeedsUpdate(_:)), #selector(NSMenuDelegate.menuWillOpen(_:)),
                        #selector(NSMenuDelegate.menuDidClose(_:)),
                        #selector(NSApplicationDelegate.applicationShouldHandleReopen(_:hasVisibleWindows:))]
@@ -1142,5 +1154,6 @@ try? fm.removeItem(atPath: claudeSessionsDir + "/ahead.json")
 try? fm.removeItem(atPath: store.path(.claude))
 
 prefs.removePersistentDomain(forName: prefsDomain)
+check(prefs.persistentDomain(forName: prefsDomain)?.isEmpty != false, "the test suite leaves no preferences")
 print("\(passed) tests passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
