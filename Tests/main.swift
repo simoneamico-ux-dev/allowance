@@ -303,13 +303,19 @@ check(toolPath(localClaude) == localClaude, "a plain path to an executable is ac
 check(toolPath("alias claude='\(localClaude)'") == localClaude && toolPath("alias claude=\(localClaude)") == localClaude, "an alias to an executable is followed, quoted or not")
 check(toolPath("~/.claude/local/claude") == localClaude, "a path starting with the home folder is expanded")
 check(toolPath("alias claude='claude --model opus'") == nil && toolPath("") == nil && toolPath("claude: not found") == nil, "an alias with arguments or an empty answer is not a tool")
-let answer = toolsFromShell("Welcome!\n@path=/opt/bin:/usr/bin\n@claude=\n@codex=\n@claudehome=/Users/x/.claude-work/\n@codexhome=work/codex\n")
+let answer = toolsFromShell("Welcome!\n@path=/opt/bin:/usr/bin\n@claude=\n@codex=\n@claudehome=/Users/x/.claude-work/\n@codexhome=work/codex\n@end=\n")
 check(answer.path == "/opt/bin:/usr/bin" && answer.homes.claude == "/Users/x/.claude-work/" && answer.homes.codex == nil,
       "the shell's configuration folders are read as written, and a relative folder is ignored")
 check(toolsFromShell("@claudehome=\n@codexhome=\n").homes == Homes(), "unset configuration folders mean the default ones")
 check(answer.answered && !toolsFromShell("@path=/usr/bin\n@claude=\n@codex=\n@claudehome=\n").answered,
       "an answer cut off before the last line is incomplete")
-check(toolsFromShell("@path=/usr/bin\n@foo=bar\n@claude=\n@codex=\n@claudehome=\n@codexhome=\n").answered,
+let cutShort = "@path=/usr/bin\n@claude=\n@codex=\n@claudehome=\n@codexhome="
+check(!toolsFromShell(cutShort).answered && !toolsFromShell("@end=\n" + cutShort).answered
+      && !toolsFromShell(cutShort + "\n@end=other\n").answered,
+      "only the closing line after the last value completes the answer")
+check(!toolsFromShell(cutShort + "\n@end=\n", status: nil).answered && !toolsFromShell("@path=/bin\n@end=\n").answered,
+      "neither a timeout nor a missing value can change the followed folders")
+check(toolsFromShell("@path=/usr/bin\n@foo=bar\n@claude=\n@codex=\n@claudehome=\n@codexhome=\n@end=\n").answered,
       "a line of the user's own profile that looks like mine does not spoil the answer")
 let twice = toolsFromShell("@path=bin\n@claudehome=/first\n@claudehome=/x/a=b\n")
 check(twice.path.hasPrefix(home + "/.local/bin:") && twice.homes.claude == "/x/a=b",
@@ -366,7 +372,7 @@ for shell in ["/bin/sh", "/bin/bash", "/bin/zsh"] {
     let answer = runTool(shell, ["-c", shellProbe], deadline: 5,
                          environment: ["PATH": probeBin + ":/usr/bin:/bin", "CLAUDE_CONFIG_DIR": "/x/work/", "CODEX_HOME": nil])
     let found = toolsFromShell(answer.map { String(decoding: $0.data, as: UTF8.self) } ?? "")
-    check(found.path == probeBin + ":/usr/bin:/bin" && found.claude == probeBin + "/claude" && found.codex == probeBin + "/codex"
+    check(found.answered && found.path == probeBin + ":/usr/bin:/bin" && found.claude == probeBin + "/claude" && found.codex == probeBin + "/codex"
           && found.homes == Homes(claude: "/x/work/", codex: nil), "the shell probe gets the same answers from \(shell)")
 }
 
@@ -623,6 +629,13 @@ write("{}"); fresh(); linkStatusLine(spaced)
 check(statusCommand() == "'/Users/x/My Apps/Allowance.app/Contents/Resources/statusline.sh'" && isOurScript(statusCommand() ?? ""), "a path with spaces is quoted and still recognized")
 check(isOurScript(shellQuote("/Users/x/Downloads/Allowance 2.app/Contents/Resources/statusline.sh"))
       && !isOurScript(shellQuote("/Users/x/MyAllowance.app/Contents/Resources/statusline.sh")), "any copy of the app is recognized, another app is not")
+for separator in [";", "|", "&&", ">", "\n", "$HOME", "`pwd`", "\\", "*", "?", "[ab]", "(x)", "{a,b}", "'", "\""] {
+    let compound = "/bin/echo" + separator + script
+    check(!isOurScript(compound) && isOurScript(shellQuote(compound)), "shell syntax belongs to a path only inside quotes (\(separator))")
+}
+let compoundEntry = #"{"statusLine":{"command":"/bin/x;\#(script)"}}"#
+write(compoundEntry); fresh(); linkStatusLine(script)
+check(settings() == compoundEntry && unlinkStatusLine() && settings() == compoundEntry, "a compound command survives linking and removal")
 let escaped = "{\"hooks\":{\"x\":\"'/Old/Allowance.app/Contents/Resources/statusline.sh'\"},"
     + "\"statusLine\":{\"type\":\"command\",\"command\":\"'\\/Old\\/Allowance.app\\/Contents\\/Resources\\/statusline.sh'\"}}"
 write(escaped); fresh(); linkStatusLine(script)

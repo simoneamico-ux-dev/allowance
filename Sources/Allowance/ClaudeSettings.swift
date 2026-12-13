@@ -19,10 +19,11 @@ func unquoted(_ s: String) -> String {
 }
 
 // Ownership is a command made only of the bundled script's path, in any copy of the app ("Allowance 2.app" too):
-// a wrapper or anything around it belongs to someone else
+// a wrapper or anything around it belongs to someone else, so a path left unquoted may hold no shell syntax at all
 func isOurScript(_ command: String) -> Bool {
     let path = unquoted(command)
-    guard path.hasPrefix("/"), command.hasPrefix("'") || !path.contains(" ") else { return false }
+    let shell = CharacterSet(charactersIn: ";&|<>()$`\\\"'*?[]{}!#~").union(.whitespacesAndNewlines)
+    guard path.hasPrefix("/"), command.hasPrefix("'") || path.rangeOfCharacter(from: shell) == nil else { return false }
     return path.range(of: #"/Allowance[^/]*\.app/Contents/Resources/statusline\.sh$"#, options: .regularExpression) != nil
 }
 

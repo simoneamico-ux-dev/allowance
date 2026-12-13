@@ -47,10 +47,15 @@ func nativeCodex(for wrapper: String) -> String? {
 }
 
 // One "@name=value" line per answer, the last one winning; whatever else the shell prints on startup is ignored
-func toolsFromShell(_ output: String) -> Tools {
+func toolsFromShell(_ output: String, status: Int32? = 0) -> Tools {
+    let names: Set<Substring> = ["@path", "@claude", "@codex", "@claudehome", "@codexhome"]
     var answers: [Substring: Substring] = [:]
+    var ended = false
     for line in output.split(separator: "\n") {
-        if let eq = line.firstIndex(of: "=") { answers[line[..<eq]] = line[line.index(after: eq)...] }
+        if line == "@end=" { ended = true; continue }
+        guard let eq = line.firstIndex(of: "="), names.contains(line[..<eq]) else { continue }
+        answers[line[..<eq]] = line[line.index(after: eq)...]
+        ended = false
     }
     // Claude Code refuses a relative configuration folder, so only an absolute one counts
     let folder = { (name: Substring) in answers[name].flatMap { $0.hasPrefix("/") ? String($0) : nil } }
@@ -59,8 +64,9 @@ func toolsFromShell(_ output: String) -> Tools {
     tools.claude = answers["@claude"].flatMap { toolPath($0) }
     tools.codex = answers["@codex"].flatMap { toolPath($0) }
     tools.homes = Homes(claude: folder("@claudehome"), codex: folder("@codexhome"))
-    // A shell cut off by the deadline leaves the folders unknown, which is not the same as the default ones
-    tools.answered = ["@path", "@claude", "@codex", "@claudehome", "@codexhome"].allSatisfy { answers[$0] != nil }
+    // A shell cut off by the deadline leaves the folders unknown, which is not the same as the default ones:
+    // the answer counts only with its last line, written after every value
+    tools.answered = status != nil && ended && answers.count == names.count
     return tools
 }
 
@@ -85,12 +91,12 @@ func saveHomes(_ homes: Homes) {
  */
 let shellProbe = #"printf '\n@path='; printenv PATH; echo; printf '@claude='; command -v claude; echo; "#
     + #"printf '@codex='; command -v codex; echo; printf '@claudehome='; printenv CLAUDE_CONFIG_DIR; echo; "#
-    + #"printf '@codexhome='; printenv CODEX_HOME; echo"#
+    + #"printf '@codexhome='; printenv CODEX_HOME; echo; printf '@end=\n'"#
 
 func resolveTools(_ done: @escaping (Tools) -> Void) {
     let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
-    let finish = { (data: Data) in
-        var tools = toolsFromShell(String(decoding: data, as: UTF8.self))
+    let finish = { (data: Data, status: Int32?) in
+        var tools = toolsFromShell(String(decoding: data, as: UTF8.self), status: status)
         let fm = FileManager.default
         // ~/.claude/local is where Claude Code's own local installer puts the binary
         let folders = [home + "/.claude/local", home + "/.local/bin", home + "/.npm-global/bin", "/opt/homebrew/bin", "/usr/local/bin"]
@@ -99,6 +105,6 @@ func resolveTools(_ done: @escaping (Tools) -> Void) {
         if let found = tools.codex, let native = nativeCodex(for: found) { tools.codex = native }
         done(tools)
     }
-    let run = ToolRun(shell, ["-ilc", shellProbe], environment: ["PATH": "/usr/bin:/bin"]) { data, _ in finish(data) }
-    if !run.start(deadline: 15) { finish(Data()) }
+    let run = ToolRun(shell, ["-ilc", shellProbe], environment: ["PATH": "/usr/bin:/bin"], done: finish)
+    if !run.start(deadline: 15) { finish(Data(), nil) }
 }
