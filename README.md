@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/icon.png" alt="Allowance icon, two concentric rings" width="128">
+  <img src="docs/icon.webp" alt="Allowance icon, two concentric rings" width="128">
 </p>
 
 <h3 align="center">Your Claude and Codex allowance, right in the macOS menu bar.<br>Session on top, week below, nothing to maintain.</h3>
