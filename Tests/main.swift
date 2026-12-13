@@ -624,6 +624,25 @@ store.reloadClaude()
 check(store.usage[.claude]?.session?.percent == 20, "only the live record can hide a service")
 try? fm.removeItem(atPath: claudeSessionsDir + "/empty-window.json")
 
+// The live check said 85 and 25, a later status line says 84 and 23 for the same windows: 85 is rounding, 23 a real change
+writeJSON(["session": ["used_percentage": 25.0, "resets_at": t0 + 3600], "weekly": ["used_percentage": 85.0, "resets_at": t0 + 86400],
+           "updated": t0 - 90, "observed": t0 - 90], to: store.path(.claude))
+session("rounded", 23, 84, observed: t0 - 30, started: t0 - 500)
+store.reloadClaude()
+check(store.usage[.claude]?.weekly?.percent == 85, "a reading one point below an earlier one of the same window is rounding: the higher stays")
+check(store.usage[.claude]?.session?.percent == 23, "two points below is a real change, and the newer reading wins")
+check(abs(store.age(.claude) - (now() - (t0 - 30))) < 2, "the newer reading still says how old the numbers are")
+session("rounded", 23, 86, observed: t0 - 30, started: t0 - 500)
+store.reloadClaude()
+check(store.usage[.claude]?.weekly?.percent == 86, "a newer higher reading is shown as it is")
+writeJSON(["session": ["used_percentage": 25.0, "resets_at": t0 + 3600], "weekly": ["used_percentage": 85.0, "resets_at": t0 + 86400 - 7 * 86400],
+           "updated": t0 - 90, "observed": t0 - 90], to: store.path(.claude))
+session("rounded", 23, 84, observed: t0 - 30, started: t0 - 500)
+store.reloadClaude()
+check(store.usage[.claude]?.weekly?.percent == 84, "a reading from an earlier window never raises the current one")
+try? fm.removeItem(atPath: claudeSessionsDir + "/rounded.json")
+try? fm.removeItem(atPath: store.path(.claude))
+
 store.apply(.limits(windows(30, 80).merging(["updated": t0]) { $1 }, account: "A"), to: .claude)
 check(store.usage[.claude]?.session?.percent == 30, "a live reading beats older session snapshots")
 check(store.cutoff(.claude) == 0, "the first account seen sets no cutoff, so running sessions still count")

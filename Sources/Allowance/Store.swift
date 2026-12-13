@@ -56,6 +56,9 @@ final class Store {
      * Claude readings come from my live file and from one snapshot per Claude Code
      * session. The newest observation wins, and a window it lacks comes from the
      * next newest reading that has it, but never from before the service hid.
+     * The live check and the status line can tell the same usage one point apart,
+     * as 85 and 84: usage never falls within a window, so a reading one point
+     * below an earlier one of the same window is rounding, and the higher stays.
      */
     func reloadClaude() {
         // stat gives whole seconds, so a session started in the very second of a switch still counts
@@ -78,8 +81,13 @@ final class Store {
         var merged: [String: Any] = [:]
         var seen: [Double] = []
         for key in ["session", "weekly"] {
-            if let r = visible.first(where: { Limit($0[key]) != nil }) {
-                merged[key] = r[key]
+            if let r = visible.first(where: { Limit($0[key]) != nil }), var window = r[key] as? [String: Any], let shown = Limit(window) {
+                let higher = visible.compactMap { Limit($0[key]) }.filter { other in
+                    guard let a = other.resets, let b = shown.resets, abs(a.timeIntervalSince(b)) < 600 else { return false }
+                    return other.percent > shown.percent && other.percent - shown.percent <= 1
+                }
+                if let top = higher.map(\.percent).max() { window["used_percentage"] = top }
+                merged[key] = window
                 seen.append(r["observed"] as? Double ?? 0)
             }
         }
