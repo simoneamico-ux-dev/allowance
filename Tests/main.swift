@@ -921,6 +921,17 @@ check(store.usage[.claude]?.session?.percent == 33, "a reading dated in the futu
 snapshot("far-future", 98, config: baseHome, folder: baseHome + "/projects/p", observed: now() + 3 * 86400)
 snapshot("week-old", 12, config: baseHome, folder: baseHome + "/projects/p", observed: now() - 7 * 86400)
 snapshot("too-old", 13, config: baseHome, folder: baseHome + "/projects/p", observed: now() - 9 * 86400)
+// What a folder redirected elsewhere could hold: someone else's file, a link, a folder, a file I cannot read
+writeJSON(["theme": "dark"], to: claudeSessionsDir + "/settings.json")
+writeJSON(["observed": 0.0, "note": "kept by another app"], to: claudeSessionsDir + "/other.json")
+try! fm.createSymbolicLink(atPath: claudeSessionsDir + "/linked.json", withDestinationPath: claudeSessionsDir + "/too-old.json")
+try! fm.createDirectory(atPath: claudeSessionsDir + "/folder.json", withIntermediateDirectories: true)
+fm.createFile(atPath: claudeSessionsDir + "/unreadable.json", contents: Data("not json".utf8))
+store.pruneSessions()
+check(["settings.json", "other.json", "folder.json", "unreadable.json"].allSatisfy { fm.fileExists(atPath: claudeSessionsDir + "/" + $0) }
+      && (try? fm.destinationOfSymbolicLink(atPath: claudeSessionsDir + "/linked.json")) != nil,
+      "pruning removes only snapshots: never another file, a link, a folder or a file it cannot read")
+for name in ["settings.json", "other.json", "linked.json", "folder.json", "unreadable.json"] { try? fm.removeItem(atPath: claudeSessionsDir + "/" + name) }
 store.pruneSessions()
 check(!fm.fileExists(atPath: claudeSessionsDir + "/far-future.json") && fm.fileExists(atPath: claudeSessionsDir + "/from-the-future.json"),
       "a reading days in the future is removed, a slightly early one waits")

@@ -115,9 +115,12 @@ final class Store {
         return names.filter { $0.hasSuffix(".json") }.map { claudeSessionsDir + "/" + $0 }
     }
 
+    // Only a regular file that is surely a snapshot: a folder redirected elsewhere, or a file I cannot read, never loses anything
     func pruneSessions() {
         for file in snapshots() {
-            let observed = readJSON(file)?["observed"] as? Double ?? 0
+            guard (try? FileManager.default.attributesOfItem(atPath: file))?[.type] as? FileAttributeType == .typeRegular,
+                  let json = readJSON(file), let observed = json["observed"] as? Double,
+                  json["session"] != nil || json["weekly"] != nil else { continue }
             if observed < now() - 8 * 86400 || observed > now() + 86400 { try? FileManager.default.removeItem(atPath: file) }
         }
     }
