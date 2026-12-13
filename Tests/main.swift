@@ -12,11 +12,12 @@
 import Foundation
 import AppKit
 
-// Symlinks and "/." spellings are resolved first, so only a real temporary folder passes
+// Symlinks and "/." spellings are resolved first, so only a real temporary folder passes.
+// Resolving drops "/private" from a path that exists, so both spellings of /tmp count
 func resolved(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().standardized.path }
 func allowedHome(_ path: String) -> Bool {
     let testHome = resolved(path)
-    let temporary = [resolved(NSTemporaryDirectory()), "/private/tmp", "/private/var/folders"]
+    let temporary = [resolved(NSTemporaryDirectory()), "/private/tmp", "/tmp", "/private/var/folders"]
     return testHome != resolved(NSHomeDirectoryForUser(NSUserName()) ?? "/")
         && temporary.contains(where: { testHome.hasPrefix($0 + "/") })
 }
@@ -36,7 +37,7 @@ let fm = FileManager.default
 try? fm.createDirectory(atPath: claudeSessionsDir, withIntermediateDirectories: true)
 try? fm.createDirectory(atPath: home + "/.claude", withIntermediateDirectories: true)
 try? fm.createDirectory(atPath: codexDir, withIntermediateDirectories: true)
-check(!allowedHome("/private/tmp-other/missing-\(UUID())") && allowedHome(home),
+check(!allowedHome("/private/tmp-other/missing-\(UUID())") && !allowedHome("/tmp-other/missing-\(UUID())") && allowedHome(home),
       "even a nonexistent home needs a real temporary parent")
 func testDomain() -> String { "local.allowance.tests." + UUID().uuidString }
 let prefsDomain = testDomain()
