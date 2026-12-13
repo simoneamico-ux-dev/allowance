@@ -11,8 +11,8 @@
 # folder, and the configuration the session runs with, say which Claude Code
 # configuration, and so which account, it is from.
 # Within a session I rewrite only when the numbers change or the transcript moved
-# on by a minute: a session left idle writes nothing, so its numbers age as they
-# really do.
+# on by 15 seconds: a session left idle writes nothing, so its numbers age as they
+# really do, and an active one is never more than 15 seconds behind.
 # ----------------------------------------------------------------------------
 
 # jq ships in /usr/bin since macOS 15; without it I do nothing and Allowance still asks for the numbers every 2 minutes
@@ -31,14 +31,22 @@ dir="$HOME/.cache/allowance/claude"
 out="$dir/$session.json"
 old="$out"
 [ -f "$out" ] || old=/dev/null
-new=$(printf '%s' "$in" | "$JQ" -c --slurpfile old "$old" --argjson seen "$seen" --argjson started "$started" --arg folder "$folder" --arg config "$config" '
-  ($old[0] // {}) as $o
-  | ((.rate_limits // {}) | {session: .five_hour, weekly: .seven_day} | with_entries(select(.value != null))) as $n
-  | select($n | length > 0)
-  | select($seen >= ($o.observed // 0))
-  | select($n != ($o | del(.updated, .observed, .started, .folder, .config)) or $seen - ($o.observed // 0) >= 60)
-  | $n + {updated: $seen, observed: $seen, started: $started, folder: $folder}
-    + (if $config == "" then {} else {config: $config} end)' 2>/dev/null) || exit 0
+# A saved reading from the future is a clock that ran ahead: it gives way to the present
+snapshot() {
+  printf '%s' "$in" | "$JQ" -c --slurpfile old "$1" --argjson seen "$seen" --argjson started "$started" --arg folder "$folder" --arg config "$config" '
+    select($seen <= now + 300)
+    | (if ($old | length) == 1 then $old[0] else {} end) as $o
+    | ($o.observed // 0) as $last
+    | ($last > now + 300) as $ahead
+    | ((.rate_limits // {}) | {session: .five_hour, weekly: .seven_day} | with_entries(select(.value != null))) as $n
+    | select($n | length > 0)
+    | select($ahead or $seen >= $last)
+    | select($ahead or $n != ($o | del(.updated, .observed, .started, .folder, .config)) or $seen - $last >= 15)
+    | $n + {updated: $seen, observed: $seen, started: $started, folder: $folder}
+      + (if $config == "" then {} else {config: $config} end)' 2>/dev/null
+}
+# A saved file I cannot read is replaced, so one damaged write never silences the session
+new=$(snapshot "$old") || new=$(snapshot /dev/null) || exit 0
 [ -n "$new" ] || exit 0
 mkdir -p "$dir"
 printf '%s\n' "$new" > "$out.$$" && mv "$out.$$" "$out"

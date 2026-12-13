@@ -3,8 +3,8 @@
 # Status line tests: each session writes its own snapshot with the physical
 # folders of its transcript and configuration, dated by the transcript; a reading
 # older than the one saved never overwrites it, an idle session is not written
-# again, and without a session or a transcript nothing is written. Runs in a
-# temporary folder.
+# again, a damaged or future snapshot is replaced, and without a session or a
+# transcript nothing is written. Runs in a temporary folder.
 # ----------------------------------------------------------------------------
 set -e
 # A configuration folder inherited from the shell running the tests must not leak into them
@@ -64,7 +64,7 @@ input six "$tmp/real/projects/p/six.jsonl" 41 61 | HOME="$tmp" CLAUDE_CONFIG_DIR
 expect "$(ls -i "$dir/six.json" | awk '{print $1}')" "$inode" "with a configuration recorded, the same numbers are not written again either"
 
 # A snapshot is dated by its transcript; an idle session is never written again, however long ago it last wrote
-touch -t 202612121200.00 "$tmp/seven.jsonl"
+touch -t 202012121200.00 "$tmp/seven.jsonl"
 at=$(/usr/bin/stat -f %m "$tmp/seven.jsonl")
 input seven "$tmp/seven.jsonl" 20 70 | HOME="$tmp" "$statusline"
 expect "$("$JQ" -r '"\(.updated) \(.observed)"' "$dir/seven.json")" "$at $at" "a snapshot is dated by its transcript, not by the moment the status line ran"
@@ -72,12 +72,28 @@ expect "$("$JQ" -r '"\(.updated) \(.observed)"' "$dir/seven.json")" "$at $at" "a
 inode=$(ls -i "$dir/seven.json" | awk '{print $1}')
 input seven "$tmp/seven.jsonl" 20 70 | HOME="$tmp" "$statusline"
 expect "$(ls -i "$dir/seven.json" | awk '{print $1}')" "$inode" "an idle session is never written again, however long ago it last wrote"
-touch -t 202612121200.30 "$tmp/seven.jsonl"
+touch -t 202012121200.14 "$tmp/seven.jsonl"
 input seven "$tmp/seven.jsonl" 20 70 | HOME="$tmp" "$statusline"
-expect "$(ls -i "$dir/seven.json" | awk '{print $1}')" "$inode" "a transcript half a minute newer with the same numbers is not written again"
-touch -t 202612121201.30 "$tmp/seven.jsonl"
+expect "$(ls -i "$dir/seven.json" | awk '{print $1}')" "$inode" "a transcript 14 seconds newer with the same numbers is not written again"
+touch -t 202012121200.15 "$tmp/seven.jsonl"
 input seven "$tmp/seven.jsonl" 20 70 | HOME="$tmp" "$statusline"
-expect "$("$JQ" -r '.observed' "$dir/seven.json")" "$((at + 90))" "a minute on, the same numbers are written again with the new time"
+expect "$("$JQ" -r '.observed' "$dir/seven.json")" "$((at + 15))" "15 seconds on, the same numbers are written again with the new time"
+input seven "$tmp/seven.jsonl" 25 70 | HOME="$tmp" "$statusline"
+expect "$(session seven)" 25 "changed numbers are written even in the same second"
+
+# A damaged snapshot is replaced at the next run, and one dated in the future gives way to the present
+printf 'not json' > "$dir/seven.json"
+input seven "$tmp/seven.jsonl" 21 70 | HOME="$tmp" "$statusline"
+expect "$(session seven)" 21 "a damaged snapshot is replaced at the next run"
+"$JQ" -c '.observed = 4102444800 | .updated = 4102444800' "$dir/seven.json" > "$tmp/ahead.json" && mv "$tmp/ahead.json" "$dir/seven.json"
+input seven "$tmp/seven.jsonl" 21 70 | HOME="$tmp" "$statusline"
+expect "$("$JQ" -r '.observed' "$dir/seven.json")" "$((at + 15))" "a snapshot dated in the future gives way to the present, even with the same numbers"
+printf '\n{}\n' >> "$dir/seven.json"
+input seven "$tmp/seven.jsonl" 21 70 | HOME="$tmp" "$statusline"
+expect "$(session seven)" 21 "two JSON objects in one file are not a readable snapshot"
+touch -t 209901010000 "$tmp/seven.jsonl"
+input seven "$tmp/seven.jsonl" 99 70 | HOME="$tmp" "$statusline"
+expect "$(session seven)" 21 "a transcript far ahead of the clock cannot displace a usable snapshot"
 
 echo "$passed tests passed, $failed failed"
 [ "$failed" -eq 0 ]
