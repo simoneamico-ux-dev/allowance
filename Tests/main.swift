@@ -123,6 +123,8 @@ let start = Date(timeIntervalSince1970: t0)
 check(resetPhrase(until: start.addingTimeInterval(4 * 3600 + 20 * 60 + 30), from: start, locale: english) == "resets in 4h 20m", "reset in hours and minutes")
 check(resetPhrase(until: start.addingTimeInterval(3 * 86400 + 21 * 3600), from: start, locale: english) == "resets in 3d 21h", "reset in days and hours")
 check(resetPhrase(until: start.addingTimeInterval(10), from: start, locale: english) == "resets in 1m", "a reset under a minute away still reads one minute")
+check(Limit(["used_percentage": true, "resets_at": t0 + 3600]) == nil && Limit(["used_percentage": 1, "resets_at": t0 + 3600]) != nil,
+      "a true or false is never read as a percentage")
 check(Limit(["used_percentage": 1e30]) == nil, "an absurd percentage is rejected instead of crashing")
 check(Limit(["used_percentage": -5]) == nil, "a negative percentage is rejected")
 check(Limit(["used_percentage": 42, "resets_at": t0 + 1000 * 86400])?.resets == nil, "a reset years away is ignored")
@@ -412,6 +414,26 @@ let oneMalformed: [String: Any] = ["primary": ["usedPercent": 12, "windowDuratio
 if case .accountOnly("user-1") = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": oneMalformed])]) { check(true, "") } else {
     check(false, "live, a malformed window makes the whole reading unknown, with the account still known")
 }
+for value: Any in ["soon", [1], true, false, ["usedPercent": 7, "windowDurationMins": true]] {
+    let shapeless = codexWindows.merging(["secondary": value]) { $1 }
+    if case .accountOnly("user-1") = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": shapeless])]) { check(true, "") } else {
+        check(false, "live, an unreadable secondary window invalidates the whole reading (\(value))")
+    }
+}
+let partial = codexWindows.merging(["secondary": NSNull()]) { $1 }
+if case .limits = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": partial])]) { check(true, "") } else { check(false, "a null second window leaves the first usable") }
+let boolean: [String: Any] = ["primary": ["usedPercent": true, "windowDurationMins": 300, "resetsAt": t0 + 3600]]
+if case .accountOnly = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": boolean])]) { check(true, "") } else { check(false, "live, a true or false is never a percentage") }
+let anonymous = reply(2, ["account": ["type": "chatgpt", "planType": "plus"]])
+let blank = reply(2, ["account": ["type": "chatgpt", "email": " "], "userId": ""])
+let noWindows = reply(3, ["rateLimits": ["primary": NSNull(), "secondary": NSNull()]])
+for account in [anonymous, blank] {
+    if case .failed = parseLive([2: account, 3: noWindows]) { check(true, "") } else {
+        check(false, "an account without an identifier reporting no windows is not taken for a sign out")
+    }
+}
+let byEmail = reply(2, ["account": ["type": "chatgpt", "email": "user@example.com"], "userId": ""])
+if case .noLimits("user@example.com") = parseLive([2: byEmail, 3: noWindows]) { check(true, "") } else { check(false, "a blank identifier leaves the email as the account") }
 let absurd: [String: Any] = ["primary": ["usedPercent": 1e9, "windowDurationMins": 300, "resetsAt": t0 + 3600]]
 if case .accountOnly = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": absurd])]) { check(true, "") } else { check(false, "an absurd percentage never replaces a good reading") }
 if case let .noLimits(a) = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": ["primary": NSNull(), "secondary": NSNull()]])]) {
@@ -478,6 +500,13 @@ try! (#"{"timestamp":"2026-12-02T10:00:00.000Z","type":"event_msg","payload":{"t
 check(percent(codexLimits(in: halfBroken), "session") == 21 && percent(codexLimits(in: halfBroken), "weekly") == nil,
       "in the logs a malformed window is skipped and the valid one kept")
 try! fm.removeItem(atPath: halfBroken)
+let iso = ISO8601DateFormatter()
+iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+let aheadLog = codexDir + "/rollout-ahead.jsonl"
+try! [event("2026-12-01T10:00:00.000Z", 30), event(iso.string(from: Date().addingTimeInterval(86400)), 88)].joined(separator: "\n")
+    .write(toFile: aheadLog, atomically: true, encoding: .utf8)
+check(percent(codexLimits(in: aheadLog), "session") == 30, "a log event dated in the future, from a clock that ran ahead, is skipped")
+try! fm.removeItem(atPath: aheadLog)
 let resumed = codexDir + "/rollout-b.jsonl"
 try! event("2026-11-20T10:00:00.000Z", 10).write(toFile: resumed, atomically: true, encoding: .utf8)
 try! fm.setAttributes([.modificationDate: Date()], ofItemAtPath: resumed)
@@ -498,6 +527,15 @@ session("new", 20, nil, observed: t0 - 100, started: t0 - 500)
 store.reloadClaude()
 check(store.usage[.claude]?.session?.percent == 20, "the newest session snapshot wins")
 check(store.usage[.claude]?.weekly?.percent == 70, "a window the newest snapshot lacks comes from the next one")
+check(abs(store.age(.claude) - (now() - (t0 - 200))) < 2, "the numbers are as old as the older of the windows they come from")
+writeJSON(["session": [String: Any](), "updated": t0, "observed": t0, "started": t0 - 500], to: claudeSessionsDir + "/empty-window.json")
+store.reloadClaude()
+check(store.usage[.claude]?.session?.percent == 20 && abs(store.age(.claude) - (now() - (t0 - 200))) < 2,
+      "a snapshot with no window I can read changes neither the numbers nor their age")
+writeJSON(["empty": true, "observed": t0, "started": t0 - 500], to: claudeSessionsDir + "/empty-window.json")
+store.reloadClaude()
+check(store.usage[.claude]?.session?.percent == 20, "only the live record can hide a service")
+try? fm.removeItem(atPath: claudeSessionsDir + "/empty-window.json")
 
 store.apply(.limits(windows(30, 80).merging(["updated": t0]) { $1 }, account: "A"), to: .claude)
 check(store.usage[.claude]?.session?.percent == 30, "a live reading beats older session snapshots")
@@ -517,6 +555,15 @@ store.apply(.noLimits(account: "B"), to: .claude)
 check(store.usage[.claude]?.visible == true, "first report without limits: still visible")
 store.apply(.noLimits(account: "B"), to: .claude)
 check(store.usage[.claude]?.visible == false, "second report without limits: hidden, the account's older snapshots included")
+writeJSON(["session": [:] as [String: Any], "observed": now() + 1, "started": now()], to: claudeSessionsDir + "/empty-window.json")
+store.reloadClaude()
+check(store.usage[.claude]?.visible == false, "a malformed snapshot cannot uncover numbers from before the service hid")
+try! fm.removeItem(atPath: claudeSessionsDir + "/empty-window.json")
+session("partial", 7, nil, observed: now() + 2, started: now())
+store.reloadClaude()
+check(store.usage[.claude]?.session?.percent == 7 && store.usage[.claude]?.weekly == nil,
+      "a new session cannot bring back the weekly number from before the service hid")
+try! fm.removeItem(atPath: claudeSessionsDir + "/partial.json")
 store.apply(.limits(windows(5, 6).merging(["updated": now()]) { $1 }, account: "B"), to: .claude)
 check(store.usage[.claude]?.visible == true, "limits again: shown again")
 store.apply(.noLimits(account: nil), to: .claude)
@@ -531,6 +578,8 @@ store.storeCodex(windows(7, 9).merging(["updated": t0 + 5]) { $1 }, from: rollou
 check(store.usage[.codex]?.session?.percent == 7 && readJSON(store.path(.codex))?["account"] as? String == "X", "a newer Codex event keeps the account")
 store.storeCodex(windows(99, 99).merging(["updated": t0 - 3600]) { $1 }, from: rollout)
 check(store.usage[.codex]?.session?.percent == 7, "an older Codex event is ignored")
+store.storeCodex(windows(66, 66).merging(["updated": now() + 3600]) { $1 }, from: rollout)
+check(store.usage[.codex]?.session?.percent == 7, "a Codex event dated in the future is ignored")
 var future = readJSON(store.path(.codex))!
 future["accountSince"] = now() + 100
 writeJSON(future, to: store.path(.codex))
@@ -538,6 +587,10 @@ store.storeCodex(windows(50, 50).merging(["updated": t0 + 10]) { $1 }, from: rol
 check(store.usage[.codex]?.session?.percent == 7, "a Codex log from before the account switch is ignored")
 store.save(windows(1, 2).merging(["updated": now() + 3600]) { $1 }, as: .codex)
 check(store.age(.codex) == .infinity, "a reading dated in the future counts as stale")
+store.load()
+check(store.usage[.codex] == nil, "a future event cached before a clock correction stays out of the bar")
+store.storeCodex(windows(8, 9).merging(["updated": now() + 299]) { $1 }, from: rollout)
+check(store.usage[.codex]?.session?.percent == 8, "a small clock difference still allows a usable event to replace a future one")
 
 store.save(windows(1, 2).merging(["updated": now()]) { $1 }, as: .codex)
 store.apply(.noLimits(account: "Y"), to: .codex)
@@ -766,10 +819,23 @@ check(!fm.fileExists(atPath: claudeSessionsDir + "/far-future.json") && fm.fileE
 check(!fm.fileExists(atPath: claudeSessionsDir + "/too-old.json") && fm.fileExists(atPath: claudeSessionsDir + "/week-old.json"),
       "a snapshot is removed after eight days, a week old one stays")
 writeJSON(["accountSince": now() + 3600, "observed": now() - 100, "updated": now() - 100], to: store.path(.claude))
-writeJSON(["session": ["used_percentage": 44.0, "resets_at": t0 + 3600], "updated": now(), "observed": now() + 2, "started": now() + 1,
-           "config": baseHome], to: claudeSessionsDir + "/after-clock-fix.json")
-store.reloadClaude()
-check(store.cutoff(.claude) <= now() && store.usage[.claude]?.session?.percent == 44, "a cutoff set while the clock ran ahead does not reject new sessions")
+let correction = now() - 30
+store.settleFutureTimes(at: correction)
+session("after-clock-fix", 44, nil, observed: correction + 20, started: correction + 5)
+store.load()
+check(store.cutoff(.claude) == correction && store.usage[.claude]?.session?.percent == 44,
+      "a session started after the clock correction but before the next load survives the fixed cutoff")
+let codexBefore = readJSON(store.path(.codex))
+writeJSON(["empty": true, "observed": now() + 120, "updated": now() + 120, "accountSince": now() + 120], to: store.path(.codex))
+store.load()
+let fixed = readJSON(store.path(.codex))!
+check((fixed["accountSince"] as? Double ?? .infinity) <= now() && (fixed["observed"] as? Double ?? .infinity) <= now()
+      && (fixed["updated"] as? Double ?? .infinity) <= now(), "even a small clock correction fixes both times of a hidden service on disk")
+writeJSON(["empty": true, "observed": now() + 3600, "updated": now() + 3600, "accountSince": 0.0], to: store.path(.codex))
+store.load()
+store.storeCodex(windows(11, 12).merging(["updated": now() + 1]) { $1 }, from: rollout)
+check(store.usage[.codex]?.session?.percent == 11, "a hidden service can return with an event after the clock correction")
+if let codexBefore { writeJSON(codexBefore, to: store.path(.codex)) } else { try? fm.removeItem(atPath: store.path(.codex)) }
 let fractional = now() - 50.6
 writeJSON(["accountSince": fractional, "observed": now() - 100, "updated": now() - 100], to: store.path(.claude))
 var sameSecond: [String: Any] = ["session": ["used_percentage": 46.0, "resets_at": t0 + 3600], "updated": now(), "observed": now() + 10,

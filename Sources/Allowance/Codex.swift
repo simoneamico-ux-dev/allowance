@@ -9,8 +9,8 @@ import Foundation
 
 // One window as I store it, named by its length; nil when it is not a window I can trust
 func codexWindow(percent: Any?, minutes: Any?, resets: Any?) -> (name: String, entry: [String: Any])? {
-    guard let p = percent as? NSNumber, let m = (minutes as? NSNumber)?.doubleValue, let name = window(m) else { return nil }
-    let entry: [String: Any] = ["used_percentage": p, "resets_at": resets ?? NSNull()]
+    guard let percent, let m = number(minutes)?.doubleValue, let name = window(m) else { return nil }
+    let entry: [String: Any] = ["used_percentage": percent, "resets_at": resets ?? NSNull()]
     return Limit(entry) == nil ? nil : (name, entry)
 }
 
@@ -33,8 +33,8 @@ func codexLimits(in path: String) -> [String: Any]? {
                   let found = codexWindow(percent: w["used_percent"], minutes: w["window_minutes"], resets: w["resets_at"]) else { continue }
             out[found.name] = found.entry
         }
-        // The event time is the age of the reading: without it I cannot tell whether it is old
-        guard !out.isEmpty, let seen = parseDate(obj["timestamp"] as? String) else { continue }
+        // The event time is the age of the reading: without it I cannot tell whether it is old, and a future one is a clock that ran ahead
+        guard !out.isEmpty, let seen = parseDate(obj["timestamp"] as? String), seen.timeIntervalSince1970 <= now() + 300 else { continue }
         out["updated"] = seen.timeIntervalSince1970
         return out
     }
@@ -100,20 +100,21 @@ func parseLive(_ r: [Int: [String: Any]]) -> Live {
     // These sign-in methods have no plan limits; an unknown type is a format change, not a sign out
     if ["apiKey", "amazonBedrock", "gcp"].contains(type) { return .noLimits(account: nil) }
     guard type == "chatgpt" else { return .failed }
-    let id = acc["userId"] as? String ?? a["email"] as? String
+    let id = [acc["userId"], a["email"]].compactMap { $0 as? String }.first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     // From here the account is known: whatever goes wrong with the limits, a switch still counts
     let unknown = id.map(Live.accountOnly) ?? .failed
     guard let res = r[3]?["result"] as? [String: Any] else { return unknown }
     let bucket = (res["rateLimitsByLimitId"] as? [String: Any])?["codex"] as? [String: Any]
         ?? (res["rateLimits"] as? [String: Any]).flatMap { ($0["limitId"] as? String ?? "codex") == "codex" ? $0 : nil }
     guard let rl = bucket else { return unknown }
-    // "No limits" needs both windows present and explicitly empty; anything else I cannot read is a format change
-    if rl["primary"] is NSNull && rl["secondary"] is NSNull { return .noLimits(account: id) }
+    // "No limits" needs both windows present and explicitly empty, for an account I know: without one it is no sign out
+    if rl["primary"] is NSNull && rl["secondary"] is NSNull { return id.map { .noLimits(account: $0) } ?? .failed }
     var out: [String: Any] = [:]
     // Unlike a log, a live reply with a window I cannot read is a format change: none of it is trusted
     for key in ["primary", "secondary"] {
-        guard let w = rl[key] as? [String: Any] else { continue }
-        guard let found = codexWindow(percent: w["usedPercent"], minutes: w["windowDurationMins"], resets: w["resetsAt"]) else { return unknown }
+        guard let value = rl[key], !(value is NSNull) else { continue }
+        guard let w = value as? [String: Any],
+              let found = codexWindow(percent: w["usedPercent"], minutes: w["windowDurationMins"], resets: w["resetsAt"]) else { return unknown }
         out[found.name] = found.entry
     }
     if out.isEmpty { return unknown }

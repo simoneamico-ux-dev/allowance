@@ -20,6 +20,12 @@ enum Service: String, CaseIterable {
     }
 }
 
+// A JSON true or false bridges to NSNumber too: it is never a number I can show
+func number(_ any: Any?) -> NSNumber? {
+    guard let n = any as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
+    return n
+}
+
 struct Limit {
     let percent: Double
     let resets: Date?
@@ -28,7 +34,7 @@ struct Limit {
 
     // A damaged file must never reach Int(): out of range values count as missing
     init?(_ any: Any?) {
-        guard let d = any as? [String: Any], let p = (d["used_percentage"] as? NSNumber)?.doubleValue,
+        guard let d = any as? [String: Any], let p = number(d["used_percentage"])?.doubleValue,
               p.isFinite, p >= 0, p <= 1000 else { return nil }
         percent = p
         if let r = (d["resets_at"] as? NSNumber)?.doubleValue, r.isFinite, abs(r - Date().timeIntervalSince1970) < 400 * 86400 {

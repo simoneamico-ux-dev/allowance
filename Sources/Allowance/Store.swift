@@ -1,8 +1,9 @@
 /* DESIGN ------------------------------------------------------------------
  * What Allowance knows, on disk and in memory: one live reading per service, one
  * Claude snapshot per session, and the cutoff set when the account changes. The
- * newest observation wins, readings from before a switch are ignored, and a
- * provider must report no limits twice in a row before a service hides.
+ * newest usable observation wins for each window, with five minutes of clock
+ * skew allowed. The older contributor gives the pair its age. A service hides
+ * on sign out or a switch, or after two reports of no limits for one account.
  * ------------------------------------------------------------------------- */
 
 import Foundation
@@ -16,9 +17,10 @@ final class Store {
 
     func load() {
         try? FileManager.default.createDirectory(atPath: claudeSessionsDir, withIntermediateDirectories: true)
+        settleFutureTimes()
         pruneSessions()
         reloadClaude()
-        usage[.codex] = readJSON(path(.codex)).map(Usage.init)
+        usage[.codex] = readJSON(path(.codex)).flatMap { ($0["updated"] as? Double ?? 0) <= now() + 300 ? Usage($0) : nil }
     }
 
     // A clock moved backwards can leave future dated readings: they count as stale, not as fresh
@@ -30,31 +32,58 @@ final class Store {
 
     func visibleServices() -> [Service] { Service.allCases.filter { usage[$0]?.visible ?? false } }
 
-    // A cutoff set while the clock ran ahead would reject every new session until the clock caught up
-    func cutoff(_ service: Service) -> Double { min(readJSON(path(service))?["accountSince"] as? Double ?? 0, now()) }
+    func cutoff(_ service: Service) -> Double { readJSON(path(service))?["accountSince"] as? Double ?? 0 }
+
+    /*
+     * A clock moved back leaves times in the future: the cutoff of an account switch
+     * and the moment a service hid. Brought to the present once, they stop moving
+     * with the clock, so sessions started from now on count again.
+     */
+    func settleFutureTimes(at time: Double = now()) {
+        for service in Service.allCases {
+            guard var json = readJSON(path(service)) else { continue }
+            var moved = false
+            let keys = json["empty"] as? Bool == true ? ["accountSince", "observed", "updated"] : ["accountSince"]
+            for key in keys where (json[key] as? Double ?? 0) > time {
+                json[key] = time
+                moved = true
+            }
+            if moved { save(json, as: service) }
+        }
+    }
 
     /*
      * Claude readings come from my live file and from one snapshot per Claude Code
      * session. The newest observation wins, and a window it lacks comes from the
-     * next newest reading that has it. An explicit "no limits" from the live check
-     * wins outright, so a signed out service stays hidden. A reading dated in the
-     * future, left by a clock that ran ahead, never outranks the present.
+     * next newest reading that has it, but never from before the service hid.
      */
     func reloadClaude() {
         // stat gives whole seconds, so a session started in the very second of a switch still counts
         let since = cutoff(.claude).rounded(.down), latest = now() + 300
         let followed = canonical(claudeHome)
         var readings = readJSON(path(.claude)).map { [$0] } ?? []
-        readings += snapshots().compactMap(readJSON).filter { ($0["started"] as? Double ?? 0) >= since && belongs($0, to: followed) }
-        readings.removeAll { ($0["observed"] as? Double ?? 0) > latest }
+        readings += snapshots().compactMap(readJSON).filter {
+            $0["empty"] == nil && ($0["started"] as? Double ?? 0) >= since && belongs($0, to: followed)
+        }
+        // A reading with no window I can read says nothing, and must not make older numbers look fresh
+        readings.removeAll {
+            ($0["observed"] as? Double ?? 0) > latest ||
+                ($0["empty"] as? Bool != true && Limit($0["session"]) == nil && Limit($0["weekly"]) == nil)
+        }
         readings.sort { ($0["observed"] as? Double ?? 0) > ($1["observed"] as? Double ?? 0) }
         guard let newest = readings.first else { usage[.claude] = nil; return }
         if newest["empty"] as? Bool == true { usage[.claude] = Usage(newest); return }
-        // Their age is the newest observation: a status line run alone, as Claude Code does for idle sessions, saw nothing new
-        var merged: [String: Any] = ["updated": readings.compactMap { $0["observed"] as? Double }.max() ?? 0]
+        let visible = readings.prefix { $0["empty"] as? Bool != true }
+        // Each window comes from the newest reading that has it, and the numbers are as old as the older of the two
+        var merged: [String: Any] = [:]
+        var seen: [Double] = []
         for key in ["session", "weekly"] {
-            if let w = readings.first(where: { Limit($0[key]) != nil })?[key] { merged[key] = w }
+            if let r = visible.first(where: { Limit($0[key]) != nil }) {
+                merged[key] = r[key]
+                seen.append(r["observed"] as? Double ?? 0)
+            }
         }
+        merged["updated"] = seen.min() ?? 0
         usage[.claude] = Usage(merged)
     }
 
@@ -131,7 +160,8 @@ final class Store {
         guard creationDate(file) >= cutoff(.codex) else { return }
         let old = stored["updated"] as? Double ?? 0, seen = json["updated"] as? Double ?? 0
         let hiddenSince = stored["empty"] as? Bool == true ? stored["observed"] as? Double ?? 0 : 0
-        guard seen > old || old > now() + 300, seen > hiddenSince else { return }
+        // An event dated in the future, left by a clock that ran ahead, never outranks the present
+        guard seen > old || old > now() + 300, seen > hiddenSince, seen <= now() + 300 else { return }
         var json = json
         for k in ["account", "accountSince"] { if let v = stored[k] { json[k] = v } }
         json["observed"] = seen
