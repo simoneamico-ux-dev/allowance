@@ -50,7 +50,8 @@ if ! $dry; then
     $first || { echo "GitHub has no published build.txt: for the first release add --first."; exit 1; }
   elif [ "$code" = "200" ]; then
     ! $first || { echo "A release is already published: --first is only for the first one."; exit 1; }
-    published=$(tr -d '[:space:]' < "$work/published")
+    # One whole number and its final newline, nothing else
+    published=$(cat "$work/published")
     case "$published" in ''|0*|*[!0-9]*) echo "The published build.txt is not a build number."; exit 1 ;; esac
     [ "$build" -gt "$published" ] || { echo "Build $build is not higher than the published $published."; exit 1; }
   else
