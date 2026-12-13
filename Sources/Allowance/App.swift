@@ -37,12 +37,12 @@ import Cocoa
 import Network
 import ServiceManagement
 
-let reopenNotification = Notification.Name("local.allowance.reopen")
+let reopenNotification = Notification.Name("com.simoneamico.allowance.reopen")
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let store = Store()
     var item: NSStatusItem?
-    let work = DispatchQueue(label: "local.allowance.work", qos: .utility)
+    let work = DispatchQueue(label: "com.simoneamico.allowance.work", qos: .utility)
     var tools: Tools?
     var resolving = false
     var nextResolve = Date.distantFuture
@@ -128,7 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let up = path.status == .satisfied
             DispatchQueue.main.async { MainActor.assumeIsolated { self.networkChanged(up) } }
         }
-        network.start(queue: DispatchQueue(label: "local.allowance.network", qos: .utility))
+        network.start(queue: DispatchQueue(label: "com.simoneamico.allowance.network", qos: .utility))
         let saved = savedHomes()
         homes = saved ?? Homes()
         store.load()

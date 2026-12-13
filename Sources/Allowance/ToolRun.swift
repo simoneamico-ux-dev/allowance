@@ -11,7 +11,7 @@ final class ToolRun: @unchecked Sendable {
     // A write to a tool that already exited must fail as an error instead of killing the app with SIGPIPE
     private static let ignoreBrokenPipes: Void = { signal(SIGPIPE, SIG_IGN) }()
     private let process = Process(), input = Pipe(), output = Pipe()
-    private let queue = DispatchQueue(label: "local.allowance.tool")
+    private let queue = DispatchQueue(label: "com.simoneamico.allowance.tool")
     private var buffer = Data(), eof = false, status: Int32?, over = false
     private let done: (Data, Int32?) -> Void
     private var timedOut = false

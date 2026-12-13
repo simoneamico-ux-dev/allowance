@@ -26,7 +26,7 @@
 import Cocoa
 
 // The permanent identity of the app: install.sh and release.sh write the same identifier
-let appIdentifier = "local.allowance"
+let appIdentifier = "com.simoneamico.allowance"
 
 enum Release {
     static let team = "TEAMID"
