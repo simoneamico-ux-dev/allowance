@@ -5,7 +5,8 @@
 <h3 align="center">Your Claude and Codex allowance, right in the macOS menu bar.<br>Session on top, week below, nothing to maintain.</h3>
 
 <p align="center">
-  <img src="docs/menubar.png" alt="Menu bar item with Claude and Codex usage, session on top and week below" width="368">
+  <img src="docs/menubar.png" alt="Menu bar item with Claude and Codex usage, session on top and week below" width="368"><br><br>
+  <a href="https://github.com/simoneamico-ux-dev/allowance/releases/latest/download/Allowance.dmg"><strong>Download</strong></a>
 </p>
 
 ## Features
@@ -28,11 +29,15 @@
 
 ## Install
 
+Open the downloaded image and drag Allowance to Applications. Requires macOS 14 and Claude Code or Codex signed in. Without `jq` the app still checks live limits, but the status line skips snapshots.
+
+To build it from source instead:
+
 ```
 ./install.sh
 ```
 
-Builds `~/Applications/Allowance.app` and opens it. Requires macOS 14, the Xcode command line tools and Claude Code or Codex signed in. Without `jq` the app still checks live limits, but the status line skips snapshots. A copy built on another Mac is not notarized. On first launch, allow it in System Settings > Privacy & Security.
+Builds `~/Applications/Allowance.app` and opens it, with the Xcode command line tools. A copy built on another Mac is not notarized. On first launch, allow it in System Settings > Privacy & Security.
 
 ## Development
 
