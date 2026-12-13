@@ -1387,6 +1387,9 @@ store.load()
 check(store.usage[.codex] == nil, "a cached event needs a numeric time")
 
 prefs.removePersistentDomain(forName: prefsDomain)
+// An emptied suite still leaves its file behind: this run's own file, and nothing else, goes too
+CFPreferencesAppSynchronize(prefsDomain as CFString)
+try? fm.removeItem(at: fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences/\(prefsDomain).plist"))
 check(prefs.persistentDomain(forName: prefsDomain)?.isEmpty != false, "the test suite leaves no preferences")
 print("\(passed) tests passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
