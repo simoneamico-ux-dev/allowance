@@ -9,24 +9,23 @@
  * from other devices and resets granted by the provider, and I collect them for
  * free from the files they write while you use them: the Claude Code status
  * line, one snapshot file per session, and the Codex session logs. Between two
- * readings the most recently observed one wins. When the account changes I set
+ * readings the most recently observed usable window wins. On an account change I set
  * a cutoff, so readings from sessions started before it are ignored. I follow
  * the configuration a new terminal would use, a folder moved with
- * CLAUDE_CONFIG_DIR or CODEX_HOME included, and never mix in another one.
+ * CLAUDE_CONFIG_DIR or CODEX_HOME included.
  *
  * Anything unexpected is a temporary failure, never a change: an error or an
  * unknown format keeps the numbers I already have. Once they are over three
- * minutes old and a check has failed twice in a row or the network is gone, the
- * bar shows dashes in their place and the menu says why and how old they are, so
- * an old number never passes for a current one. A service disappears only when
+ * minutes old a failed check or a missing connection replaces them with dashes
+ * until new numbers arrive. A failure on fresh numbers gets one more try.
+ * Checks.swift keeps those rules and the schedule. A service disappears only when
  * its account is gone, when the provider explicitly reports no limits twice in a
  * row, or when all its windows have expired.
  *
  * The cost follows a single rule: I listen where I can (FSEvents, no work while
  * idle), I ask only where I must (when the numbers turn two minutes old while the
- * screen is on and the Mac is in use, a minute after a failed check, and when the
- * menu opens) and I redraw only when what you see changes. Every tool runs with a
- * hard deadline, off the main thread.
+ * screen is on and the Mac is in use, and on opening the menu) and I redraw only
+ * when what you see changes. Each tool has a deadline and answers on the main queue.
  *
  * The app looks after itself: it registers as a login item on first launch and
  * links the Claude Code status line only if none is set, editing nothing it
@@ -41,7 +40,7 @@ let reopenNotification = Notification.Name("local.allowance.reopen")
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let store = Store()
-    let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    var item: NSStatusItem?
     let work = DispatchQueue(label: "local.allowance.work", qos: .utility)
     var tools: Tools?
     var resolving = false
@@ -55,17 +54,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var lastDrawn = ""
     var fetching: Set<Service> = []
     var lastAutoRefresh = Date.distantPast
-    var lastLive: [Service: Date] = [:]
     var screensAsleep = false
+    var idleSeconds = { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) }
     var neutralUntil = Date.distantPast
     var hiding = false
     let network = NWPathMonitor()
-    var offline = false
-    // Live checks in a row that brought no numbers, per service: after two, an old reading turns to dashes
-    var failures: [Service: Int] = [:]
-    // Every start shows the rings while the first answers arrive, for 30 seconds at most
+    var networkUp: Bool?
+    var offline: Bool { networkUp == false }
+    // When each service was checked, how it went, and whether its numbers are shown as dashes
+    var checks: [Service: Checks] = [:]
+    // At launch the rings wait up to 30 seconds for the first answers
     var checking = Set(Service.allCases)
-    let checkingUntil = Date().addingTimeInterval(30)
+    var checkingUntil = Date().addingTimeInterval(30)
+    var clockReference = (wall: Date(), steady: ContinuousClock.now)
     var menuOpen = false
     var menuTimer: Timer?
     var menuComposition = ""
@@ -94,6 +95,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 icons[service] = trimmed(img)
             }
         }
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        self.item = item
         item.autosaveName = "allowance"
         item.button?.imagePosition = .imageOnly
         item.button?.setAccessibilityLabel("Allowance")
@@ -103,18 +106,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.menu = menu
         item.isVisible = false
 
+        // The network state comes first and on a queue of its own, so no check starts offline behind a long scan
+        network.pathUpdateHandler = { path in
+            let up = path.status == .satisfied
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.networkChanged(up) } }
+        }
+        network.start(queue: DispatchQueue(label: "local.allowance.network", qos: .utility))
         store.load()
         if let saved = savedHomes() {
             follow(saved)
             linkBundledStatusLine()
         }
         render()
-        resolve { self.refreshAll() }
-        network.pathUpdateHandler = { path in
-            let up = path.status == .satisfied
-            DispatchQueue.main.async { MainActor.assumeIsolated { self.networkChanged(up) } }
-        }
-        network.start(queue: work)
+        resolve()
 
         // Every half minute I only look at the clock: a check runs when the numbers turn two minutes old
         let live = Timer(timeInterval: 30, target: self, selector: #selector(liveTick), userInfo: nil, repeats: true)
@@ -175,44 +179,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Menu bar item
 
     // The state of the item now; the menu forces the neutral minute on, since it only opens while the item shows
-    func state(neutralShown: Bool? = nil) -> ItemState {
-        itemState(readings(store.usage) { self.current($0) }, offline: offline, checking: isChecking,
-                  neutralShown: neutralShown ?? (neutralUntil > Date()))
+    func state(at now: Date, neutralShown: Bool? = nil) -> ItemState {
+        let list = readings(store.usage, at: now) { self.current($0, at: now) }
+        return itemState(list, offline: offline, checking: !checking.isEmpty && now < checkingUntil,
+                         neutralShown: neutralShown ?? (neutralUntil > now))
     }
 
-    @objc func render() {
-        if !checking.isEmpty && Date() >= checkingUntil {
+    @objc func render() { redraw(at: Date()) }
+
+    func redraw(at now: Date) {
+        if !checking.isEmpty && now >= checkingUntil {
             checking.removeAll()
-            if store.visibleServices().isEmpty { neutralUntil = Date().addingTimeInterval(60) }
+            if store.visibleServices(at: now).isEmpty { neutralUntil = now.addingTimeInterval(60) }
         }
-        let state = state()
+        let state = state(at: now)
         // The status line rewrites its files often: I redraw only when what you see changes
-        let signature = barSignature(state)
+        let signature = barSignature(state, at: now)
         if signature != lastDrawn {
             lastDrawn = signature
             switch state {
             case .hidden: hide()
             case .neutral: show(ringsImage())
-            case let .services(readings): show(barImage(readings, icons: icons))
+            case let .services(readings): show(barImage(readings, icons: icons, at: now))
             }
         }
-        item.button?.setAccessibilityValue(spoken(state))
+        item?.button?.setAccessibilityValue(spoken(state, now: now))
         resetTimer?.invalidate()
         resetTimer = nil
-        let watched = Service.allCases.filter { offline || failures[$0] != nil }
-        if let next = nextRender(after: Date(), usage: store.usage, neutralUntil: neutralUntil,
-                                 checkingUntil: isChecking ? checkingUntil : nil, watched: watched) {
-            let t = Timer(fireAt: next.addingTimeInterval(1), interval: 0, target: self, selector: #selector(render), userInfo: nil, repeats: false)
-            t.tolerance = 30
+        let watched = Service.allCases.filter { offline || (checks[$0]?.failures ?? 0) >= 2 }
+        var dashed: [Service] = []
+        if case let .services(readings) = state { dashed = readings.filter { !$0.current }.map(\.service) }
+        if let next = nextRender(after: now, usage: store.usage, neutralUntil: neutralUntil,
+                                 checkingUntil: checking.isEmpty ? nil : checkingUntil, watched: watched, dashed: dashed) {
+            let t = Timer(fireAt: next, interval: 0, target: self, selector: #selector(render), userInfo: nil, repeats: false)
+            // A long tolerance here delays the dashes and keeps the rings waiting for another half minute
+            t.tolerance = 2
             RunLoop.main.add(t, forMode: .common)
             resetTimer = t
         }
-        updateOpenMenu()
+        updateOpenMenu(at: now)
     }
 
     // A dissolve, the transition Apple keeps even with Reduce Motion: the item fades in, fades out and changes picture softly
     func show(_ image: NSImage) {
-        guard let button = item.button else { return }
+        guard let item, let button = item.button else { return }
         hiding = false
         button.wantsLayer = true
         if item.isVisible {
@@ -231,13 +241,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func hide() {
-        guard item.isVisible, !hiding, let button = item.button else { return }
+        guard let item, item.isVisible, !hiding, let button = item.button else { return }
         hiding = true
         NSAnimationContext.runAnimationGroup({ $0.duration = 0.3; button.animator().alphaValue = 0 }) {
             MainActor.assumeIsolated {
                 guard self.hiding else { return }
                 self.hiding = false
-                self.item.isVisible = false
+                self.item?.isVisible = false
                 button.alphaValue = 1
             }
         }

@@ -7,22 +7,9 @@
 
 import Cocoa
 
-/*
- * A service is asked again once its numbers turn two minutes old. After a first
- * failed check one more try comes a minute later, and if that one fails too the
- * numbers, three minutes old by then, turn to dashes; further tries go back to
- * every two minutes, so a lasting breakage never doubles the requests. Every ten
- * minutes it is asked anyway, so an account switch is noticed even while fresh
- * numbers keep arriving from the files.
- */
-func checkDue(age: TimeInterval, sinceLast: TimeInterval, failures: Int) -> Bool {
-    if sinceLast >= 600 { return true }
-    return age >= 120 && sinceLast >= (failures == 1 ? 60 : 120)
-}
-
 extension AppDelegate {
     // Asked again every 6 hours, so a change in the shell profile arrives without a restart; an incomplete answer in 15 minutes
-    func resolve(_ then: @escaping () -> Void = {}) {
+    func resolve() {
         guard !resolving else { return }
         resolving = true
         resolveTools { found in
@@ -31,23 +18,42 @@ extension AppDelegate {
                 var tools = found
                 if tools.answered { saveHomes(tools.homes) } else { tools.homes = savedHomes() ?? Homes() }
                 self.nextResolve = Date().addingTimeInterval(tools.answered ? 6 * 3600 : 900)
-                self.tools = tools
-                self.follow(tools.homes)
+                self.resolved(tools)
                 if tools.answered { self.linkBundledStatusLine() }
-                then()
             }
         }
     }
 
-    // Where Claude Code and Codex live; a change moves everything with them
+    // On the first discovery the folders may already be known. Either way a synchronous answer counts just once
+    func resolved(_ found: Tools) {
+        let ask = tools == nil || following != found.homes
+        tools = found
+        follow(found.homes)
+        if ask && eligible() { refreshAll() }
+    }
+
+    // Where Claude Code and Codex live; a change moves everything with them, the history of the checks included
     func follow(_ new: Homes) {
-        guard following != new else { return }
+        guard following != new else {
+            // A watch that could not start is tried again at every discovery
+            if stream == nil { watch() }
+            return
+        }
         following = new
         homes = new
         generation += 1
         fetching.removeAll()
+        lastAutoRefresh = .distantPast
+        store.noLimitsBefore.removeAll()
         watch()
+        let previous = store.usage
         store.reloadClaude()
+        // A saved reading still on screen after discovery must keep its dashes
+        for s in Service.allCases {
+            let same = previous[s] != nil && previous[s]?.updated == store.usage[s]?.updated
+            let keep = same ? checks[s] : nil
+            checks[s] = Checks(doubted: keep?.doubted, beforeCorrection: keep?.beforeCorrection)
+        }
         rescanCodex()
         render()
     }
@@ -62,6 +68,14 @@ extension AppDelegate {
     @objc func woke() { refreshIfEligible() }
 
     @objc func clockChanged() {
+        // The rings and the neutral minute count elapsed seconds, even across a correction of the wall clock
+        let now = Date(), steady = ContinuousClock.now
+        let shift = now.timeIntervalSince(clockReference.wall) - (steady - clockReference.steady) / .seconds(1)
+        clockReference = (now, steady)
+        checkingUntil.addTimeInterval(shift)
+        neutralUntil.addTimeInterval(shift)
+        for s in Service.allCases { checks[s, default: Checks()].clockChanged(at: now) }
+        lastAutoRefresh = .distantPast
         store.load()
         render()
         refreshIfEligible()
@@ -70,14 +84,20 @@ extension AppDelegate {
     @objc func reopened() {
         if store.visibleServices().isEmpty { neutralUntil = Date().addingTimeInterval(60) }
         render()
-        item.button?.performClick(nil)
+        item?.button?.performClick(nil)
     }
 
     // macOS says when the network goes and when it comes back: nothing to poll, and a check the moment it returns
     func networkChanged(_ up: Bool) {
-        guard offline == up else { return }
-        offline = !up
+        guard networkUp != up else { return }
+        let returning = offline
+        networkUp = up
         if up {
+            // While asleep we may have missed the very moment the numbers went stale
+            let now = Date()
+            for s in Service.allCases where returning && store.age(s, at: now) > staleAfter {
+                checks[s, default: Checks()].doubt(store.usage[s]?.updated)
+            }
             if eligible() { refreshAll() }
         } else {
             for service in checking { checked(service) }
@@ -91,17 +111,21 @@ extension AppDelegate {
         neutralUntil = Date().addingTimeInterval(60)
     }
 
-    var isChecking: Bool { !checking.isEmpty && !offline && Date() < checkingUntil }
-
-    func current(_ service: Service) -> Bool { isCurrent(age: store.age(service), offline: offline, failures: failures[service] ?? 0) }
+    func current(_ service: Service, at now: Date) -> Bool {
+        let reading = store.usage[service]?.updated
+        let current = (checks[service] ?? Checks()).current(reading: reading, age: store.age(service, at: now), offline: offline)
+        if !current { checks[service, default: Checks()].doubt(reading) }
+        return current
+    }
 
     // With the screen off or the Mac idle nobody looks at the bar
     func eligible() -> Bool {
-        !screensAsleep && CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) < 600
+        !screensAsleep && idleSeconds() < 600
     }
 
     func refreshIfEligible() {
-        guard eligible(), Date().timeIntervalSince(lastAutoRefresh) > 30 else { return }
+        // A clock moved back leaves the last time in the future: that is no reason to wait
+        guard eligible(), !(0...30).contains(Date().timeIntervalSince(lastAutoRefresh)) else { return }
         lastAutoRefresh = Date()
         refreshAll()
     }
@@ -110,7 +134,8 @@ extension AppDelegate {
     @objc func liveTick() {
         guard eligible() else { return }
         if Date() >= nextResolve { resolve() }
-        refresh { checkDue(age: store.age($0), sinceLast: Date().timeIntervalSince(lastLive[$0] ?? .distantPast), failures: failures[$0] ?? 0) }
+        let now = Date()
+        refresh { (checks[$0] ?? Checks()).due(age: store.age($0, at: now), at: now) }
     }
 
     @objc func refreshAll() { refresh { _ in true } }
@@ -121,28 +146,28 @@ extension AppDelegate {
     }
 
     func refresh(_ service: Service) {
-        guard let tools, !offline, !fetching.contains(service) else { return }
+        guard let tools, networkUp == true, !fetching.contains(service) else { return }
         // A tool that moved since I found it: I look for it again instead of failing forever
         if let exe = service == .codex ? tools.codex : tools.claude, !FileManager.default.isExecutableFile(atPath: exe) {
             resolve()
             return
         }
-        lastLive[service] = Date()
+        checks[service, default: Checks()].start(at: Date())
         fetching.insert(service)
         let fetch = service == .codex ? fetchCodexLive : fetchClaudeLive, current = generation
         fetch(tools) { live in
-            MainActor.assumeIsolated {
-                guard self.generation == current else { return }
-                self.fetching.remove(service)
-                switch live {
-                case .limits, .noLimits: self.failures[service] = nil
-                case .accountOnly, .failed: self.failures[service, default: 0] += 1
-                }
-                self.store.apply(live, to: service)
-                self.checked(service)
-                self.render()
-            }
+            MainActor.assumeIsolated { self.received(live, for: service, generation: current) }
         }
+    }
+
+    func received(_ live: Live, for service: Service, generation: Int) {
+        guard self.generation == generation else { return }
+        fetching.remove(service)
+        let settled = store.apply(live, to: service)
+        let usage = store.usage[service], now = Date()
+        checks[service, default: Checks()].finish(settled: settled, reading: usage?.updated, age: store.age(service, at: now), at: now)
+        checked(service)
+        render()
     }
 
     func rescanCodex() {
@@ -165,13 +190,17 @@ extension AppDelegate {
         }
     }
 
-    func watch() {
+    func stopWatching() {
         if let old = stream {
             FSEventStreamStop(old)
             FSEventStreamInvalidate(old)
             FSEventStreamRelease(old)
             stream = nil
         }
+    }
+
+    func watch() {
+        stopWatching()
         try? FileManager.default.createDirectory(atPath: claudeSessionsDir, withIntermediateDirectories: true)
         var ctx = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
                                        retain: nil, release: nil, copyDescription: nil)

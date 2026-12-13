@@ -1,9 +1,8 @@
 /* DESIGN ------------------------------------------------------------------
  * What the user sees, decided in one place: whether the item shows the services,
  * the rings or nothing, which readings are current, and the words for each case.
- * The bar, the menu and VoiceOver all read the same state, so they can never
- * disagree. Nothing here touches AppKit or the clock: the time is a parameter,
- * which keeps every decision testable.
+ * One instant drives visibility, percentages and the next wake-up, so a reset
+ * or a change of freshness cannot fall between the picture and its timer.
  * ------------------------------------------------------------------------- */
 
 import Foundation
@@ -28,16 +27,6 @@ func resetPhrase(until date: Date, from start: Date = Date(), locale: Locale = u
     String(format: L("resets in %@"), duration(date.timeIntervalSince(start), locale: locale))
 }
 
-/*
- * A percentage in the menu bar must be one the user can trust. A reading stays
- * while it is fresh, or while nothing says it went stale: it turns to dashes only
- * when it is over three minutes old and either two checks in a row have failed or
- * none can run for lack of network, so a single hiccup never flips it. The last
- * values and their age stay in the menu.
- */
-let staleAfter: TimeInterval = 180
-func isCurrent(age: TimeInterval, offline: Bool, failures: Int) -> Bool { age <= staleAfter || !(offline || failures >= 2) }
-
 // What the rings say when no service has numbers to show
 enum Neutral { case checking, offline, noData }
 
@@ -54,8 +43,8 @@ enum ItemState {
 }
 
 // The services with numbers to show, in the order of the bar
-func readings(_ usage: [Service: Usage], current: (Service) -> Bool) -> [Reading] {
-    Service.allCases.compactMap { s in usage[s].flatMap { $0.visible ? Reading(service: s, usage: $0, current: current(s)) : nil } }
+func readings(_ usage: [Service: Usage], at now: Date = Date(), current: (Service) -> Bool) -> [Reading] {
+    Service.allCases.compactMap { s in usage[s].flatMap { $0.visible(at: now) ? Reading(service: s, usage: $0, current: current(s)) : nil } }
 }
 
 // Rings while the first checks run and for the neutral minute after, nothing once that is over
@@ -66,13 +55,13 @@ func itemState(_ readings: [Reading], offline: Bool, checking: Bool, neutralShow
 }
 
 // The bar is redrawn only when what you see changes, a bar going from empty to a hair included
-func barSignature(_ state: ItemState) -> String {
+func barSignature(_ state: ItemState, at now: Date = Date()) -> String {
     switch state {
     case .hidden: return ""
     case .neutral: return "neutral"
     case let .services(readings):
         return readings.map { r in
-            r.service.rawValue + (r.current ? [r.usage.session, r.usage.weekly].map { pct($0) + (($0?.used ?? 0) > 0 ? "+" : "") }.joined() : "-")
+            r.service.rawValue + (r.current ? [r.usage.session, r.usage.weekly].map { pct($0, at: now) + (($0?.used(at: now) ?? 0) > 0 ? "+" : "") }.joined() : "-")
         }.joined()
     }
 }
@@ -106,17 +95,30 @@ func spoken(_ state: ItemState, now: Date = Date()) -> String {
     case let .neutral(kind): return spoken(kind)
     case let .services(readings):
         return readings.map { r in
-            r.current ? "\(r.service.name): \(L("5-hour limit")) \(pct(r.usage.session)), \(L("Weekly")) \(pct(r.usage.weekly))"
+            r.current ? "\(r.service.name): \(L("5-hour limit")) \(pct(r.usage.session, at: now)), \(L("Weekly")) \(pct(r.usage.weekly, at: now))"
                       : "\(r.service.name): \(L("Not available")), \(staleness(r.usage, now: now))"
         }.joined(separator: ". ")
     }
 }
 
-// The one wake-up the item needs: a reset, the end of the start or of the neutral minute, or a watched reading turning stale
-func nextRender(after now: Date, usage: [Service: Usage], neutralUntil: Date, checkingUntil: Date?, watched: [Service]) -> Date? {
+/*
+ * The one wake-up the item needs: a reset, the end of the start or of the neutral
+ * minute, a watched reading turning stale, or the next minute in the age of a
+ * reading shown as dashes, so what VoiceOver reads keeps up with the menu.
+ */
+func nextRender(after now: Date, usage: [Service: Usage], neutralUntil: Date, checkingUntil: Date?,
+                watched: [Service], dashed: [Service] = []) -> Date? {
     var next = usage.values.flatMap(\.limits).compactMap(\.resets).filter { $0 > now }
     if neutralUntil > now { next.append(neutralUntil) }
     if let checkingUntil, checkingUntil > now { next.append(checkingUntil) }
-    for s in watched { if let stale = usage[s]?.updated?.addingTimeInterval(staleAfter), stale > now { next.append(stale) } }
+    // At exactly three minutes the reading is still current, so wake just past that boundary
+    for s in watched {
+        if let stale = usage[s]?.updated?.addingTimeInterval(staleAfter), stale >= now { next.append(stale.addingTimeInterval(1)) }
+    }
+    for s in dashed {
+        guard let updated = usage[s]?.updated else { continue }
+        let minutes = max(0, (now.timeIntervalSince(updated) / 60).rounded(.down))
+        next.append(updated.addingTimeInterval((minutes + 1) * 60))
+    }
     return next.min()
 }

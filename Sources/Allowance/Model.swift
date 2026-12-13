@@ -29,8 +29,8 @@ func number(_ any: Any?) -> NSNumber? {
 struct Limit {
     let percent: Double
     let resets: Date?
-    var expired: Bool { resets.map { $0 <= Date() } ?? false }
-    var used: Double { expired ? 0 : percent }
+    func expired(at now: Date) -> Bool { resets.map { $0 <= now } ?? false }
+    func used(at now: Date) -> Double { expired(at: now) ? 0 : percent }
 
     // A damaged file must never reach Int(): out of range values count as missing
     init?(_ any: Any?) {
@@ -55,7 +55,7 @@ struct Usage {
     }
 
     var limits: [Limit] { [session, weekly].compactMap { $0 } }
-    var visible: Bool { limits.contains { !$0.expired } }
+    func visible(at now: Date) -> Bool { limits.contains { !$0.expired(at: now) } }
 }
 
 // The account is an opaque identifier, never a token: it only tells me whether it changed

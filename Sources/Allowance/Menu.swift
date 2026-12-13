@@ -9,7 +9,8 @@ import Cocoa
 extension AppDelegate: NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
         menuOpen = true
-        refresh { store.age($0) > 15 }
+        let now = Date()
+        refresh { (checks[$0] ?? Checks()).dueOnOpen(age: store.age($0, at: now), at: now) }
         // While the menu stays open, ages and reset times move with the clock
         let t = Timer(timeInterval: 60, repeats: true) { _ in MainActor.assumeIsolated { self.updateOpenMenu() } }
         RunLoop.main.add(t, forMode: .common)
@@ -28,7 +29,7 @@ extension AppDelegate: NSMenuDelegate {
         menu.removeAllItems()
         rows = [:]
         notes = [:]
-        let state = state(neutralShown: true)
+        let now = Date(), state = state(at: now, neutralShown: true)
         menuComposition = menuShape(state, offline: offline)
         func header(_ text: String) {
             menu.addItem(textRow(str(text, .systemFont(ofSize: 11, weight: .semibold), .secondaryLabelColor), top: 5, bottom: 3).item)
@@ -60,8 +61,8 @@ extension AppDelegate: NSMenuDelegate {
             for (i, r) in readings.enumerated() {
                 if i > 0 { menu.addItem(.separator()) }
                 header(r.service.name)
-                if !r.current { notes[r.service] = note(staleness(r.usage)) }
-                let session = textRow(info("5-hour limit", r.usage.session)), weekly = textRow(info("Weekly", r.usage.weekly))
+                if !r.current { notes[r.service] = note(staleness(r.usage, now: now)) }
+                let session = textRow(info("5-hour limit", r.usage.session, at: now)), weekly = textRow(info("Weekly", r.usage.weekly, at: now))
                 menu.addItem(session.item)
                 menu.addItem(weekly.item)
                 rows[r.service] = (session.label, weekly.label)
@@ -82,22 +83,22 @@ extension AppDelegate: NSMenuDelegate {
     }
 
     // Rebuilding the open menu left a blank gap under "Quit": I only change the texts, and only while the shape is the same
-    func updateOpenMenu() {
-        guard menuOpen, menuShape(state(neutralShown: true), offline: offline) == menuComposition else { return }
+    func updateOpenMenu(at now: Date = Date()) {
+        guard menuOpen, menuShape(state(at: now, neutralShown: true), offline: offline) == menuComposition else { return }
         for (service, r) in rows {
             guard let u = store.usage[service] else { continue }
-            r.session.attributedStringValue = info("5-hour limit", u.session)
-            r.weekly.attributedStringValue = info("Weekly", u.weekly)
+            r.session.attributedStringValue = info("5-hour limit", u.session, at: now)
+            r.weekly.attributedStringValue = info("Weekly", u.weekly, at: now)
         }
         for (service, label) in notes {
             guard let u = store.usage[service] else { continue }
-            label.attributedStringValue = str(staleness(u), .systemFont(ofSize: 11), .secondaryLabelColor)
+            label.attributedStringValue = str(staleness(u, now: now), .systemFont(ofSize: 11), .secondaryLabelColor)
         }
     }
 
-    func info(_ label: String, _ l: Limit?) -> NSAttributedString {
-        var text = "\(L(label)): \(pct(l))"
-        if let r = l?.resets, r > Date() { text += " (\(resetPhrase(until: r)))" }
+    func info(_ label: String, _ l: Limit?, at now: Date) -> NSAttributedString {
+        var text = "\(L(label)): \(pct(l, at: now))"
+        if let r = l?.resets, r > now { text += " (\(resetPhrase(until: r, from: now)))" }
         return str(text, rowFont)
     }
 

@@ -24,13 +24,13 @@ final class Store {
     }
 
     // A clock moved backwards can leave future dated readings: they count as stale, not as fresh
-    func age(_ service: Service) -> TimeInterval {
+    func age(_ service: Service, at now: Date = Date()) -> TimeInterval {
         guard let t = usage[service]?.updated else { return .infinity }
-        let a = Date().timeIntervalSince(t)
+        let a = now.timeIntervalSince(t)
         return a < -300 ? .infinity : a
     }
 
-    func visibleServices() -> [Service] { Service.allCases.filter { usage[$0]?.visible ?? false } }
+    func visibleServices(at now: Date = Date()) -> [Service] { Service.allCases.filter { usage[$0]?.visible(at: now) ?? false } }
 
     func cutoff(_ service: Service) -> Double { readJSON(path(service))?["accountSince"] as? Double ?? 0 }
 
@@ -114,7 +114,9 @@ final class Store {
         }
     }
 
-    func apply(_ live: Live, to service: Service) {
+    // Only new numbers or a decision that hides the service settle a check. An already empty bar proves neither
+    @discardableResult
+    func apply(_ live: Live, to service: Service) -> Bool {
         let stored = readJSON(path(service))
         let storedAccount = stored?["account"] as? String
         // Only a known account replaced or signed out is a change, so the first run keeps its sessions
@@ -130,20 +132,21 @@ final class Store {
         let before = noLimitsBefore.removeValue(forKey: service)
         switch live {
         case .failed:
-            return
+            return false
         case let .limits(data, account):
             var data = data
             if let account { data["account"] = account }
             data["accountSince"] = since(account)
             data["observed"] = now()
             save(data, as: service)
+            return true
         case let .noLimits(account):
             // A provider can misreport once: I hide on the second report in a row, or at once when signed out or the account changed
             noLimitsBefore[service] = account
-            guard account == nil || changed(account) || account == before else { return }
+            guard account == nil || changed(account) || account == before else { return false }
             save(empty(account), as: service)
         case let .accountOnly(account):
-            guard account != storedAccount else { return }
+            guard account != storedAccount else { return false }
             // A switch drops the old numbers until the new account's arrive; a first account is only remembered
             if changed(account) {
                 save(empty(account), as: service)
@@ -151,8 +154,10 @@ final class Store {
                 var data = stored ?? [:]
                 data["account"] = account
                 save(data, as: service)
+                return false
             }
         }
+        return usage[service]?.visible(at: Date()) != true
     }
 
     func storeCodex(_ json: [String: Any], from file: String) {

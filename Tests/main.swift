@@ -149,19 +149,20 @@ let delegateMethods = [#selector(NSMenuDelegate.menuNeedsUpdate(_:)), #selector(
                        #selector(NSMenuDelegate.menuDidClose(_:)),
                        #selector(NSApplicationDelegate.applicationShouldHandleReopen(_:hasVisibleWindows:))]
 check(delegateMethods.allSatisfy { AppDelegate.instancesRespond(to: $0) }, "the delegate methods in every file still reach AppKit")
-check(isCurrent(age: 100, offline: true, failures: 2), "a reading under three minutes old stays, whatever happens")
-check(isCurrent(age: 180, offline: true, failures: 2) && !isCurrent(age: 180.5, offline: true, failures: 0),
+let failedTwice = Checks(failures: 2)
+check(failedTwice.current(reading: nil, age: 100, offline: true), "a reading under three minutes old stays, whatever happens")
+check(failedTwice.current(reading: nil, age: 180, offline: true) && !Checks().current(reading: nil, age: 180.5, offline: true),
       "three minutes exactly is still current, a moment more is not")
 let oneExpired = Usage(["session": ["used_percentage": 50, "resets_at": t0 - 10], "weekly": ["used_percentage": 30, "resets_at": t0 + 86400]])
-check(oneExpired.visible && pct(oneExpired.session) == "0%" && pct(oneExpired.weekly) == "30%",
+check(oneExpired.visible(at: Date()) && pct(oneExpired.session) == "0%" && pct(oneExpired.weekly) == "30%",
       "an expired window reads 0% while the other keeps its value")
 let bothExpired = Usage(["session": ["used_percentage": 50, "resets_at": t0 - 10], "weekly": ["used_percentage": 30, "resets_at": t0 - 10]])
-check(!bothExpired.visible, "with every window expired the service hides")
+check(!bothExpired.visible(at: Date()), "with every window expired the service hides")
 let weekMissing = Usage(["session": ["used_percentage": 0, "resets_at": t0 + 3600]])
-check(weekMissing.visible && pct(weekMissing.session) == "0%" && pct(weekMissing.weekly) == "–", "a zero reads 0%, a missing window reads as a dash")
-check(isCurrent(age: 3600, offline: false, failures: 0) && isCurrent(age: .infinity, offline: false, failures: 0),
+check(weekMissing.visible(at: Date()) && pct(weekMissing.session) == "0%" && pct(weekMissing.weekly) == "–", "a zero reads 0%, a missing window reads as a dash")
+check(Checks().current(reading: nil, age: 3600, offline: false) && Checks().current(reading: nil, age: .infinity, offline: false),
       "an old reading stays until a check fails or cannot run: a Mac left idle shows no dashes")
-check(!isCurrent(age: 400, offline: true, failures: 0) && !isCurrent(age: 400, offline: false, failures: 2),
+check(!Checks().current(reading: nil, age: 400, offline: true) && !failedTwice.current(reading: nil, age: 400, offline: false),
       "old, and two checks in a row failed or the network is gone: it turns to dashes")
 check(duration(14 * 60 + 20, locale: english) == "14m" && duration(3 * 3600 + 5 * 60, locale: english) == "3h 5m",
       "the age of a reading reads like the reset times")
@@ -219,28 +220,114 @@ check(spoken(.neutral(.checking)) == "Checking usage limits…" && spoken(.neutr
 
 let soon = [Service.claude: Usage(["session": ["used_percentage": 10, "resets_at": t0 + 600], "weekly": ["used_percentage": 10, "resets_at": t0 - 10],
                                    "updated": t0 - 100])]
-func wake(_ usage: [Service: Usage], neutral: Double = -1, checking: Double? = nil, watched: [Service] = []) -> Double? {
+func wake(_ usage: [Service: Usage], neutral: Double = -1, checking: Double? = nil, watched: [Service] = [], dashed: [Service] = []) -> Double? {
     nextRender(after: at, usage: usage, neutralUntil: at.addingTimeInterval(neutral),
-               checkingUntil: checking.map { at.addingTimeInterval($0) }, watched: watched)?.timeIntervalSince(at).rounded()
+               checkingUntil: checking.map { at.addingTimeInterval($0) }, watched: watched, dashed: dashed)?.timeIntervalSince(at).rounded()
 }
 check(wake(soon) == 600, "the item wakes at the next reset, an expired one ignored")
-check(wake(soon, watched: [.claude]) == 80 && wake(soon, watched: [.codex]) == 600,
+check(wake(soon, watched: [.claude]) == 81 && wake(soon, watched: [.codex]) == 600,
       "a reading turning stale wakes the item only while its service is watched")
 check(wake(soon, neutral: 60, checking: 30, watched: [.claude]) == 30 && wake(soon, neutral: 60) == 60,
       "the end of the start or of the neutral minute wakes the item when it comes first")
 check(wake([.claude: bothExpired], neutral: -5, checking: -1, watched: [.claude]) == nil, "nothing in the past wakes the item")
+let longStale = [Service.codex: Usage(["session": ["used_percentage": 3, "resets_at": t0 + 7200], "updated": t0 - 200])]
+check(wake(longStale, dashed: [.codex]) == 40 && wake(longStale) == 7200,
+      "a reading shown as dashes wakes the item at the next minute of its age, so VoiceOver hears it grow")
+check(wake([.codex: reading(1, 2, updated: t0 - 180)], watched: [.codex]) == 1,
+      "at exactly three minutes a current reading still has a wake-up for dashes")
+check(wake([.codex: reading(1, 2, updated: t0 + 100)], dashed: [.codex]) == 160,
+      "after a rollback past the observation VoiceOver still wakes when its age starts advancing")
 
-check(!checkDue(age: 119, sinceLast: 300, failures: 0) && checkDue(age: 120, sinceLast: 300, failures: 0),
-      "a service is asked again when its numbers turn two minutes old")
-check(!checkDue(age: 30, sinceLast: 599, failures: 0) && checkDue(age: 30, sinceLast: 600, failures: 0),
+// The checks of one service, second by second from numbers taken at `at`
+func moment(_ s: Double) -> Date { at.addingTimeInterval(s) }
+var c = Checks()
+check(c.due(age: 30, at: moment(30)), "a service never checked is asked at once")
+c.start(at: moment(-1))
+c.finish(settled: true, reading: moment(0), age: 0, at: moment(0))
+check(!c.due(age: 119, at: moment(119)) && c.due(age: 120, at: moment(120)), "a service is asked again when its numbers turn two minutes old")
+check(!c.due(age: 30, at: moment(598)) && c.due(age: 30, at: moment(599)),
       "fresh numbers from the files skip the check, but every ten minutes it runs anyway, for an account switch")
-check(!checkDue(age: 150, sinceLast: 59, failures: 1) && checkDue(age: 185, sinceLast: 60, failures: 1),
-      "a minute after a first failed check it is asked again, even with the numbers past three minutes")
-check(!checkDue(age: 245, sinceLast: 60, failures: 2) && checkDue(age: 305, sinceLast: 120, failures: 2),
+// Asked at two minutes and failed: the numbers stay, and one more try comes a minute after the answer
+c.start(at: moment(120))
+c.finish(settled: false, reading: moment(0), age: 121.5, at: moment(121.5))
+check(c.current(reading: moment(0), age: 121.5, offline: false) && c.current(reading: moment(0), age: 181, offline: false),
+      "one failed check on fresh numbers shows no dashes, even once they pass three minutes")
+check(!c.due(age: 181, at: moment(181)) && c.due(age: 181.5, at: moment(181.5)), "a minute after the answer of a first failed check it is asked again")
+c.start(at: moment(181.5))
+c.finish(settled: false, reading: moment(0), age: 183, at: moment(183))
+check(!c.current(reading: moment(0), age: 183, offline: false), "the second failure in a row turns numbers over three minutes old to dashes")
+check(!c.due(age: 302, at: moment(302)) && c.due(age: 303, at: moment(303)),
       "after a second failure the checks go back to every two minutes, so a lasting breakage never doubles them")
-// The whole sequence: asked at two minutes and failed, asked again a minute later and failed again
-check(isCurrent(age: 185, offline: false, failures: 1) && !isCurrent(age: 185, offline: false, failures: 2),
-      "one failed check shows no dashes, even past three minutes; the second in a row does")
+c.start(at: moment(303))
+c.finish(settled: true, reading: moment(304), age: 0, at: moment(304))
+check(c.current(reading: moment(304), age: 0, offline: false) && c.failures == 0, "new numbers end the dashes and the count")
+
+// Offline the numbers turn to dashes at three minutes; back online they stay so until new ones arrive
+var n = Checks()
+n.start(at: moment(-1))
+n.finish(settled: true, reading: moment(0), age: 0, at: moment(0))
+check(n.current(reading: moment(0), age: 180, offline: true) && !n.current(reading: moment(0), age: 181, offline: true),
+      "offline, numbers turn to dashes once past three minutes")
+n.doubt(moment(0))
+check(!n.current(reading: moment(0), age: 400, offline: false), "the network coming back is not enough: the dashes wait for new numbers")
+check(n.current(reading: moment(401.5), age: 0, offline: false), "the first new numbers end the dashes")
+var stillFailing = n
+stillFailing.start(at: moment(400))
+stillFailing.finish(settled: false, reading: moment(0), age: 401.5, at: moment(401.5))
+check(!stillFailing.current(reading: moment(0), age: 401.5, offline: false), "back online with a failed check, the dashes stay")
+
+// Numbers already old when a check fails give way to dashes at once: the second try is a grace only for fresh ones
+var w = Checks()
+w.start(at: moment(-3601))
+w.finish(settled: true, reading: moment(-3600), age: 0, at: moment(-3600))
+check(w.current(reading: moment(-3600), age: 3600, offline: false) && w.due(age: 3600, at: moment(0)),
+      "a Mac left idle keeps its last numbers, and checks them as soon as it is used again")
+w.start(at: moment(0))
+w.finish(settled: false, reading: moment(-3600), age: 3601.5, at: moment(1.5))
+check(!w.current(reading: moment(-3600), age: 3601.5, offline: false) && w.failures == 1,
+      "a failed check on numbers over three minutes old shows dashes at once")
+var exact = Checks(), past = Checks()
+exact.finish(settled: false, reading: at, age: 180, at: moment(180))
+past.finish(settled: false, reading: at, age: 180.1, at: moment(180.1))
+check(exact.current(reading: at, age: 181, offline: false) && !past.current(reading: at, age: 181, offline: false),
+      "the first failure gets a grace period at exactly three minutes and none a moment later")
+
+var ahead = Checks()
+ahead.start(at: moment(3600))
+check(ahead.due(age: 0, at: moment(0)), "a check dated in the future, after the clock moved back, does not stop the next ones")
+ahead.start(at: moment(0))
+ahead.finish(settled: false, reading: at, age: 30, at: moment(30))
+check(ahead.due(age: 150, at: moment(15)), "even a clock correction within the last check makes the next one due")
+ahead.doubt(moment(-200))
+ahead.clockChanged()
+check(ahead.started == nil && ahead.answered == nil && !ahead.current(reading: moment(-200), age: 170, offline: false),
+      "a clock correction clears the check times without restoring a doubted reading")
+ahead.clockChanged(at: moment(-300))
+ahead.doubt(moment(-200))
+check(!ahead.current(reading: moment(-200), age: -100, offline: false)
+      && !ahead.current(reading: moment(-310), age: 10, offline: false)
+      && ahead.current(reading: moment(-299), age: 0, offline: false),
+      "a rollback past a doubted reading lets a new observation on the corrected clock recover")
+ahead.clockChanged(at: moment(-310))
+check(!ahead.current(reading: moment(-200), age: -110, offline: false), "a second clock correction still remembers the original reading")
+var missingTime = Checks()
+missingTime.finish(settled: false, reading: nil, age: .infinity, at: at)
+check(!missingTime.current(reading: nil, age: .infinity, offline: false) && missingTime.current(reading: at, age: 0, offline: false),
+      "an undated reading is old on the first failure and a dated reading can replace it")
+var early = Checks()
+early.start(at: moment(20))
+early.finish(settled: false, reading: at, age: 22, at: moment(22))
+check(!early.due(age: 82, at: moment(82)) && early.due(age: 120, at: moment(120)),
+      "even after a menu failure a retry waits for the numbers to turn two minutes old")
+early.start(at: moment(120))
+early.clockChanged(at: moment(123))
+early.finish(settled: true, reading: moment(125), age: 0, at: moment(125))
+check(!early.due(age: 0, at: moment(126)) && early.due(age: 0, at: moment(725)),
+      "an answer in flight across a clock change starts a new ten minute interval")
+var opened = Checks()
+opened.start(at: moment(0))
+check(!opened.dueOnOpen(age: 20, at: moment(14)) && opened.dueOnOpen(age: 20, at: moment(15)) && !opened.dueOnOpen(age: 15, at: moment(60)),
+      "opening the menu asks for numbers over 15 seconds old, at most once every 15 seconds")
 
 // MARK: - Claude account
 
@@ -552,12 +639,14 @@ check(store.usage[.claude]?.session?.percent == 3, "a session started before the
 // A session of the same account, older than the reports, still holds numbers
 session("b-running", 40, 50, observed: now() - 5, started: now())
 store.apply(.noLimits(account: "B"), to: .claude)
-check(store.usage[.claude]?.visible == true, "first report without limits: still visible")
+check(store.usage[.claude]?.visible(at: Date()) == true, "first report without limits: still visible")
 store.apply(.noLimits(account: "B"), to: .claude)
-check(store.usage[.claude]?.visible == false, "second report without limits: hidden, the account's older snapshots included")
+check(store.usage[.claude]?.visible(at: Date()) == false, "second report without limits: hidden, the account's older snapshots included")
+let hiddenAt = store.usage[.claude]?.updated
 writeJSON(["session": [:] as [String: Any], "observed": now() + 1, "started": now()], to: claudeSessionsDir + "/empty-window.json")
 store.reloadClaude()
-check(store.usage[.claude]?.visible == false, "a malformed snapshot cannot uncover numbers from before the service hid")
+check(store.usage[.claude]?.visible(at: Date()) == false && store.usage[.claude]?.updated == hiddenAt,
+      "a malformed snapshot cannot outrank the observation that hid the service")
 try! fm.removeItem(atPath: claudeSessionsDir + "/empty-window.json")
 session("partial", 7, nil, observed: now() + 2, started: now())
 store.reloadClaude()
@@ -565,9 +654,9 @@ check(store.usage[.claude]?.session?.percent == 7 && store.usage[.claude]?.weekl
       "a new session cannot bring back the weekly number from before the service hid")
 try! fm.removeItem(atPath: claudeSessionsDir + "/partial.json")
 store.apply(.limits(windows(5, 6).merging(["updated": now()]) { $1 }, account: "B"), to: .claude)
-check(store.usage[.claude]?.visible == true, "limits again: shown again")
+check(store.usage[.claude]?.visible(at: Date()) == true, "limits again: shown again")
 store.apply(.noLimits(account: nil), to: .claude)
-check(store.usage[.claude]?.visible == false, "signed out: hidden at once")
+check(store.usage[.claude]?.visible(at: Date()) == false, "signed out: hidden at once")
 session("after-signout", 7, 8, observed: now() + 100, started: now() + 1)
 store.reloadClaude()
 // Limits can only reach a session that is signed in, so a snapshot newer than the sign out means a new sign in
@@ -594,20 +683,20 @@ check(store.usage[.codex]?.session?.percent == 8, "a small clock difference stil
 
 store.save(windows(1, 2).merging(["updated": now()]) { $1 }, as: .codex)
 store.apply(.noLimits(account: "Y"), to: .codex)
-check(store.usage[.codex]?.visible == true, "numbers from the logs only, then one report without limits: still visible")
+check(store.usage[.codex]?.visible(at: Date()) == true, "numbers from the logs only, then one report without limits: still visible")
 store.apply(.noLimits(account: "Y"), to: .codex)
-check(store.usage[.codex]?.visible == false && store.cutoff(.codex) == 0, "second report: hidden, and the first account seen sets no cutoff")
+check(store.usage[.codex]?.visible(at: Date()) == false && store.cutoff(.codex) == 0, "second report: hidden, and the first account seen sets no cutoff")
 store.apply(.limits(windows(3, 4).merging(["updated": now()]) { $1 }, account: "Y"), to: .codex)
 store.apply(.noLimits(account: "Y"), to: .codex)
 store.apply(.failed, to: .codex)
 store.apply(.noLimits(account: "Y"), to: .codex)
-check(store.usage[.codex]?.visible == true, "a failure between two reports without limits starts the count over")
+check(store.usage[.codex]?.visible(at: Date()) == true, "a failure between two reports without limits starts the count over")
 store.apply(.accountOnly("Y"), to: .codex)
 store.apply(.noLimits(account: "Y"), to: .codex)
-check(store.usage[.codex]?.visible == true, "an account read without numbers also starts the count over")
+check(store.usage[.codex]?.visible(at: Date()) == true, "an account read without numbers also starts the count over")
 store.apply(.limits(windows(3, 4).merging(["updated": now()]) { $1 }, account: "Y"), to: .codex)
 store.apply(.noLimits(account: "Z"), to: .codex)
-check(store.usage[.codex]?.visible == false && store.cutoff(.codex) > 0, "another account without limits: hidden at once, with a cutoff")
+check(store.usage[.codex]?.visible(at: Date()) == false && store.cutoff(.codex) > 0, "another account without limits: hidden at once, with a cutoff")
 var hiddenRecord = readJSON(store.path(.codex))!
 hiddenRecord["accountSince"] = t0 - 1000
 writeJSON(hiddenRecord, to: store.path(.codex))
@@ -624,7 +713,7 @@ check(store.usage[.claude]?.session?.percent == 12 && readJSON(store.path(.claud
 store.apply(.accountOnly("C"), to: .claude)
 check(store.usage[.claude]?.session?.percent == 12, "live check off: the same account changes nothing")
 store.apply(.accountOnly("D"), to: .claude)
-check(store.usage[.claude]?.visible == false && store.cutoff(.claude) > 0, "live check off: an account switch still drops the old numbers")
+check(store.usage[.claude]?.visible(at: Date()) == false && store.cutoff(.claude) > 0, "live check off: an account switch still drops the old numbers")
 session("live-off-new", 5, 6, observed: now() + 50, started: now() + 1)
 store.reloadClaude()
 check(store.usage[.claude]?.session?.percent == 5, "live check off: sessions of the new account show up")
@@ -855,6 +944,157 @@ writeJSON(["session": ["used_percentage": 30.0, "resets_at": t0 + 3600], "update
 store.reloadClaude()
 check(store.usage[.claude]?.session?.percent == 30 && store.age(.claude) > 590 && store.age(.claude) < 610,
       "a status line run alone does not make old numbers fresh: their age is when they were seen")
+
+// MARK: - From a check to the item
+
+// No application or status item is launched. Only the files in the test home and the synchronous answers of missing tools are used
+MainActor.assumeIsolated {
+    let app = AppDelegate()
+    app.idleSeconds = { 0 }
+    defer { app.resetTimer?.invalidate() }
+    let end = app.checkingUntil
+    app.redraw(at: end.addingTimeInterval(-1))
+    check(kind(app.state(at: end.addingTimeInterval(-1))) == "checking" && app.resetTimer?.fireDate == end
+          && app.resetTimer?.tolerance == 2, "the first checks have a short timer even when discovery stalls")
+    app.checked(.codex)
+    app.redraw(at: end)
+    app.checked(.claude)
+    check(kind(app.state(at: end)) == "noData" && app.resetTimer?.fireDate == end.addingTimeInterval(60)
+          && app.neutralUntil == end.addingTimeInterval(60), "the last answer after the timeout cannot restart the neutral minute")
+    app.redraw(at: end.addingTimeInterval(60))
+    check(kind(app.state(at: end.addingTimeInterval(60))) == "hidden" && app.resetTimer == nil,
+          "the item hides at the end of the neutral minute without another wake-up")
+
+    let first = moment(600)
+    app.store.usage[.codex] = reading(6, 8, updated: first.timeIntervalSince1970)
+    app.networkUp = false
+    app.redraw(at: moment(780))
+    check(app.lastDrawn == "codex6%+8%+" && app.resetTimer?.fireDate == moment(781),
+          "the picture and the next wake-up agree at exactly three minutes")
+    app.redraw(at: moment(781))
+    check(app.lastDrawn == "codex-" && app.resetTimer?.fireDate == moment(840),
+          "dashes wake VoiceOver at the next minute of the reading")
+    app.redraw(at: moment(840))
+    check(app.resetTimer?.fireDate == moment(900), "at the minute itself the next minute is scheduled")
+    app.networkUp = true
+    app.redraw(at: moment(700))
+    check(app.lastDrawn == "codex-", "a clock change cannot restore the numbers behind dashes")
+    app.store.usage[.codex] = reading(6, 8, updated: moment(701).timeIntervalSince1970)
+    app.redraw(at: moment(701))
+    check(app.lastDrawn == "codex6%+8%+", "a new file observation ends the dashes without a live reply")
+    app.redraw(at: moment(3600))
+    check(app.lastDrawn == "codex0%8%+" && spoken(app.state(at: moment(3600)), now: moment(3600)).contains("0%")
+          && app.resetTimer?.fireDate == moment(86400), "the bar and VoiceOver use the same reset instant")
+    app.redraw(at: moment(86400))
+    check(app.lastDrawn.isEmpty, "expiration of the final window hides the service at the render time")
+}
+
+MainActor.assumeIsolated {
+    let app = AppDelegate()
+    app.idleSeconds = { 0 }
+    defer { app.resetTimer?.invalidate() }
+    app.store.usage[.codex] = reading(2, 4, updated: now() - 181)
+    app.networkChanged(true)
+    check(app.lastDrawn == "codex2%+4%+", "the initial online path is not a reconnection")
+    app.store.usage[.codex] = reading(2, 4)
+    app.fetching.insert(.codex)
+    app.networkChanged(false)
+    app.networkChanged(true)
+    check(app.lastDrawn == "codex2%+4%+", "a short interruption on fresh numbers does not start dashes")
+    app.networkChanged(false)
+    app.store.usage[.codex] = reading(2, 4, updated: now() - 181)
+    app.networkChanged(true)
+    app.received(.failed, for: .codex, generation: app.generation)
+    check(app.lastDrawn == "codex-" && app.checks[.codex]?.failures == 1, "an outstanding request failing after reconnection cannot lift dashes")
+}
+
+MainActor.assumeIsolated {
+    let app = AppDelegate()
+    app.idleSeconds = { 0 }
+    defer { app.resetTimer?.invalidate() }
+    app.tools = Tools()
+    app.refreshAll()
+    check(app.checks.isEmpty, "discovery cannot launch a check until the first network path arrives")
+    app.networkChanged(false)
+    check(app.checking.isEmpty && kind(app.state(at: Date())) == "offline", "starting offline ends the wait for answers")
+    app.screensSlept()
+    app.store.usage[.codex] = reading(3, 5, updated: now() - 181)
+    app.networkChanged(true)
+    check(app.lastDrawn == "codex-" && app.checks[.codex]?.started == nil,
+          "reconnection in sleep remembers numbers that went stale without a render")
+    app.fetching.insert(.claude)
+    app.screensWoke()
+    check(app.lastDrawn == "codex-" && app.checks[.codex]?.failures == 1, "a failed wake check keeps the dashes")
+    app.woke()
+    check(app.checks[.codex]?.failures == 1, "the second wake notification does not check twice")
+    app.lastAutoRefresh = Date().addingTimeInterval(10)
+    app.woke()
+    check(app.checks[.codex]?.failures == 2, "a wake time in the future cannot prevent a refresh")
+    app.screensSlept()
+    app.clockReference.wall.addTimeInterval(3600)
+    app.neutralUntil = Date().addingTimeInterval(3650)
+    app.checkingUntil = Date().addingTimeInterval(3620)
+    app.clockChanged()
+    check((15...21).contains(app.checkingUntil.timeIntervalSinceNow) && (45...51).contains(app.neutralUntil.timeIntervalSinceNow),
+          "a clock correction preserves the time left on the rings and the neutral minute")
+    check(app.checks[.codex]?.started == nil && app.checks[.codex]?.answered == nil && app.lastAutoRefresh == .distantPast,
+          "a clock correction clears both schedules even in sleep")
+}
+
+MainActor.assumeIsolated {
+    let app = AppDelegate()
+    app.idleSeconds = { 0 }
+    defer { app.resetTimer?.invalidate(); app.stopWatching(); homes = Homes() }
+    let old = Tools(homes: Homes(codex: home + "/one"))
+    let new = Tools(homes: Homes(claude: moved, codex: home + "/two"))
+    app.networkChanged(true)
+    app.resolved(old)
+    check(app.checks[.codex]?.failures == 1, "an immediate failure on first discovery counts once")
+    app.stopWatching()
+    try! fm.moveItem(atPath: claudeSessionsDir, toPath: home + "/old-snapshots")
+    app.resolved(old)
+    check(fm.fileExists(atPath: claudeSessionsDir) && app.checks[.codex]?.failures == 1,
+          "the next discovery retries an absent watch without repeating the checks")
+    app.store.save(windows(5, 6).merging(["updated": now() - 300, "account": "A"]) { $1 }, as: .codex)
+    let previous = app.generation
+    app.received(.failed, for: .codex, generation: previous)
+    app.received(.noLimits(account: "A"), for: .codex, generation: previous)
+    check(app.checks[.codex]?.failures == 3 && app.lastDrawn == "codex-",
+          "a single report without limits cannot undo two failed checks")
+    app.fetching.insert(.codex)
+    app.screensSlept()
+    app.lastAutoRefresh = Date()
+    app.resolved(new)
+    check(app.checks[.codex]?.started == nil && app.checks[.codex]?.answered == nil && app.checks[.codex]?.failures == 0
+          && app.fetching.isEmpty && app.store.noLimitsBefore.isEmpty && app.lastAutoRefresh == .distantPast && app.lastDrawn == "codex-",
+          "switching folders forgets the old checks but cannot revive the very same saved numbers")
+    app.received(.noLimits(account: nil), for: .codex, generation: previous)
+    check(app.lastDrawn == "codex-" && app.store.usage[.codex]?.session?.percent == 5,
+          "a reply for the previous configuration cannot sign out the new one")
+    try? fm.removeItem(atPath: app.store.path(.claude))
+    writeJSON(["config": workHome, "started": t0 - 500, "observed": t0 - 300, "session": ["used_percentage": 42]],
+              to: claudeSessionsDir + "/work.json")
+    app.store.reloadClaude()
+    app.screensWoke()
+    check(app.checks[.claude]?.doubted != nil, "an account without a live check leaves old file numbers unconfirmed")
+    app.resolved(old)
+    check(app.checks[.codex]?.failures == 1 && app.checks[.codex]?.started != nil,
+          "changing folders while awake starts a check immediately")
+    check(app.checks[.claude]?.doubted == nil, "doubt from another configuration cannot attach to a different reading")
+    let current = app.generation
+    app.received(.noLimits(account: "A"), for: .codex, generation: current)
+    app.received(.noLimits(account: "A"), for: .codex, generation: current)
+    check(app.checks[.codex]?.failures == 0 && app.store.usage[.codex]?.visible(at: Date()) == false,
+          "the confirmation that hides a service ends the failures")
+    app.received(.accountOnly("A"), for: .codex, generation: current)
+    app.received(.noLimits(account: "A"), for: .codex, generation: current)
+    check(app.checks[.codex]?.failures == 2, "neither an account alone nor an unconfirmed reply settles a check just because the bar was empty")
+    app.received(.accountOnly("B"), for: .codex, generation: current)
+    check(app.checks[.codex]?.failures == 0, "an account switch ends the previous account's failures")
+    app.received(.failed, for: .codex, generation: current)
+    app.received(.limits(windows(9, 10).merging(["updated": now()]) { $1 }, account: "B"), for: .codex, generation: current)
+    check(app.checks[.codex]?.failures == 0 && app.lastDrawn == "codex9%+10%+", "new live numbers end the failures and the dashes")
+}
 
 prefs.removePersistentDomain(forName: prefsDomain)
 print("\(passed) tests passed, \(failed) failed")
