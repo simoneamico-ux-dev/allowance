@@ -20,7 +20,12 @@ final class Store {
         settleFutureTimes()
         pruneSessions()
         reloadClaude()
-        usage[.codex] = readJSON(path(.codex)).flatMap { ($0["updated"] as? Double ?? 0) <= now() + 300 ? Usage($0) : nil }
+        usage[.codex] = readJSON(path(.codex)).flatMap(codexUsage)
+    }
+
+    private func codexUsage(_ json: [String: Any]) -> Usage? {
+        guard let seen = number(json["updated"])?.doubleValue, seen <= now() + 300 else { return nil }
+        return Usage(json)
     }
 
     // A clock moved backwards can leave future dated readings: they count as stale, not as fresh
@@ -34,14 +39,28 @@ final class Store {
 
     func cutoff(_ service: Service) -> Double { readJSON(path(service))?["accountSince"] as? Double ?? 0 }
 
+    func excluded(_ service: Service) -> Set<String> { Set(readJSON(path(service))?["excluded"] as? [String] ?? []) }
+
     /*
      * A clock moved back leaves times in the future: the cutoff of an account switch
      * and the moment a service hid. Brought to the present once, they stop moving
-     * with the clock, so sessions started from now on count again.
+     * with the clock. I keep the names the old cutoff ruled out, since those
+     * sessions can now look newer than the switch.
      */
     func settleFutureTimes(at time: Double = now()) {
         for service in Service.allCases {
             guard var json = readJSON(path(service)) else { continue }
+            if let since = json["accountSince"] as? Double, since > time {
+                var names = Set(json["excluded"] as? [String] ?? [])
+                if service == .claude {
+                    for file in snapshots() where (readJSON(file)?["started"] as? Double ?? 0) < since.rounded(.down) {
+                        names.insert((file as NSString).lastPathComponent)
+                    }
+                } else {
+                    for url in codexLogs(in: codexDir) where creationDate(url.path) < since { names.insert(url.lastPathComponent) }
+                }
+                json["excluded"] = names.sorted()
+            }
             var moved = false
             let keys = json["empty"] as? Bool == true ? ["accountSince", "observed", "updated"] : ["accountSince"]
             for key in keys where (json[key] as? Double ?? 0) > time {
@@ -65,7 +84,8 @@ final class Store {
         let since = cutoff(.claude).rounded(.down), latest = now() + 300
         let followed = canonical(claudeHome)
         var readings = readJSON(path(.claude)).map { [$0] } ?? []
-        readings += snapshots().compactMap(readJSON).filter {
+        let ignored = excluded(.claude)
+        readings += snapshots().filter { !ignored.contains(($0 as NSString).lastPathComponent) }.compactMap(readJSON).filter {
             $0["empty"] == nil && ($0["started"] as? Double ?? 0) >= since && belongs($0, to: followed)
         }
         // A reading with no window I can read says nothing, and must not make older numbers look fresh
@@ -115,12 +135,12 @@ final class Store {
         return names.filter { $0.hasSuffix(".json") }.map { claudeSessionsDir + "/" + $0 }
     }
 
-    // Only a regular file that is surely a snapshot: a folder redirected elsewhere, or a file I cannot read, never loses anything
+    // A redirected folder can hold unrelated JSON, so I require a dated, readable window in a regular file
     func pruneSessions() {
         for file in snapshots() {
             guard (try? FileManager.default.attributesOfItem(atPath: file))?[.type] as? FileAttributeType == .typeRegular,
-                  let json = readJSON(file), let observed = json["observed"] as? Double,
-                  json["session"] != nil || json["weekly"] != nil else { continue }
+                  let json = readJSON(file), let observed = number(json["observed"])?.doubleValue,
+                  Limit(json["session"]) != nil || Limit(json["weekly"]) != nil else { continue }
             if observed < now() - 8 * 86400 || observed > now() + 86400 { try? FileManager.default.removeItem(atPath: file) }
         }
     }
@@ -136,6 +156,7 @@ final class Store {
         // What hides a service: no numbers, and the account they would belong to
         let empty = { (account: String?) -> [String: Any] in
             var json: [String: Any] = ["updated": now(), "observed": now(), "empty": true, "accountSince": since(account)]
+            json["excluded"] = stored?["excluded"]
             if let account { json["account"] = account }
             return json
         }
@@ -148,6 +169,7 @@ final class Store {
             var data = data
             if let account { data["account"] = account }
             data["accountSince"] = since(account)
+            data["excluded"] = stored?["excluded"]
             data["observed"] = now()
             save(data, as: service)
             return true
@@ -163,6 +185,9 @@ final class Store {
                 save(empty(account), as: service)
             } else {
                 var data = stored ?? [:]
+                if service == .codex && codexUsage(data) == nil {
+                    data = data.filter { ["accountSince", "excluded"].contains($0.key) }
+                }
                 data["account"] = account
                 save(data, as: service)
                 return false
@@ -173,13 +198,14 @@ final class Store {
 
     func storeCodex(_ json: [String: Any], from file: String) {
         let stored = readJSON(path(.codex)) ?? [:]
-        guard creationDate(file) >= cutoff(.codex) else { return }
+        guard creationDate(file) >= (stored["accountSince"] as? Double ?? 0),
+              !(stored["excluded"] as? [String] ?? []).contains((file as NSString).lastPathComponent) else { return }
         let old = stored["updated"] as? Double ?? 0, seen = json["updated"] as? Double ?? 0
         let hiddenSince = stored["empty"] as? Bool == true ? stored["observed"] as? Double ?? 0 : 0
-        // An event dated in the future, left by a clock that ran ahead, never outranks the present
+        // Five minutes of clock skew are harmless. Beyond that a cached event gives way to the present
         guard seen > old || old > now() + 300, seen > hiddenSince, seen <= now() + 300 else { return }
         var json = json
-        for k in ["account", "accountSince"] { if let v = stored[k] { json[k] = v } }
+        for k in ["account", "accountSince", "excluded"] { if let v = stored[k] { json[k] = v } }
         json["observed"] = seen
         save(json, as: .codex)
     }
@@ -189,6 +215,6 @@ final class Store {
         if let data = try? JSONSerialization.data(withJSONObject: json) {
             try? data.write(to: URL(fileURLWithPath: path(service)), options: .atomic)
         }
-        if service == .claude { reloadClaude() } else { usage[service] = Usage(json) }
+        if service == .claude { reloadClaude() } else { usage[.codex] = codexUsage(json) }
     }
 }

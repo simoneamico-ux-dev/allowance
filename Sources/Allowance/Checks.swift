@@ -47,11 +47,11 @@ struct Checks {
         answered = now
         if settled { failures = 0; return }
         failures += 1
-        if age > staleAfter { doubt(reading) }
+        if age > staleAfter { doubt(reading, at: now) }
     }
 
-    mutating func doubt(_ reading: Date?) {
-        guard !doubts(reading) else { return }
+    mutating func doubt(_ reading: Date?, at now: Date = Date()) {
+        guard (reading?.timeIntervalSince(now) ?? 0) <= 300, !doubts(reading) else { return }
         doubted = reading ?? .distantPast
         beforeCorrection = nil
     }

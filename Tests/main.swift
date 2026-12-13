@@ -328,6 +328,10 @@ check(!ahead.current(reading: moment(-200), age: -100, offline: false)
 ahead.clockChanged(at: moment(-310))
 check(!ahead.current(reading: moment(-200), age: -110, offline: false), "a second clock correction still remembers the original reading")
 var missingTime = Checks()
+var impossible = Checks()
+impossible.finish(settled: false, reading: moment(301), age: .infinity, at: at)
+check(impossible.doubted == nil && impossible.current(reading: moment(1), age: 0, offline: false),
+      "a failure cannot set the doubt threshold beyond the accepted clock skew")
 missingTime.finish(settled: false, reading: nil, age: .infinity, at: at)
 check(!missingTime.current(reading: nil, age: .infinity, offline: false) && missingTime.current(reading: at, age: 0, offline: false),
       "an undated reading is old on the first failure and a dated reading can replace it")
@@ -532,6 +536,16 @@ let anonymous = reply(2, ["account": ["type": "chatgpt", "planType": "plus"]])
 let blank = reply(2, ["account": ["type": "chatgpt", "email": " "], "userId": ""])
 let noWindows = reply(3, ["rateLimits": ["primary": NSNull(), "secondary": NSNull()]])
 for account in [anonymous, blank] {
+    let response = parseLive([2: account, 3: reply(3, ["rateLimits": codexWindows])])
+    if case .failed = response { check(true, "") } else { check(false, "even complete limits need an account identifier") }
+    let known = Store()
+    known.save(windows(85, 90).merging(["account": "A", "updated": t0]) { $1 }, as: .codex)
+    known.apply(response, to: .codex)
+    check(known.usage[.codex]?.session?.percent == 85 && readJSON(known.path(.codex))?["account"] as? String == "A",
+          "anonymous limits cannot erase the known account")
+    known.apply(.accountOnly("B"), to: .codex)
+    check(known.usage[.codex]?.session == nil, "a later switch still clears the original account's numbers")
+    try? fm.removeItem(atPath: known.path(.codex))
     if case .failed = parseLive([2: account, 3: noWindows]) { check(true, "") } else {
         check(false, "an account without an identifier reporting no windows is not taken for a sign out")
     }
@@ -711,9 +725,21 @@ writeJSON(future, to: store.path(.codex))
 store.storeCodex(windows(50, 50).merging(["updated": t0 + 10]) { $1 }, from: rollout)
 check(store.usage[.codex]?.session?.percent == 7, "a Codex log from before the account switch is ignored")
 store.save(windows(1, 2).merging(["updated": now() + 3600]) { $1 }, as: .codex)
-check(store.age(.codex) == .infinity, "a reading dated in the future counts as stale")
+check(store.usage[.codex] == nil, "saving a future record cannot put it in memory")
 store.load()
 check(store.usage[.codex] == nil, "a future event cached before a clock correction stays out of the bar")
+MainActor.assumeIsolated {
+    let app = AppDelegate()
+    defer { app.resetTimer?.invalidate() }
+    app.store.load()
+    app.received(.accountOnly("A"), for: .codex, generation: 0)
+    let remembered = readJSON(app.store.path(.codex))
+    check(app.store.usage[.codex] == nil && remembered?["account"] as? String == "A" && remembered?["session"] == nil,
+          "remembering the first account saves only metadata for a rejected record")
+    app.received(.limits(windows(21, 22).merging(["updated": now()]) { $1 }, account: "A"), for: .codex, generation: 0)
+    check(app.lastDrawn.contains("codex21%+22%+"), "a live reading immediately recovers from a rejected future record")
+}
+writeJSON(windows(1, 2).merging(["updated": now() + 3600]) { $1 }, to: store.path(.codex))
 store.storeCodex(windows(8, 9).merging(["updated": now() + 299]) { $1 }, from: rollout)
 check(store.usage[.codex]?.session?.percent == 8, "a small clock difference still allows a usable event to replace a future one")
 
@@ -941,10 +967,23 @@ snapshot("too-old", 13, config: baseHome, folder: baseHome + "/projects/p", obse
 // What a folder redirected elsewhere could hold: someone else's file, a link, a folder, a file I cannot read
 writeJSON(["theme": "dark"], to: claudeSessionsDir + "/settings.json")
 writeJSON(["observed": 0.0, "note": "kept by another app"], to: claudeSessionsDir + "/other.json")
-try! fm.createSymbolicLink(atPath: claudeSessionsDir + "/linked.json", withDestinationPath: claudeSessionsDir + "/too-old.json")
+let outside = home + "/outside.json"
+try! fm.copyItem(atPath: claudeSessionsDir + "/too-old.json", toPath: outside)
+try! fm.createSymbolicLink(atPath: claudeSessionsDir + "/linked.json", withDestinationPath: outside)
+let foreign: [[String: Any]] = [
+    ["observed": 0, "session": NSNull()], ["observed": 0, "weekly": "Monday"],
+    ["observed": 0, "session": ["used_percentage": -1]], ["session": ["used_percentage": 3]],
+    ["observed": true, "weekly": ["used_percentage": 3]]
+]
+for (i, json) in foreign.enumerated() { writeJSON(json, to: claudeSessionsDir + "/foreign\(i).json") }
+writeJSON(["observed": 0, "weekly": ["used_percentage": 3]], to: claudeSessionsDir + "/week-only.json")
 try! fm.createDirectory(atPath: claudeSessionsDir + "/folder.json", withIntermediateDirectories: true)
 fm.createFile(atPath: claudeSessionsDir + "/unreadable.json", contents: Data("not json".utf8))
 store.pruneSessions()
+check(foreign.indices.allSatisfy { fm.fileExists(atPath: claudeSessionsDir + "/foreign\($0).json") },
+      "pruning requires a numeric observation and a readable window")
+check(!fm.fileExists(atPath: claudeSessionsDir + "/week-only.json"), "a weekly window alone identifies an old snapshot")
+for i in foreign.indices { try? fm.removeItem(atPath: claudeSessionsDir + "/foreign\(i).json") }
 check(["settings.json", "other.json", "folder.json", "unreadable.json"].allSatisfy { fm.fileExists(atPath: claudeSessionsDir + "/" + $0) }
       && (try? fm.destinationOfSymbolicLink(atPath: claudeSessionsDir + "/linked.json")) != nil,
       "pruning removes only snapshots: never another file, a link, a folder or a file it cannot read")
@@ -1152,6 +1191,44 @@ check(!store.apply(.noLimits(account: nil), to: .claude) && store.usage[.claude]
       "a sign out saved while a session still shows numbers does not settle the check")
 try? fm.removeItem(atPath: claudeSessionsDir + "/ahead.json")
 try? fm.removeItem(atPath: store.path(.claude))
+
+// A sign out followed by a clock correction can put an old session ahead of the new cutoff
+let rollback = now() - 180
+session("signed-out", 85, 85, observed: rollback + 160, started: rollback + 150)
+store.apply(.limits(windows(85, 85), account: "A"), to: .claude)
+store.apply(.noLimits(account: nil), to: .claude)
+session("post-switch", 8, 8, observed: now() + 50, started: now() + 10)
+store.settleFutureTimes(at: rollback)
+check(store.usage[.claude]?.session?.percent == 8, "a session already started after the switch survives repair")
+try! fm.removeItem(atPath: claudeSessionsDir + "/post-switch.json")
+store.load()
+check(store.usage[.claude]?.session == nil, "repairing a sign out keeps the already excluded snapshot out")
+store.apply(.limits(windows(84, 84), account: "B"), to: .claude)
+store.load()
+check(store.usage[.claude]?.session?.percent == 84, "even a one point difference cannot cross the repaired account cutoff")
+session("signed-out", 96, 96, observed: now() + 40, started: rollback + 150)
+session("after-switch", 7, 8, observed: now() + 10, started: now() + 1)
+writeJSON(["accountSince": now() + 1, "empty": true, "observed": now() + 1, "updated": now() + 1], to: store.path(.codex))
+store.settleFutureTimes(at: rollback)
+store.load()
+check(store.usage[.claude]?.session?.percent == 7, "the old snapshot stays excluded by name while new sessions count")
+store.apply(.noLimits(account: nil), to: .claude)
+check(store.excluded(.claude).contains("signed-out.json"), "hiding the service keeps the names excluded by clock repair")
+store.apply(.limits(windows(84, 84).merging(["updated": now()]) { $1 }, account: "B"), to: .codex)
+store.storeCodex(windows(85, 85).merging(["updated": now() + 50]) { $1 }, from: rollout)
+check(store.usage[.codex]?.session?.percent == 84, "a log excluded before clock repair cannot return on a file event")
+let freshLog = codexDir + "/fresh.jsonl"
+try! event(iso.string(from: Date().addingTimeInterval(10)), 12).write(toFile: freshLog, atomically: true, encoding: .utf8)
+try! event(iso.string(from: Date().addingTimeInterval(30)), 85).write(toFile: rollout, atomically: false, encoding: .utf8)
+let latest = latestCodex(in: codexDir, after: store.cutoff(.codex), excluding: store.excluded(.codex))
+check(percent(latest?.json, "session") == 12, "an excluded log cannot crowd out a newer session during a rescan")
+store.storeCodex(windows(12, 12).merging(["updated": now() + 10]) { $1 }, from: freshLog)
+store.load()
+store.storeCodex(windows(85, 85).merging(["updated": now() + 60]) { $1 }, from: rollout)
+check(store.usage[.codex]?.session?.percent == 12, "a new log counts and keeps the exclusions through another load")
+writeJSON(windows(45, 50).merging(["updated": true]) { $1 }, to: store.path(.codex))
+store.load()
+check(store.usage[.codex] == nil, "a cached event needs a numeric time")
 
 prefs.removePersistentDomain(forName: prefsDomain)
 check(prefs.persistentDomain(forName: prefsDomain)?.isEmpty != false, "the test suite leaves no preferences")

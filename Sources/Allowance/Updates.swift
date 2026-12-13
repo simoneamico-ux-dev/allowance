@@ -114,7 +114,7 @@ extension AppDelegate {
     func current(_ service: Service, at now: Date) -> Bool {
         let reading = store.usage[service]?.updated
         let current = (checks[service] ?? Checks()).current(reading: reading, age: store.age(service, at: now), offline: offline)
-        if !current { checks[service, default: Checks()].doubt(reading) }
+        if !current { checks[service, default: Checks()].doubt(reading, at: now) }
         return current
     }
 
@@ -171,8 +171,8 @@ extension AppDelegate {
     }
 
     func rescanCodex() {
-        let dir = codexDir, since = store.cutoff(.codex)
-        readCodex { latestCodex(in: dir, after: since).map { [$0] } ?? [] }
+        let dir = codexDir, since = store.cutoff(.codex), excluded = store.excluded(.codex)
+        readCodex { latestCodex(in: dir, after: since, excluding: excluded).map { [$0] } ?? [] }
     }
 
     // Logs are read off the main thread; what arrives for folders no longer followed is dropped

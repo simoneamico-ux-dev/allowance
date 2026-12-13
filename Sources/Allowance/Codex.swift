@@ -41,12 +41,16 @@ func codexLimits(in path: String) -> [String: Any]? {
     return nil
 }
 
-// A resumed old session can be the most recently modified file and still hold an older event: I compare event times
-func latestCodex(in dir: String, after cutoff: Double) -> (file: String, json: [String: Any])? {
+func codexLogs(in dir: String) -> [URL] {
     guard let e = FileManager.default.enumerator(at: URL(fileURLWithPath: dir),
-                                                 includingPropertiesForKeys: [.contentModificationDateKey]) else { return nil }
+                                                 includingPropertiesForKeys: [.contentModificationDateKey]) else { return [] }
+    return e.compactMap { $0 as? URL }.filter { $0.pathExtension == "jsonl" }
+}
+
+// A resumed old session can be the most recently modified file and still hold an older event: I compare event times
+func latestCodex(in dir: String, after cutoff: Double, excluding names: Set<String> = []) -> (file: String, json: [String: Any])? {
     var files: [(Date, String)] = []
-    for case let url as URL in e where url.pathExtension == "jsonl" {
+    for url in codexLogs(in: dir) where !names.contains(url.lastPathComponent) {
         files.append(((try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast, url.path))
     }
     return files.sorted { $0.0 > $1.0 }.prefix(10)
@@ -100,15 +104,17 @@ func parseLive(_ r: [Int: [String: Any]]) -> Live {
     // These sign-in methods have no plan limits; an unknown type is a format change, not a sign out
     if ["apiKey", "amazonBedrock", "gcp"].contains(type) { return .noLimits(account: nil) }
     guard type == "chatgpt" else { return .failed }
-    let id = [acc["userId"], a["email"]].compactMap { $0 as? String }.first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    guard let id = [acc["userId"], a["email"]].compactMap({ $0 as? String }).first(where: {
+        !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }) else { return .failed }
     // From here the account is known: whatever goes wrong with the limits, a switch still counts
-    let unknown = id.map(Live.accountOnly) ?? .failed
+    let unknown = Live.accountOnly(id)
     guard let res = r[3]?["result"] as? [String: Any] else { return unknown }
     let bucket = (res["rateLimitsByLimitId"] as? [String: Any])?["codex"] as? [String: Any]
         ?? (res["rateLimits"] as? [String: Any]).flatMap { ($0["limitId"] as? String ?? "codex") == "codex" ? $0 : nil }
     guard let rl = bucket else { return unknown }
     // "No limits" needs both windows present and explicitly empty, for an account I know: without one it is no sign out
-    if rl["primary"] is NSNull && rl["secondary"] is NSNull { return id.map { .noLimits(account: $0) } ?? .failed }
+    if rl["primary"] is NSNull && rl["secondary"] is NSNull { return .noLimits(account: id) }
     var out: [String: Any] = [:]
     // Unlike a log, a live reply with a window I cannot read is a format change: none of it is trusted
     for key in ["primary", "secondary"] {

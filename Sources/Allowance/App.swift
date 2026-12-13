@@ -112,8 +112,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async { MainActor.assumeIsolated { self.networkChanged(up) } }
         }
         network.start(queue: DispatchQueue(label: "local.allowance.network", qos: .utility))
+        let saved = savedHomes()
+        homes = saved ?? Homes()
         store.load()
-        if let saved = savedHomes() {
+        if let saved {
             follow(saved)
             linkBundledStatusLine()
         }
