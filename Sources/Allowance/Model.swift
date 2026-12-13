@@ -27,8 +27,9 @@ func number(_ any: Any?) -> NSNumber? {
 }
 
 struct Limit {
-    let percent: Double
+    var percent: Double
     let resets: Date?
+    var observed: Date?
     func expired(at now: Date) -> Bool { resets.map { $0 <= now } ?? false }
     func used(at now: Date) -> Double { expired(at: now) ? 0 : percent }
 
@@ -46,12 +47,24 @@ struct Limit {
 }
 
 struct Usage {
-    let session: Limit?, weekly: Limit?, updated: Date?
+    let session: Limit?, weekly: Limit?
+    private let timestamp: Date?
 
     init(_ json: [String: Any]) {
         session = Limit(json["session"])
         weekly = Limit(json["weekly"])
-        updated = (json["updated"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
+        timestamp = number(json["updated"]).map { Date(timeIntervalSince1970: $0.doubleValue) }
+    }
+
+    init(session: Limit?, weekly: Limit?) {
+        self.session = session
+        self.weekly = weekly
+        timestamp = nil
+    }
+
+    // Merged windows have individual dates. Once one resets, its zero needs no observation
+    func updated(at now: Date) -> Date? {
+        timestamp ?? limits.filter { !$0.expired(at: now) }.compactMap(\.observed).min()
     }
 
     var limits: [Limit] { [session, weekly].compactMap { $0 } }

@@ -2,7 +2,7 @@
  * What Allowance knows, on disk and in memory: one live reading per service, one
  * Claude snapshot per session, and the cutoff set when the account changes. The
  * newest usable observation wins for each window, with five minutes of clock
- * skew allowed. The older contributor gives the pair its age. A service hides
+ * skew allowed. The older active contributor gives the pair its age. A service hides
  * on sign out or a switch, or after two reports of no limits for one account.
  * ------------------------------------------------------------------------- */
 
@@ -30,7 +30,7 @@ final class Store {
 
     // A clock moved backwards can leave future dated readings: they count as stale, not as fresh
     func age(_ service: Service, at now: Date = Date()) -> TimeInterval {
-        guard let t = usage[service]?.updated else { return .infinity }
+        guard let t = usage[service]?.updated(at: now) else { return .infinity }
         let a = now.timeIntervalSince(t)
         return a < -300 ? .infinity : a
     }
@@ -71,48 +71,58 @@ final class Store {
         }
     }
 
-    /*
-     * Claude readings come from my live file and from one snapshot per Claude Code
-     * session. The newest observation wins, and a window it lacks comes from the
-     * next newest reading that has it, but never from before the service hid.
-     * The live check and the status line can tell the same usage one point apart,
-     * as 85 and 84: usage never falls within a window, so a reading one point
-     * below an earlier one of the same window is rounding, and the higher stays.
-     */
+    private struct Observation {
+        let json: [String: Any]
+        let live: Bool
+        var seen: Double { number(json["observed"])?.doubleValue ?? 0 }
+        var hidden: Bool { json["empty"] as? Bool == true }
+    }
+
+    // The newest observation wins per window. Nothing from before the service hid fills a gap
     func reloadClaude() {
+        let live = readJSON(path(.claude)), followed = canonical(claudeHome)
         // stat gives whole seconds, so a session started in the very second of a switch still counts
-        let since = cutoff(.claude).rounded(.down), latest = now() + 300
-        let followed = canonical(claudeHome)
-        var readings = readJSON(path(.claude)).map { [$0] } ?? []
-        let ignored = excluded(.claude)
-        readings += snapshots().filter { !ignored.contains(($0 as NSString).lastPathComponent) }.compactMap(readJSON).filter {
-            $0["empty"] == nil && ($0["started"] as? Double ?? 0) >= since && belongs($0, to: followed)
+        let since = (live?["accountSince"] as? Double ?? 0).rounded(.down)
+        let ignored = Set(live?["excluded"] as? [String] ?? [])
+        let now = Date(), latest = now.timeIntervalSince1970 + 300
+        var readings = live.map { [Observation(json: $0, live: true)] } ?? []
+        for file in snapshots() where !ignored.contains((file as NSString).lastPathComponent) {
+            guard let json = readJSON(file), json["empty"] == nil, (json["started"] as? Double ?? 0) >= since,
+                  belongs(json, to: followed) else { continue }
+            readings.append(Observation(json: json, live: false))
         }
-        // A reading with no window I can read says nothing, and must not make older numbers look fresh
         readings.removeAll {
-            ($0["observed"] as? Double ?? 0) > latest ||
-                ($0["empty"] as? Bool != true && Limit($0["session"]) == nil && Limit($0["weekly"]) == nil)
+            $0.seen > latest || (!$0.hidden && Limit($0.json["session"]) == nil && Limit($0.json["weekly"]) == nil)
         }
-        readings.sort { ($0["observed"] as? Double ?? 0) > ($1["observed"] as? Double ?? 0) }
+        readings.sort { $0.seen > $1.seen }
         guard let newest = readings.first else { usage[.claude] = nil; return }
-        if newest["empty"] as? Bool == true { usage[.claude] = Usage(newest); return }
-        let visible = readings.prefix { $0["empty"] as? Bool != true }
-        // Each window comes from the newest reading that has it, and the numbers are as old as the older of the two
-        var merged: [String: Any] = [:]
-        var seen: [Double] = []
-        for key in ["session", "weekly"] {
-            if let r = visible.first(where: { Limit($0[key]) != nil }), var window = r[key] as? [String: Any], let shown = Limit(window) {
-                let higher = visible.compactMap { Limit($0[key]) }.filter { other in
-                    guard let a = other.resets, let b = shown.resets, abs(a.timeIntervalSince(b)) < 600 else { return false }
-                    return other.percent > shown.percent && other.percent - shown.percent <= 1
+        if newest.hidden { usage[.claude] = Usage(newest.json); return }
+        let visible = readings.prefix { !$0.hidden }
+        let comparable = live?["config"] as? String == followed
+
+        /*
+         * Rounding can explain a point between the live check and the status
+         * line. I stop at the first reading from the other source, or sooner
+         * if a larger change in the same window came between them.
+         */
+        func window(_ key: String) -> Limit? {
+            guard let first = visible.firstIndex(where: { Limit($0.json[key]) != nil }),
+                  var shown = Limit(visible[first].json[key]) else { return nil }
+            let source = visible[first]
+            shown.observed = Date(timeIntervalSince1970: source.seen)
+            guard comparable, let reset = shown.resets, reset > now else { return shown }
+            for reading in visible.dropFirst(first + 1) where reading.seen > 0 {
+                guard let other = Limit(reading.json[key]), let end = other.resets, end > now,
+                      abs(reset.timeIntervalSince(end)) < 600 else { continue }
+                if abs(other.percent - shown.percent) > 1 { break }
+                if reading.live != source.live {
+                    shown.percent = max(shown.percent, other.percent)
+                    break
                 }
-                if let top = higher.map(\.percent).max() { window["used_percentage"] = top }
-                merged[key] = window
-                seen.append(r["observed"] as? Double ?? 0)
             }
+            return shown
         }
-        merged["updated"] = seen.min() ?? 0
-        usage[.claude] = Usage(merged)
+        usage[.claude] = Usage(session: window("session"), weekly: window("weekly"))
     }
 
     /*
@@ -168,6 +178,7 @@ final class Store {
         case let .limits(data, account):
             var data = data
             if let account { data["account"] = account }
+            if service == .claude { data["config"] = canonical(claudeHome) }
             data["accountSince"] = since(account)
             data["excluded"] = stored?["excluded"]
             data["observed"] = now()

@@ -77,7 +77,7 @@ func menuShape(_ state: ItemState, offline: Bool) -> String {
 }
 
 func staleness(_ usage: Usage, now: Date = Date()) -> String {
-    String(format: L("Not updated for %@"), duration(now.timeIntervalSince(usage.updated ?? now)))
+    String(format: L("Not updated for %@"), duration(now.timeIntervalSince(usage.updated(at: now) ?? now)))
 }
 
 func spoken(_ kind: Neutral) -> String {
@@ -113,10 +113,10 @@ func nextRender(after now: Date, usage: [Service: Usage], neutralUntil: Date, ch
     if let checkingUntil, checkingUntil > now { next.append(checkingUntil) }
     // At exactly three minutes the reading is still current, so wake just past that boundary
     for s in watched {
-        if let stale = usage[s]?.updated?.addingTimeInterval(staleAfter), stale >= now { next.append(stale.addingTimeInterval(1)) }
+        if let stale = usage[s]?.updated(at: now)?.addingTimeInterval(staleAfter), stale >= now { next.append(stale.addingTimeInterval(1)) }
     }
     for s in dashed {
-        guard let updated = usage[s]?.updated else { continue }
+        guard let updated = usage[s]?.updated(at: now) else { continue }
         let minutes = max(0, (now.timeIntervalSince(updated) / 60).rounded(.down))
         next.append(updated.addingTimeInterval((minutes + 1) * 60))
     }

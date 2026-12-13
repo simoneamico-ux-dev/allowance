@@ -658,7 +658,7 @@ try? fm.removeItem(atPath: claudeSessionsDir + "/empty-window.json")
 
 // The live check said 85 and 25, a later status line says 84 and 23 for the same windows: 85 is rounding, 23 a real change
 writeJSON(["session": ["used_percentage": 25.0, "resets_at": t0 + 3600], "weekly": ["used_percentage": 85.0, "resets_at": t0 + 86400],
-           "updated": t0 - 90, "observed": t0 - 90], to: store.path(.claude))
+           "updated": t0 - 90, "observed": t0 - 90, "config": canonical(claudeHome)], to: store.path(.claude))
 session("rounded", 23, 84, observed: t0 - 30, started: t0 - 500)
 store.reloadClaude()
 check(store.usage[.claude]?.weekly?.percent == 85, "a reading one point below an earlier one of the same window is rounding: the higher stays")
@@ -668,7 +668,7 @@ session("rounded", 23, 86, observed: t0 - 30, started: t0 - 500)
 store.reloadClaude()
 check(store.usage[.claude]?.weekly?.percent == 86, "a newer higher reading is shown as it is")
 writeJSON(["session": ["used_percentage": 25.0, "resets_at": t0 + 3600], "weekly": ["used_percentage": 85.0, "resets_at": t0 + 86400 - 7 * 86400],
-           "updated": t0 - 90, "observed": t0 - 90], to: store.path(.claude))
+           "updated": t0 - 90, "observed": t0 - 90, "config": canonical(claudeHome)], to: store.path(.claude))
 session("rounded", 23, 84, observed: t0 - 30, started: t0 - 500)
 store.reloadClaude()
 check(store.usage[.claude]?.weekly?.percent == 84, "a reading from an earlier window never raises the current one")
@@ -693,10 +693,10 @@ store.apply(.noLimits(account: "B"), to: .claude)
 check(store.usage[.claude]?.visible(at: Date()) == true, "first report without limits: still visible")
 store.apply(.noLimits(account: "B"), to: .claude)
 check(store.usage[.claude]?.visible(at: Date()) == false, "second report without limits: hidden, the account's older snapshots included")
-let hiddenAt = store.usage[.claude]?.updated
+let hiddenAt = store.usage[.claude]?.updated(at: at)
 writeJSON(["session": [:] as [String: Any], "observed": now() + 1, "started": now()], to: claudeSessionsDir + "/empty-window.json")
 store.reloadClaude()
-check(store.usage[.claude]?.visible(at: Date()) == false && store.usage[.claude]?.updated == hiddenAt,
+check(store.usage[.claude]?.visible(at: Date()) == false && store.usage[.claude]?.updated(at: at) == hiddenAt,
       "a malformed snapshot cannot outrank the observation that hid the service")
 try! fm.removeItem(atPath: claudeSessionsDir + "/empty-window.json")
 session("partial", 7, nil, observed: now() + 2, started: now())
@@ -1193,6 +1193,96 @@ check(!store.apply(.noLimits(account: nil), to: .claude) && store.usage[.claude]
 try? fm.removeItem(atPath: claudeSessionsDir + "/ahead.json")
 try? fm.removeItem(atPath: store.path(.claude))
 
+// One point can be rounding only across sources reporting the same window
+func observation(_ name: String, _ percent: Double, _ time: Any?, reset: Double = t0 + 3600,
+                 config: String? = canonical(claudeHome), started: Double = t0 - 600) {
+    let path = name == "live" ? store.path(.claude) : claudeSessionsDir + "/" + name + ".json"
+    var data: [String: Any] = ["session": ["used_percentage": percent, "resets_at": reset], "started": started]
+    data["observed"] = time
+    data["config"] = config
+    writeJSON(data, to: path)
+    store.reloadClaude()
+}
+let shot = claudeSessionsDir + "/shot.json", middleShot = claudeSessionsDir + "/middle.json"
+observation("shot", 85, t0 - 50)
+for gap in [599.0, 600, 601] {
+    observation("live", 84, t0 - 10, reset: t0 + 3600 + gap)
+    check(store.usage[.claude]?.session?.percent == (gap == 599 ? 85 : 84),
+          "session resets \(gap) seconds apart use a strict ten minute tolerance")
+}
+observation("live", 84, t0 - 10)
+observation("middle", 84, t0 - 30)
+check(store.usage[.claude]?.session?.percent == 84, "only the latest snapshot can raise a live reading")
+// A comparable live record that reports only the week leaves the session to the two snapshots alone
+writeJSON(["weekly": ["used_percentage": 50.0, "resets_at": t0 + 86400], "observed": t0 - 5, "config": canonical(claudeHome)],
+          to: store.path(.claude))
+store.reloadClaude()
+check(store.usage[.claude]?.session?.percent == 84, "two snapshots cannot round one another up")
+observation("live", 85, t0 - 60)
+observation("shot", 84, t0 - 10)
+for value in [94.0, 80] {
+    observation("middle", value, t0 - 30)
+    check(store.usage[.claude]?.session?.percent == 84, "an intervening \(value) breaks the rounding comparison")
+}
+observation("middle", 94, t0 - 30, reset: t0 + 7200)
+check(store.usage[.claude]?.session?.percent == 85, "another window in between does not break the comparison")
+try! fm.removeItem(atPath: middleShot)
+for other in [nil, home + "/elsewhere"] {
+    observation("live", 85, t0 - 50, config: other)
+    check(store.usage[.claude]?.session?.percent == 84, "an unknown or different live configuration cannot raise a snapshot")
+    observation("shot", 85, t0 - 50)
+    observation("live", 84, t0 - 10, config: other)
+    check(store.usage[.claude]?.session?.percent == 84, "a live reading of uncertain origin cannot be raised either")
+    observation("shot", 84, t0 - 10)
+}
+observation("live", 84, t0 - 10)
+observation("shot", 85, t0 - 50, config: home + "/elsewhere")
+check(store.usage[.claude]?.session?.percent == 84, "a snapshot from another configuration cannot supply the extra point")
+for time: Any? in [nil, true, "yesterday", t0 + 3600] {
+    observation("shot", 85, time)
+    check(store.usage[.claude]?.session?.percent == 84, "a comparison needs a valid observation on the snapshot")
+}
+observation("shot", 85, t0 - 50, reset: t0 - 10)
+observation("live", 84, t0 - 10, reset: t0 + 250)
+check(store.usage[.claude]?.session?.percent == 84, "an expired snapshot cannot raise a live window")
+let aliasHome = home + "/alias"
+try! fm.createSymbolicLink(atPath: aliasHome, withDestinationPath: moved)
+homes = Homes(claude: aliasHome)
+observation("shot", 85, t0 - 50)
+store.apply(.limits(windows(84, 84), account: "A"), to: .claude)
+check(readJSON(store.path(.claude))?["config"] as? String == canonical(claudeHome) && store.usage[.claude]?.session?.percent == 85,
+      "live limits record the physical configuration for comparison")
+store.apply(.limits(windows(84, 84), account: "B"), to: .claude)
+check(store.usage[.claude]?.session?.percent == 84, "an account switch also rules out rounding from old sessions")
+homes = Homes()
+try! fm.removeItem(atPath: store.path(.claude))
+
+// Only an active fallback can age the pair, even without a new file event
+observation("shot", 45, t0 - 400, reset: t0 + 60)
+writeJSON(["weekly": ["used_percentage": 21, "resets_at": t0 + 7200], "observed": t0, "started": t0 - 600],
+          to: middleShot)
+MainActor.assumeIsolated {
+    let app = AppDelegate()
+    defer { app.resetTimer?.invalidate() }
+    app.networkUp = false
+    app.checking = []
+    app.store.reloadClaude()
+    app.redraw(at: at)
+    check(app.lastDrawn == "claude-" && app.store.age(.claude, at: at) == 400 && app.resetTimer?.fireDate == moment(20),
+          "two active windows take the age of the older one")
+    app.redraw(at: moment(60))
+    check(app.lastDrawn == "claude0%21%+" && app.store.age(.claude, at: moment(60)) == 60 && app.resetTimer?.fireDate == moment(181),
+          "the reset alone lifts dashes and moves the next stale deadline to the remaining window")
+    app.redraw(at: moment(181))
+    check(app.lastDrawn == "claude-" && app.resetTimer?.fireDate == moment(240)
+          && spoken(app.state(at: moment(181)), now: moment(181)).contains(duration(181)),
+          "the menu and VoiceOver age the surviving window alone")
+}
+observation("shot", 45, t0 - 400, reset: t0 - 60)
+check(store.age(.claude, at: at) == 0, "a fallback already expired at load contributes no age")
+try! fm.removeItem(atPath: shot)
+try! fm.removeItem(atPath: middleShot)
+
 // A sign out followed by a clock correction can put an old session ahead of the new cutoff
 let rollback = now() - 180
 session("signed-out", 85, 85, observed: rollback + 160, started: rollback + 150)
@@ -1209,23 +1299,27 @@ store.load()
 check(store.usage[.claude]?.session?.percent == 84, "even a one point difference cannot cross the repaired account cutoff")
 session("signed-out", 96, 96, observed: now() + 40, started: rollback + 150)
 session("after-switch", 7, 8, observed: now() + 10, started: now() + 1)
-writeJSON(["accountSince": now() + 1, "empty": true, "observed": now() + 1, "updated": now() + 1], to: store.path(.codex))
+let excludedLog = codexDir + "/before-repair.jsonl"
+try! event(iso.string(from: Date().addingTimeInterval(30)), 85).write(toFile: excludedLog, atomically: true, encoding: .utf8)
+let oldCutoff = creationDate(excludedLog) + 60
+check(creationDate(excludedLog) > rollback, "the log would pass the repaired cutoff by time alone")
+writeJSON(["accountSince": oldCutoff, "empty": true, "observed": now() + 1, "updated": now() + 1], to: store.path(.codex))
 store.settleFutureTimes(at: rollback)
 store.load()
+check(store.excluded(.codex).contains("before-repair.jsonl"), "a repaired cutoff remembers the excluded log on disk")
 check(store.usage[.claude]?.session?.percent == 7, "the old snapshot stays excluded by name while new sessions count")
 store.apply(.noLimits(account: nil), to: .claude)
 check(store.excluded(.claude).contains("signed-out.json"), "hiding the service keeps the names excluded by clock repair")
 store.apply(.limits(windows(84, 84).merging(["updated": now()]) { $1 }, account: "B"), to: .codex)
-store.storeCodex(windows(85, 85).merging(["updated": now() + 50]) { $1 }, from: rollout)
+store.storeCodex(windows(85, 85).merging(["updated": now() + 50]) { $1 }, from: excludedLog)
 check(store.usage[.codex]?.session?.percent == 84, "a log excluded before clock repair cannot return on a file event")
 let freshLog = codexDir + "/fresh.jsonl"
 try! event(iso.string(from: Date().addingTimeInterval(10)), 12).write(toFile: freshLog, atomically: true, encoding: .utf8)
-try! event(iso.string(from: Date().addingTimeInterval(30)), 85).write(toFile: rollout, atomically: false, encoding: .utf8)
 let latest = latestCodex(in: codexDir, after: store.cutoff(.codex), excluding: store.excluded(.codex))
 check(percent(latest?.json, "session") == 12, "an excluded log cannot crowd out a newer session during a rescan")
 store.storeCodex(windows(12, 12).merging(["updated": now() + 10]) { $1 }, from: freshLog)
 store.load()
-store.storeCodex(windows(85, 85).merging(["updated": now() + 60]) { $1 }, from: rollout)
+store.storeCodex(windows(85, 85).merging(["updated": now() + 60]) { $1 }, from: excludedLog)
 check(store.usage[.codex]?.session?.percent == 12, "a new log counts and keeps the exclusions through another load")
 writeJSON(windows(45, 50).merging(["updated": true]) { $1 }, to: store.path(.codex))
 store.load()

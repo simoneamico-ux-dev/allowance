@@ -46,11 +46,11 @@ extension AppDelegate {
         lastAutoRefresh = .distantPast
         store.noLimitsBefore.removeAll()
         watch()
-        let previous = store.usage
+        let previous = store.usage, now = Date()
         store.reloadClaude()
         // A saved reading still on screen after discovery must keep its dashes
         for s in Service.allCases {
-            let same = previous[s] != nil && previous[s]?.updated == store.usage[s]?.updated
+            let same = previous[s] != nil && previous[s]?.updated(at: now) == store.usage[s]?.updated(at: now)
             let keep = same ? checks[s] : nil
             checks[s] = Checks(doubted: keep?.doubted, beforeCorrection: keep?.beforeCorrection)
         }
@@ -96,7 +96,7 @@ extension AppDelegate {
             // While asleep we may have missed the very moment the numbers went stale
             let now = Date()
             for s in Service.allCases where returning && store.age(s, at: now) > staleAfter {
-                checks[s, default: Checks()].doubt(store.usage[s]?.updated)
+                checks[s, default: Checks()].doubt(store.usage[s]?.updated(at: now))
             }
             if eligible() { refreshAll() }
         } else {
@@ -112,7 +112,7 @@ extension AppDelegate {
     }
 
     func current(_ service: Service, at now: Date) -> Bool {
-        let reading = store.usage[service]?.updated
+        let reading = store.usage[service]?.updated(at: now)
         let current = (checks[service] ?? Checks()).current(reading: reading, age: store.age(service, at: now), offline: offline)
         if !current { checks[service, default: Checks()].doubt(reading, at: now) }
         return current
@@ -165,7 +165,7 @@ extension AppDelegate {
         fetching.remove(service)
         let settled = store.apply(live, to: service)
         let usage = store.usage[service], now = Date()
-        checks[service, default: Checks()].finish(settled: settled, reading: usage?.updated, age: store.age(service, at: now), at: now)
+        checks[service, default: Checks()].finish(settled: settled, reading: usage?.updated(at: now), age: store.age(service, at: now), at: now)
         checked(service)
         render()
     }
