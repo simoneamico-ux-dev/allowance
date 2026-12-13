@@ -30,6 +30,12 @@ func installedApps(_ service: Service) -> [URL] {
         + source.ids.flatMap { NSWorkspace.shared.urlsForApplications(withBundleIdentifier: $0) }
 }
 
+// Launch Services is asked only when the app is not in its usual place
+func serviceLogo(_ service: Service) -> NSImage? {
+    let usual = service.logoSource.paths.filter { FileManager.default.fileExists(atPath: $0) }.map { URL(fileURLWithPath: $0) }
+    return logo(service, in: usual.isEmpty ? installedApps(service) : usual)
+}
+
 // The first app that has the file gives the logo; nil means the symbol
 func logo(_ service: Service, in apps: [URL]) -> NSImage? {
     let file = service.logoSource.file
