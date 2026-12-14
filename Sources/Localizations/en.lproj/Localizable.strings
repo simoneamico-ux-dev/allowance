@@ -1,6 +1,6 @@
-/* Usage terms follow Claude's own wording; Cancel and Quit follow macOS. */
+/* Usage terms follow Claude's own wording; capitalization, punctuation and every other term follow macOS. */
 
-"5-hour limit" = "5-hour limit";
+"5-hour limit" = "5-Hour Limit";
 "Weekly" = "Weekly";
 "resets in %@" = "resets in %@";
 "Quit %@" = "Quit %@";
@@ -8,19 +8,19 @@
 "Cancel" = "Cancel";
 "Uninstall" = "Uninstall";
 "Uninstall %@?" = "Uninstall %@?";
-"This removes the login item, the Claude Code status line linked by %@ and the cached data, then moves the app to the Trash." = "This removes the login item, the Claude Code status line linked by %@ and the cached data, then moves the app to the Trash.";
-"Move %@ to the Applications folder" = "Move %@ to the Applications folder";
-"Drag %@.app to Applications and open it from there, so it can start on its own at every login." = "Drag %@.app to Applications and open it from there, so it can start on its own at every login.";
-"No usage data" = "No usage data";
+"This removes the login item, the Claude Code status line linked by %@ and the cached data, then moves the app to the Trash." = "This removes the login item, the Claude Code status line linked by %@, and the cached data, then moves the app to the Trash.";
+"Move %@ to the Applications folder" = "%@ needs to be in the Applications folder.";
+"Drag %@.app to Applications and open it from there, so it can start on its own at every login." = "Drag %@ there and open it again, so it opens automatically when you log in.";
+"No usage data" = "No Usage Data";
 "Open Claude Code or Codex with a plan to see the limits here." = "Open Claude Code or Codex with a plan to see the limits here.";
-"This item hides in a minute." = "This item hides in a minute.";
-"Uninstall failed" = "Uninstall failed";
-"The Claude Code settings could not be updated, so nothing was removed." = "The Claude Code settings could not be updated, so nothing was removed.";
-"Checking usage limits…" = "Checking usage limits…";
-"No Internet connection" = "No Internet connection";
-"Not updated for %@" = "Not updated for %@";
+"This item hides in a minute." = "Allowance hides from the menu bar in a minute.";
+"Uninstall failed" = "Unable to Uninstall Allowance";
+"The Claude Code settings could not be updated, so nothing was removed." = "The Claude Code settings couldn’t be updated, so nothing was removed.";
+"Checking usage limits…" = "Checking Usage Limits…";
+"No Internet connection" = "No Internet Connection";
+"Not updated for %@" = "Not Updated for %@";
 "Usage on other devices may be higher." = "Usage on other devices may be higher.";
-"Limits will appear when the connection is back." = "Limits will appear when the connection is back.";
+"Limits will appear when the connection is back." = "Limits will appear when you’re back online.";
 "Not available" = "Not available";
 "Automatic Updates" = "Automatic Updates";
 "Update %@ Manually…" = "Update %@ Manually…";
