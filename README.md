@@ -2,50 +2,118 @@
   <img src="docs/icon.webp" alt="Allowance icon, two concentric rings" width="128">
 </p>
 
-<h3 align="center">Your Claude and Codex allowance, right in the macOS menu bar.<br>Session on top, week below, nothing to maintain.</h3>
+<h3 align="center">Your Claude and Codex allowance, in the macOS menu bar.<br>Session on top, week below, nothing to maintain.</h3>
 
 <p align="center">
   <img src="docs/bar.webp" alt="Menu bar item with Claude and Codex usage, session on top and week below" width="368"><br><br>
-  <a href="https://github.com/simoneamico-ux-dev/allowance/releases/latest/download/Allowance.dmg"><strong>Download</strong></a>
+  <a href="https://github.com/simoneamico-ux-dev/allowance/releases/latest/download/Allowance.dmg"><strong>Download</strong></a><br>
+  <sub>Requires macOS 14 or later</sub>
 </p>
 
-## Features
+## At a glance
 
-- Live numbers from the tools themselves. `claude -p "/usage"` and `codex app-server` report what the websites show, including usage from other devices and resets granted by the provider. Authentication stays with the installed tools: Allowance never extracts or manages credentials.
-- Account aware. Allowance follows the account you get by typing `claude` or `codex` in a new terminal, a configuration moved with `CLAUDE_CONFIG_DIR` or `CODEX_HOME` included. When it moves to another account, the old numbers are dropped as soon as Allowance notices, readings from sessions started before the switch are ignored, even after the clock is corrected, and sessions of another configuration never mix in.
-- Subscriptions come and go. Sign out and that service leaves the bar as soon as Allowance notices. A lapsed plan leaves when Codex reports no limits twice in a row, or when its windows expire, so a network hiccup is never mistaken for a cancelled plan. It comes back on its own.
-- Several Claude Code sessions at once. Each session saves its own snapshot, dated by its last real reply, an error from the API excluded: Claude Code also touches transcripts nobody is using, so an idle session never passes old numbers for fresh ones. Unchanged numbers are saved again once a reply comes 15 seconds after the saved one. The newest usable observation wins for each window, and the older of the windows still running gives the numbers their age. When the live check and the latest status line reading tell the same usage one point apart in the same window, the higher number stays, so the bar never flickers between the two. Allowance ignores observations more than five minutes ahead of the clock.
-- Resets on time. When a window resets the percentage drops to zero without waiting for new data; when every window has reset, the service leaves the bar until new numbers arrive.
-- Honest when it cannot check. Once numbers are over three minutes old, a missing connection or a failed check turns them into dashes. If the first check failed while the numbers were still fresh, they stay until a second failure and the same age threshold. Dashes stay until a newer reading arrives, even after the connection returns or Allowance restarts. The menu keeps the last values and their age.
-- A calm cue near the limit. In its last tenth a bar takes the color of its service in the app icon, terracotta for Claude and blue for Codex. The numbers stay black or white.
-- Translated into 11 languages. The menu follows the language of your Mac: English, Italian, French, German, Spanish (Spain and Latin America), Brazilian Portuguese, Japanese, Korean, Hindi and Indonesian, the same languages Claude speaks. The limits use Claude's own wording, Quit and Cancel use the macOS one, and any other language falls back to English.
-- Near-zero cost. Measured idle on an Apple Silicon MacBook Air, Allowance used under 0.05 s of CPU per minute and about 20 MB of memory. File changes arrive through FSEvents, and the bar redraws when its appearance changes. A full hour of use stays under 1% of one core.
-- Automatic checks run while the screen is on, the Mac is in use and the network is available. Allowance checks within half a minute of the numbers turning two minutes old. After a first failure it retries exactly a minute after the answer, then returns to two-minute intervals. Fresh files postpone checks for up to ten minutes so account changes still come through. Reconnecting prompts a check. Opening the menu requests numbers over 15 seconds old at most once per service every 15 seconds.
-- Your settings stay yours. The Claude Code status line is linked only if none is set, with a minimal edit written only when it changes nothing but its own entry and nobody changed the file meanwhile; a symlinked settings file stays a symlink. Remove it and Allowance will not add it back. Uninstalling cleans every file it touched; if a step fails it puts back what it had already changed, except a file someone else changed in the meantime, which it leaves alone.
-- A safety net on Claude. A reply showing that the local `/usage` command went through the model suspends live requests for a week. Allowance still follows the account and reads snapshots, but nothing can confirm Claude's numbers meanwhile, so they turn to dashes at three minutes, as when offline.
-- No upkeep by design. No dependencies, every tool call has a deadline, and when a provider changes what it reports Allowance keeps the numbers it has and goes on with the ones that arrive while you use the tools.
-- Updates itself, quietly. Copies downloaded from GitHub check once a day whether a newer version exists. These are the only requests Allowance makes on its own, and they carry nothing about you or your usage. A new version is installed only after macOS confirms it is signed and notarized by the same developer, while the menu is closed and the Mac is idle, and if it does not start the previous version is put back; when an update cannot happen on its own, a row in the menu leads to the download page. To turn this off, open the menu with Option held and uncheck Automatic Updates. Copies built from source never check.
-- Native to the Mac. VoiceOver reads every percentage and every state, changes come with a dissolve, the item follows light and dark menu bars, and the app is a regular login item you can turn off in System Settings. Universal for Apple Silicon and Intel. Double-click it at any time to see its status; hold Option in the menu to uninstall.
+- **The same numbers as the website.** Allowance asks Claude Code and Codex directly, so it also counts your usage from your other devices.
+- **When it can't check, it tells you.** Without a connection, numbers that grow old turn into dashes instead of passing for current ones.
+- **Your credentials stay where they are.** Allowance never touches them or sees them, and the only request it makes on its own is one check a day on GitHub to find out whether a new version is out.
+- **A quiet cue near the limit.** In the last tenth of a limit, its bar takes the color of the service.
+- **Almost no weight.** Less than 0.05 seconds of CPU per minute and about 20 MB of memory.¹
+- **It speaks your language.** It follows the language of your Mac, in 11 languages, with the words you already know from Claude and macOS.
+- **It updates itself quietly.** New versions install while you're not using your Mac, and if one doesn't start, the previous one comes back.
+
+## How it works
+
+### Where the numbers come from
+
+Each limit applies to a window of time, five hours or one week, and resets when the window ends. About every two minutes, while you use your Mac, Allowance asks Claude Code (`claude -p "/usage"`) and Codex (`codex app-server`) for the limits, and they answer with the same values as the websites, including usage from other devices and resets granted by the provider. Signing in stays with these tools, so Allowance never extracts or handles credentials.
+
+While you work in Claude Code, its status line also saves a snapshot of the limits with every reply, so Allowance gets fresh numbers without making any extra request. Each open session saves its own, dated by its last real reply and not by the moment it's written, because Claude Code also runs the status line in sessions nobody is using, and it's exactly this date that stops a session idle for hours from passing old numbers off as new. A reply with an API error doesn't count, and when the numbers don't change, the snapshot is written again at most every 15 seconds.
+
+Between the live check and the snapshots, the most recent reading wins for each limit. When the session and the week come from different readings, the menu shows the age of the older one, so no number looks more recent than it is, while a window that has already reset doesn't count, because its zero needs no confirmation. If the live check and a snapshot differ by just one point in the same window, the difference comes from rounding and the higher number stays, because within a window usage can only grow. Readings dated more than five minutes ahead of the Mac's clock are ignored: they can only come from a clock that was running fast and was then corrected and, if they counted, they would stay the most recent until that time, hiding every real reading.
+
+### Account and plan
+
+Allowance follows the account you would get by typing `claude` or `codex` in a new terminal, even when the configuration has been moved with `CLAUDE_CONFIG_DIR` or `CODEX_HOME`. It reads the account at every check, so it notices a switch or a sign-out as soon as you open the menu and, otherwise, within two minutes while you use your Mac, or within ten if you're working with that tool in the meantime. When you switch accounts, the old account's numbers disappear and sessions started before the switch are no longer read, not even if the Mac's clock is later moved back and those sessions look newer than the switch, while sessions that use another configuration always stay separate.
+
+If you sign out, that service leaves the bar at the next check. With an expired plan, instead, the two services behave differently: Codex answers explicitly that the account has no limits, and Allowance waits for the second answer in a row because a single one could be a mistake on the provider's side, while Claude Code doesn't say so, so the service leaves the bar when its windows end and no new ones arrive. An answer that never arrives, for example without a connection, is never mistaken for a cancelled subscription and only produces dashes. In both cases the service comes back on its own.
+
+### When it checks
+
+Allowance checks only when the screen is on, the Mac is in use and the network is available:
+
+- within half a minute of the numbers turning two minutes old;
+- after an error, exactly one minute after the answer, then the usual two-minute cycle again;
+- right away when the connection comes back;
+- when you open the menu (for numbers older than 15 seconds), at most once every 15 seconds per service.
+
+Files just updated by the tools postpone the checks by up to ten minutes and no more, so account switches still come through.
+
+When a window resets, its percentage drops to zero right away, without waiting for new data. When all the windows of a service have reset, the service leaves the bar until the next check: with an active plan it comes back at zero within two minutes while you use your Mac, with an expired plan no more numbers arrive and it doesn't come back.
+
+### When it can't check
+
+Allowance prefers a dash to a number it can't confirm:
+
+- once the numbers are more than three minutes old, a missing connection or a failed check turns them into dashes;
+- if only the first check fails while the numbers are still recent, the numbers stay until the second error and the same three minutes;
+- the dashes stay until a newer reading arrives, even if the connection comes back or Allowance restarts.
+
+Meanwhile the menu keeps the last values, so when you open it you see them together with their age.
+
+Claude has one more safeguard. `/usage` is a command that Claude Code handles by itself, without going through the model; if a reply shows that it reached the model, which would use up your limits, Allowance pauses live requests for a week. It keeps following the account and reading the snapshots, but since nothing can confirm Claude's numbers in the meantime, after three minutes they turn into dashes, as when offline.
+
+### Near the limit
+
+In the last tenth of a limit, its bar takes the color the service has in the app icon, terracotta for Claude and blue for Codex. The numbers stay white or black, to keep them as readable as possible.
+
+### Claude Code settings
+
+Allowance adds its own status line only if you don't already have one. The change is minimal and is written only if it changes nothing but its own entry and nobody has edited the file in the meantime. A settings file kept as a symbolic link stays one, and if you remove the line, Allowance doesn't add it back.
+
+Uninstalling cleans up every file Allowance has touched. If a step fails, Allowance puts back what it had already changed, except a file someone else edited in the meantime, which it leaves as it is.
+
+### Updates
+
+Once a day Allowance checks whether a newer version exists. It's the only request it makes on its own, to GitHub, and it carries nothing about you or your usage. A new version is installed only after macOS has confirmed that it's signed and notarized by the same developer, with the menu closed and the Mac idle, and if it doesn't start, the previous version comes back. When an update can't install itself, a row appears in the menu that leads to the download page, where you install it the same way as the first time. This happens when the app belongs to another user of the Mac or sits in a folder you can't write to, when the new version fails verification or doesn't download after three attempts, and when a new version didn't start and the previous one came back. To turn updates off, open the menu while holding Option, the key that shows hidden menu items in macOS, and uncheck Automatic Updates. Copies built from source, instead, never look for updates and are updated with `git pull` followed by `./install.sh`.
+
+### Built to last
+
+Allowance has no dependencies, and every call to Claude Code or Codex has a time limit, so a stuck tool doesn't get Allowance stuck too. The numbers arrive by two independent routes, the live check and what the tools write while you use them. If an update to Claude Code or Codex changes the format of one of them, Allowance doesn't mistake what it doesn't recognize for real numbers and carries on with the other, showing dashes only when neither can confirm them. This way it stays useful even before an updated version of Allowance comes out.
+
+macOS tells Allowance when the tools write a file (FSEvents), so it doesn't have to check it all the time. The same goes for drawing the bar: Claude Code's status line rewrites its snapshot often, but if the numbers stay the same the bar isn't redrawn, and instead of updating at fixed intervals Allowance wakes up only at the exact moment something has to change, such as a window resetting at the expected time or numbers that, without confirmation, turn into dashes when the three minutes run out.
+
+The symbols in the bar, an asterisk for Claude and a prompt for Codex, are drawn by Allowance itself and look the same on every Mac, whether the apps of the two services are installed or not. They don't depend on files of other apps, which could change with any of their updates, and they don't use the logos of Anthropic and OpenAI, which belong to them.
+
+### On the Mac
+
+VoiceOver reads every percentage and every state, changes arrive with a dissolve, and the item follows light and dark menu bars. Allowance is a regular login item, which you can turn off in System Settings, and it runs natively on Apple silicon and Intel. When no service has numbers to show it takes no space in the bar, and if you open it again with a double-click from the Applications folder or from Spotlight, it appears for a minute and opens its menu, so you can see its status at any time.
+
+The menu follows the language of your Mac: English, Italian, French, German, Spanish (Spain and Latin America), Brazilian Portuguese, Japanese, Korean, Hindi and Indonesian. The names of the limits are the ones Claude uses, for both services, while Quit and Cancel are the macOS ones, and any other language falls back to English.
 
 ## Install
 
-Open the downloaded image and drag Allowance to Applications. Requires macOS 14 and Claude Code or Codex signed in. Without `jq` the app still checks live limits, but the status line skips snapshots.
+It installs the way you're used to on macOS: open the downloaded image and drag Allowance to the Applications folder. The image and the app are signed with a Developer ID, which identifies who publishes them and lets macOS notice any later change. They're also notarized, which means Apple scanned them for malicious software before they were published, and they could be revoked if a problem came up later. On first launch macOS checks the signature and the notarization and only asks for the confirmation it asks for every app downloaded from the Internet. You need macOS 14 or later and Claude Code, Codex or both, with an account signed in. To save the status line snapshots Allowance uses `jq`, included in macOS since version 15; without it, Allowance still checks the limits live.
 
-To build it from source instead:
+To uninstall it, open the menu while holding Option and choose Uninstall Allowance. This removes the login item, the status line and the cached data, then the app moves to the Trash on its own.
+
+To build it from source instead, you need the Xcode command line tools:
 
 ```
 ./install.sh
 ```
 
-Builds `~/Applications/Allowance.app` and opens it, with the Xcode command line tools. A copy built on another Mac is not notarized. On first launch, allow it in System Settings > Privacy & Security.
+The command creates `~/Applications/Allowance.app` and opens it. A copy built on another Mac isn't notarized, so on first launch you would have to allow it in System Settings > Privacy & Security.
 
 ## Development
 
 ```
-git config core.hooksPath .githooks    # commit message and pre-commit checks
+git config core.hooksPath .githooks    # commit message checks and checks before every commit
 Tests/run.sh                           # logic, status line and translation tests (needs jq, in /usr/bin since macOS 15)
 ```
 
+Before every commit the hook runs the tests, which cover the logic, the status line and the translations: every language must translate the same sentences as English, with the same placeholders. The tests run in a temporary folder and never touch the real files.
+
 ---
 
-<p align="center">MIT License. Not affiliated with Anthropic or OpenAI. Claude and Codex are trademarks of their respective owners.</p>
+<p align="center"><sub>¹ Measured with Allowance idle on a MacBook Air with Apple silicon.</sub></p>
+
+<p align="center"><sub>MIT License. Allowance is an independent app, not affiliated with or endorsed by Anthropic or OpenAI. Claude and Codex are trademarks of their respective owners.</sub></p>
