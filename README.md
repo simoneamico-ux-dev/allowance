@@ -111,7 +111,7 @@ Tests/run.sh                           # logic, status line and translation test
 Tests/run.sh view snapshots            # only the groups of logic tests named, for a quick check while working on them
 ```
 
-Before every commit the hook runs the tests, which cover the logic, the status line and the translations: every language must translate the same sentences as English, with the same placeholders. The tests run in a temporary folder and never touch the real files. The logic tests come in groups, and each group runs in a process of its own, with a new home and a clean environment, so no group depends on what another left behind and the shell settings of whoever runs them can't change the result. Each group's name appears next to its results.
+Before every commit the hook runs the tests, which cover the logic, the status line and the translations: every language must translate the same sentences as English, with the same placeholders. The tests run in a temporary folder and never touch the real files. The logic tests come in groups, and each group runs in a process of its own, with a new home and a clean environment, so no group depends on what another left behind and the shell settings of whoever runs them can't change the result. Each group's name appears next to its results. The same tests also run on GitHub, on macOS 15 and macOS 26, each on Apple silicon and on Intel, and a release is signed only from a commit that passed them there.
 
 ---
 

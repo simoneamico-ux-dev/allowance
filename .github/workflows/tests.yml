@@ -1,0 +1,40 @@
+# DESIGN ---------------------------------------------------------------------
+# This workflow runs `Tests/run.sh` on GitHub's Macs: macOS 15 and macOS 26,
+# each on Apple silicon and on Intel, so the tests also run on systems and
+# processors other than the Mac they're written on. macOS 14, the oldest system
+# Allowance supports, has no runner on GitHub any more.
+#
+# I chose to start it by hand while the repository is private, because every
+# minute of a Mac runner is paid, and `release.sh` asks GitHub whether it passed
+# on the commit being released. It only reads the repository: no secrets, no
+# action other than GitHub's own checkout, fixed to a commit, and signing and
+# notarization stay on my Mac.
+# ----------------------------------------------------------------------------
+name: tests
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    name: ${{ matrix.runner }}
+    strategy:
+      # A system that fails doesn't stop the others, so a run says which ones fail
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel, macos-26, macos-26-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The newest Xcode of the image, release candidates and betas left out, since the app is built with the newest Swift
+      - name: Xcode
+        run: |
+          xcode=$(ls -d /Applications/Xcode_*.app | grep -E '/Xcode_[0-9.]+\.app$' | sort -V | tail -n 1)
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          sw_vers
+          DEVELOPER_DIR="$xcode/Contents/Developer" xcrun swiftc --version
+      - name: Tests
+        run: Tests/run.sh

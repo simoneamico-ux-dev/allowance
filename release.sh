@@ -20,7 +20,9 @@
 #
 # It needs a "Developer ID Application" certificate of the team written in
 # AppUpdate.swift and, in the Keychain, the "allowance-notary" profile of
-# notarytool, Apple's tool that sends a package to notarization.
+# notarytool, Apple's tool that sends a package to notarization. It also needs
+# `gh` signed in, because I chose to sign only a commit whose tests passed on
+# GitHub, on every system of `.github/workflows/tests.yml`.
 # ----------------------------------------------------------------------------
 set -e
 root="$(cd "$(dirname "$0")" && pwd)"
@@ -64,6 +66,12 @@ if ! $dry; then
   else
     echo "GitHub answered $code for the published build."; exit 1
   fi
+  # What gets signed is exactly the commit that passed the tests on GitHub, so nothing may wait outside it
+  [ -z "$(git -C "$root" status --porcelain)" ] || { echo "Commit or set aside the changes first: a release is built from a commit."; exit 1; }
+  commit=$(git -C "$root" rev-parse HEAD)
+  passed=$(gh run list --repo simoneamico-ux-dev/allowance --workflow tests.yml --commit "$commit" --status success --json databaseId --jq length) \
+    || { echo "GitHub could not be asked whether the tests passed on $commit."; exit 1; }
+  [ "$passed" -gt 0 ] || { echo "The tests have not passed on GitHub for $commit: push it, then gh workflow run tests.yml."; exit 1; }
 fi
 
 # A release that doesn't pass the tests isn't built
