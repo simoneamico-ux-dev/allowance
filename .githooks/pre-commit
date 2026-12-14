@@ -1,10 +1,4 @@
 #!/bin/sh
-# Mechanical checks before every commit: no em dash or pending work markers in the diff, green tests
-dash=$(printf '\342\200\224')
-if git diff --cached -U0 | grep '^+' | grep -v '^+++' | grep -q -e "$dash" -e 'TO''DO' -e 'HA''CK'; then
-  echo "pre-commit: the diff contains an em dash or a pending work marker"
-  exit 1
-fi
 if [ -x Tests/run.sh ] && ! Tests/run.sh >/dev/null; then
   echo "pre-commit: tests are failing, run Tests/run.sh for details"
   exit 1

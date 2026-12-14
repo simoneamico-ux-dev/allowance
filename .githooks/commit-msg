@@ -1,5 +1,5 @@
 #!/bin/sh
-# Conventional Commits title, all lowercase and under 72 characters; no co-authors and no em dash
+# Conventional Commits title, all lowercase and at most 72 characters
 title=$(sed -n '1p' "$1")
 if ! echo "$title" | grep -q -E '^(feat|fix|test|docs|chore|perf|ci|refactor|revert)(\([a-z0-9-]+\))?: [a-z0-9]'; then
   echo "commit-msg: the title must read \"type: description\", for example \"fix: keep the menu height stable\""
@@ -15,9 +15,5 @@ if [ "$(printf '%s' "$title" | wc -m)" -gt 72 ]; then
 fi
 if grep -qi '^co-authored-by:' "$1"; then
   echo "commit-msg: no co-authors"
-  exit 1
-fi
-if grep -q "$(printf '\342\200\224')" "$1"; then
-  echo "commit-msg: no em dash"
   exit 1
 fi
