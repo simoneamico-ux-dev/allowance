@@ -1,10 +1,12 @@
 #!/bin/sh
 # DESIGN ---------------------------------------------------------------------
-# Assembles an unsigned Allowance.app for install.sh and release.sh: a universal
-# binary, the status line, the translations, the icon and the Info.plist. The
-# identifier is read from AppUpdate.swift, so the app and its checks always
-# agree on it.
-# Usage: sh Tools/bundle.sh <out.app> <version> <build> [swiftc flags...]
+# This script assembles an unsigned Allowance.app for install.sh and release.sh:
+# a universal binary, the status line, the translations, the icon and the
+# Info.plist. I chose to read the identifier from AppUpdate.swift, so the app
+# and its checks always agree.
+#
+# It's used with `sh Tools/bundle.sh <out.app> <version> <build> [swiftc
+# flags...]`.
 # ----------------------------------------------------------------------------
 set -e
 root="$(cd "$(dirname "$0")/.." && pwd)"

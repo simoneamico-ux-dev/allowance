@@ -1,21 +1,21 @@
 /* DESIGN ------------------------------------------------------------------
- * Tests for the Allowance logic: parsing /usage, Codex replies, session files,
- * snapshots per session, account switches, edits to the Claude Code settings and
- * configurations moved with CLAUDE_CONFIG_DIR or CODEX_HOME.
+ * These are the tests of the logic of Allowance, namely the parsing of
+ * `/usage`, the answers of Codex, the session files, the per-session snapshots,
+ * the account switches, the changes to the Claude Code settings and the
+ * configurations moved with `CLAUDE_CONFIG_DIR` or `CODEX_HOME`.
  *
- * I chose dependency-free tests compiled together with the app's sources. They
- * create a fresh temporary home (ALLOWANCE_HOME, set by run.sh), so a link
- * planted in a folder used before cannot lead them to real files. Preferences
- * live in a suite stored inside that home, so they go with it.
+ * I chose tests with no dependencies, compiled together with the sources of the
+ * app. They create a new temporary home (`ALLOWANCE_HOME`, set by run.sh), so a
+ * symbolic link left in a folder already used can't lead them to real files.
  * ------------------------------------------------------------------------- */
 
 import Foundation
 import AppKit
 
-// One line at a time, so a crash cannot swallow the failures printed before it
+// One line at a time, so a crash doesn't take away the failures printed before it
 setvbuf(stdout, nil, _IOLBF, 0)
 
-// Two modes of this binary, for the update tests that need another process: report its session, or wait and end
+// Two modes of this binary for the update tests that need another process: report its own session, or wait and end
 if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--report-session" {
     try? "\(getsid(0)) \(getpid())".write(toFile: CommandLine.arguments[2], atomically: true, encoding: .utf8)
     exit(0)
@@ -25,8 +25,8 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--linger", let
     exit(0)
 }
 
-// Symlinks and "/." spellings are resolved first, so only a real temporary folder passes.
-// Resolving drops "/private" from a path that exists, so both spellings of /tmp count
+// Symbolic links and spellings with "/." are resolved first, so only a real temporary folder passes. Resolving drops
+// "/private" from a path that exists, so both spellings of /tmp are valid.
 func resolved(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().standardized.path }
 func allowedHome(_ path: String) -> Bool {
     let testHome = resolved(path)
@@ -52,7 +52,7 @@ try? fm.createDirectory(atPath: home + "/.claude", withIntermediateDirectories: 
 try? fm.createDirectory(atPath: codexDir, withIntermediateDirectories: true)
 check(!allowedHome("/private/tmp-other/missing-\(UUID())") && !allowedHome("/tmp-other/missing-\(UUID())") && allowedHome(home),
       "even a nonexistent home needs a real temporary parent")
-// A suite named by a path lives in that file: inside the fresh test home, each run has its own and leaves nothing behind
+// A preferences store given by path lives in that file: inside the new test home each run has its own and leaves nothing behind
 let prefsDomain = home + "/preferences"
 prefs = UserDefaults(suiteName: prefsDomain)!
 prefs.set(true, forKey: "probe")
@@ -267,7 +267,7 @@ check(wake([.codex: reading(1, 2, updated: t0 - 180)], watched: [.codex]) == 1,
 check(wake([.codex: reading(1, 2, updated: t0 + 100)], dashed: [.codex]) == 160,
       "after a rollback past the observation VoiceOver still wakes when its age starts advancing")
 
-// The checks of one service, second by second from numbers taken at `at`
+// The checks of a service, second by second, starting from numbers taken at `at`
 func moment(_ s: Double) -> Date { at.addingTimeInterval(s) }
 var c = Checks()
 check(c.due(age: 30, at: moment(30)), "a service never checked is asked at once")
@@ -281,7 +281,6 @@ check(!files.due(age: 110, at: moment(110)) && files.due(age: 120, at: moment(12
       "numbers from the files are checked when they turn two minutes old, however long ago the last check answered")
 check(!c.due(age: 30, at: moment(598)) && c.due(age: 30, at: moment(599)),
       "fresh numbers from the files skip the check, but every ten minutes it runs anyway, for an account switch")
-// Asked at two minutes and failed: the numbers stay, and one more try comes a minute after the answer
 c.start(at: moment(120))
 c.finish(settled: false, reading: moment(0), age: 121.5, at: moment(121.5))
 check(c.current(reading: moment(0), age: 121.5, offline: false) && c.current(reading: moment(0), age: 181, offline: false),
@@ -296,7 +295,6 @@ c.start(at: moment(303))
 c.finish(settled: true, reading: moment(304), age: 0, at: moment(304))
 check(c.current(reading: moment(304), age: 0, offline: false) && c.failures == 0, "new numbers end the dashes and the count")
 
-// Offline the numbers turn to dashes at three minutes; back online they stay so until new ones arrive
 var n = Checks()
 n.start(at: moment(-1))
 n.finish(settled: true, reading: moment(0), age: 0, at: moment(0))
@@ -310,7 +308,6 @@ stillFailing.start(at: moment(400))
 stillFailing.finish(settled: false, reading: moment(0), age: 401.5, at: moment(401.5))
 check(!stillFailing.current(reading: moment(0), age: 401.5, offline: false), "back online with a failed check, the dashes stay")
 
-// Numbers already old when a check fails give way to dashes at once: the second try is a grace only for fresh ones
 var w = Checks()
 w.start(at: moment(-3601))
 w.finish(settled: true, reading: moment(-3600), age: 0, at: moment(-3600))
@@ -464,7 +461,7 @@ try! fm.createSymbolicLink(atPath: home + "/npm/bin/codex", withDestinationPath:
 check(nativeCodex(for: home + "/npm/bin/codex") == canonical(nativeBinary), "the npm wrapper leads to the native binary of its own package, wherever npm lives")
 check(nativeCodex(for: localClaude) == nil, "any other executable is used as it is")
 
-// MARK: - Running tools
+// MARK: - Running the tools
 
 func runTool(_ exe: String, _ args: [String], deadline: TimeInterval,
              environment: [String: String?] = ["PATH": "/usr/bin:/bin"]) -> (data: Data, status: Int32?, seconds: Double)? {
@@ -503,7 +500,7 @@ for shell in ["/bin/sh", "/bin/bash", "/bin/zsh"] {
           && found.homes == Homes(claude: "/x/work/", codex: nil), "the shell probe gets the same answers from \(shell)")
 }
 
-// MARK: - Codex replies
+// MARK: - Codex answers
 
 func reply(_ id: Int, _ result: Any) -> [String: Any] { ["id": id, "result": result] }
 let chatgpt = reply(2, ["account": ["type": "chatgpt", "email": "user@example.com", "planType": "plus"], "userId": "user-1"])
@@ -606,7 +603,8 @@ read -r line
 yes '{"method":"noise","params":{}}' | head -c 6000000
 """#)
 let flooded = askCodex(flooding)
-// Measured 0.7 s reading only new lines, 8.5 s parsing everything again for every chunk
+// I measured 0.7 s reading only the new lines and 8.5 s parsing everything again at every chunk, so the 4-second
+// threshold separates the two cases.
 if case .failed? = flooded.live { check(flooded.seconds < 4, "a server that floods its output is cut off quickly") } else { check(false, "a flooding server gives no reading") }
 let replyLines: [String] = [#"{"id":1,"result":{}}"#, #"{"method":"note"}"#, #"{"id":3,"result":{"x":1}}"#]
 let lines = Data((replyLines.joined(separator: "\n") + "\n").utf8)
@@ -705,7 +703,7 @@ session("before-switch", 90, 90, observed: now() + 50, started: t0 - 1000)
 store.reloadClaude()
 check(store.usage[.claude]?.session?.percent == 3, "a session started before the account switch is ignored")
 
-// A session of the same account, older than the reports, still holds numbers
+// A session of the same account, older than the answers, still holds numbers
 session("b-running", 40, 50, observed: now() - 5, started: now())
 store.apply(.noLimits(account: "B"), to: .claude)
 check(store.usage[.claude]?.visible(at: Date()) == true, "first report without limits: still visible")
@@ -728,7 +726,7 @@ store.apply(.noLimits(account: nil), to: .claude)
 check(store.usage[.claude]?.visible(at: Date()) == false, "signed out: hidden at once")
 session("after-signout", 7, 8, observed: now() + 100, started: now() + 1)
 store.reloadClaude()
-// Limits can only reach a session that is signed in, so a snapshot newer than the sign out means a new sign in
+// Limits can reach only a session with a signed-in account, so a snapshot more recent than the sign-out means a new sign-in
 check(store.usage[.claude]?.session?.percent == 7, "a session that got limits after a sign out shows up")
 
 store.save(windows(1, 2).merging(["account": "X", "updated": t0]) { $1 }, as: .codex)
@@ -807,7 +805,7 @@ func settings() -> String { (try? String(contentsOfFile: claudeSettings, encodin
 func statusCommand() -> String? { ((readJSON(claudeSettings) ?? [:])["statusLine"] as? [String: Any])?["command"] as? String }
 func write(_ text: String) { try! text.write(toFile: claudeSettings, atomically: true, encoding: .utf8) }
 func fresh() { prefs.removeObject(forKey: "statusLineSettings") }
-// The app only ever unlinks everywhere at once; one file at a time keeps these cases apart
+// The app always removes the status line from all the files together; here the tests do it one file at a time to keep these cases apart
 @discardableResult
 func unlinkStatusLine(_ path: String = claudeSettings) -> Bool { unlink([path]) }
 
@@ -983,7 +981,7 @@ check(store.usage[.claude]?.session?.percent == 33, "a reading dated in the futu
 snapshot("far-future", 98, config: baseHome, folder: baseHome + "/projects/p", observed: now() + 3 * 86400)
 snapshot("week-old", 12, config: baseHome, folder: baseHome + "/projects/p", observed: now() - 7 * 86400)
 snapshot("too-old", 13, config: baseHome, folder: baseHome + "/projects/p", observed: now() - 9 * 86400)
-// What a folder redirected elsewhere could hold: someone else's file, a link, a folder, a file I cannot read
+// What a folder redirected elsewhere might hold: someone else's file, a symbolic link, a folder, an unreadable file
 writeJSON(["theme": "dark"], to: claudeSessionsDir + "/settings.json")
 writeJSON(["observed": 0.0, "note": "kept by another app"], to: claudeSessionsDir + "/other.json")
 let outside = home + "/outside.json"
@@ -1042,7 +1040,7 @@ store.reloadClaude()
 check(store.usage[.claude]?.session?.percent != 46, "a session started the second before the switch does not")
 for file in (try? fm.contentsOfDirectory(atPath: claudeSessionsDir)) ?? [] { try? fm.removeItem(atPath: claudeSessionsDir + "/" + file) }
 try? fm.removeItem(atPath: store.path(.claude))
-// An earlier status line stamped its idle session with the time it ran, ten minutes after its last reply
+// An earlier status line dated its idle session with the time it ran, 10 minutes after its last answer
 writeJSON(["session": ["used_percentage": 30.0, "resets_at": t0 + 3600], "updated": now(), "observed": now() - 600, "started": now() - 900,
            "config": baseHome], to: claudeSessionsDir + "/idle.json")
 store.reloadClaude()
@@ -1051,7 +1049,7 @@ check(store.usage[.claude]?.session?.percent == 30 && store.age(.claude) > 590 &
 
 // MARK: - From a check to the item
 
-// No application or status item is launched. Only the files in the test home and the synchronous answers of missing tools are used
+// These tests start no app and no menu bar item, and use only the files in the test home and the synchronous answers of the missing tools
 MainActor.assumeIsolated {
     let app = AppDelegate()
     app.idleSeconds = { 0 }
@@ -1211,7 +1209,6 @@ MainActor.assumeIsolated {
     app.idleSeconds = { 0 }
     defer { app.resetTimer?.invalidate(); app.retryTimers.values.forEach { $0.invalidate() } }
     app.networkChanged(true)
-    // Decision C: with the live check off for the week, Claude numbers past three minutes are dashes, as offline
     fm.createFile(atPath: claudeLiveOff, contents: nil)
     let suspendedAt = now() - 170
     app.store.usage[.claude] = reading(2, 4, updated: suspendedAt)
@@ -1224,7 +1221,6 @@ MainActor.assumeIsolated {
     app.store.usage[.claude] = nil
     app.checks[.claude] = nil
 
-    // A first failure is retried exactly a minute after its answer; a second one waits for the usual schedule
     app.store.save(windows(6, 7).merging(["updated": now() - 600, "account": "R"]) { $1 }, as: .codex)
     app.received(.failed, for: .codex, generation: app.generation)
     check(abs((app.retryTimers[.codex]?.fireDate.timeIntervalSinceNow ?? 0) - 60) < 2 && app.lastDrawn == "codex-",
@@ -1232,7 +1228,7 @@ MainActor.assumeIsolated {
     app.received(.failed, for: .codex, generation: app.generation)
     check(app.retryTimers[.codex] == nil, "a second failure leaves the retry to the two minute schedule")
 
-    // The dashes survive a restart: a new delegate restores the doubt for the same configuration
+    // A new `AppDelegate` restores the doubt for the same configuration
     let again = AppDelegate()
     again.idleSeconds = { 0 }
     defer { again.resetTimer?.invalidate() }
@@ -1245,7 +1241,6 @@ MainActor.assumeIsolated {
     again.redraw(at: Date())
     check(again.lastDrawn == "codex6%+7%+", "newer numbers end the restored dashes")
 
-    // A wake redraws at once, and the next discovery moves with a clock correction
     again.store.usage[.codex] = reading(8, 9, updated: now())
     again.screensSlept()
     again.woke()
@@ -1259,7 +1254,7 @@ MainActor.assumeIsolated {
 }
 check(!shellProbe.contains("; printenv"), "the probe reads the environment with /usr/bin/printenv, whatever PATH the profile leaves")
 
-// A Claude session dated a little ahead keeps the bar visible after a sign out is saved, so the check is not settled
+// A Claude session dated a little ahead keeps the bar visible after a sign-out was saved, so the check isn't settled
 for file in (try? fm.contentsOfDirectory(atPath: claudeSessionsDir)) ?? [] { try? fm.removeItem(atPath: claudeSessionsDir + "/" + file) }
 homes = Homes()
 writeJSON(windows(10, 20).merging(["account": "Z", "updated": now() - 10, "observed": now() - 10]) { $1 }, to: store.path(.claude))
@@ -1270,7 +1265,7 @@ check(!store.apply(.noLimits(account: nil), to: .claude) && store.usage[.claude]
 try? fm.removeItem(atPath: claudeSessionsDir + "/ahead.json")
 try? fm.removeItem(atPath: store.path(.claude))
 
-// One point can be rounding only across sources reporting the same window
+// One point can be rounding only between sources that report the same window
 func observation(_ name: String, _ percent: Double, _ time: Any?, reset: Double = t0 + 3600,
                  config: String? = canonical(claudeHome), started: Double = t0 - 600) {
     let path = name == "live" ? store.path(.claude) : claudeSessionsDir + "/" + name + ".json"
@@ -1334,7 +1329,7 @@ check(store.usage[.claude]?.session?.percent == 84, "an account switch also rule
 homes = Homes()
 try! fm.removeItem(atPath: store.path(.claude))
 
-// Only an active fallback can age the pair, even without a new file event
+// Only a fallback snapshot still running can give the pair its age, even without a new file event
 observation("shot", 45, t0 - 400, reset: t0 + 60)
 writeJSON(["weekly": ["used_percentage": 21, "resets_at": t0 + 7200], "observed": t0, "started": t0 - 600],
           to: middleShot)
@@ -1360,7 +1355,7 @@ check(store.age(.claude, at: at) == 0, "a fallback already expired at load contr
 try! fm.removeItem(atPath: shot)
 try! fm.removeItem(atPath: middleShot)
 
-// A sign out followed by a clock correction can put an old session ahead of the new cutoff
+// A sign-out followed by a clock correction can put an old session ahead of the new cutoff
 let rollback = now() - 180
 session("signed-out", 85, 85, observed: rollback + 160, started: rollback + 150)
 store.apply(.limits(windows(85, 85), account: "A"), to: .claude)
@@ -1423,7 +1418,7 @@ check(trustedHop(URL(string: "https://github.com/a"), hops: 1) && trustedHop(URL
       && !trustedHop(URL(string: "https://github.com/a"), hops: 6) && !trustedHop(nil, hops: 1),
       "downloads follow only secure redirects among GitHub's own hosts, and only a few")
 
-// The physical path: /var is a link to /private/var, and a copy reached through a link is not replaced on its own
+// The physical path: /var is a symbolic link to /private/var, and a copy reached through a link isn't replaced automatically
 try! fm.createDirectory(atPath: home + "/updates", withIntermediateDirectories: true)
 let updates = physical(home + "/updates")!
 // A real executable, so the fake apps can carry a real signature; the marker tells the copies apart
@@ -1508,7 +1503,7 @@ fm.createFile(atPath: odd + "/Allowance.dmg/notes.txt", contents: Data("keep".ut
 clearStaging(URL(fileURLWithPath: odd))
 check(fm.fileExists(atPath: odd + "/Allowance.dmg/notes.txt"), "only the kind of thing I put there is removed: a folder named like the image stays")
 
-// A real disk image, attached and detached as an update does
+// A real disk image, mounted and detached as an update does
 let imageSource = updates + "/dmg-source"
 makeApp(imageSource + "/Allowance.app", marker: "dmg")
 try! fm.createSymbolicLink(atPath: imageSource + "/Applications", withDestinationPath: "/Applications")
@@ -1544,7 +1539,7 @@ check(attached(junkStage.appendingPathComponent("Allowance.dmg"), at: junkStage.
       "an image that does not attach counts as a failed attempt")
 clearStaging(junkStage)
 
-// Processes: copies of this test binary stand in for the apps
+// Processes: copies of this test binary play the part of the apps
 let lingering = updates + "/lingering/Allowance"
 try! fm.createDirectory(atPath: updates + "/lingering", withIntermediateDirectories: true)
 try! fm.copyItem(atPath: CommandLine.arguments[0], toPath: lingering)
@@ -1568,7 +1563,7 @@ let session = ((try? String(contentsOfFile: sessionFile, encoding: .utf8)) ?? ""
 check(session.count == 2 && session[0] == session[1] && session[0] != String(getsid(0)),
       "the helper leads a session of its own, so ending the app does not end it")
 
-// The new app confirms its launch; the helper waits for that, and tells a failure from a slow start
+// The new app confirms its launch; the helper waits for it and tells a failure from a slow launch
 let confirmFolder = updates + "/confirm"
 makeApp(confirmFolder + "/Allowance.app", marker: "confirm")
 confirmUpdate(arguments: ["Allowance", "--updated", confirmFolder], build: 7)
@@ -1590,7 +1585,7 @@ check(awaitLaunch(confirmation: confirmation, build: 8, executable: lingering, g
 lingerer.terminate()
 lingerer.waitUntilExit()
 
-// The last step, run from the old app once it has quit
+// The last step, run by the old app after it has quit
 func exitedPid() -> pid_t {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/true")
@@ -1609,7 +1604,7 @@ func finishScene(_ name: String) -> Scene {
                  handoff: Handoff(folder: folder, build: 9, installed: installed, oldBuild: 5)!)
 }
 var events: [String] = []
-// Our apps are told apart by identifier and build, as the real check does after the signature
+// The apps of these tests differ by identifier and build, as the real check does after the signature
 let bundleCheck: (URL, Int) -> Bool = { url, build in bundleMatches(url, build: build) }
 func finish(_ scene: Scene, pid: pid_t? = nil, wait: TimeInterval = 120, check: @escaping (URL, Int) -> Bool = bundleCheck,
             launch: @escaping (URL) -> Launch = { _ in .confirmed }) -> Bool {
@@ -1717,14 +1712,14 @@ check(!finish(scene, pid: getpid(), wait: 0.3) && marker(scene.installed.path) =
       "nothing is replaced while the old app is still running, and the update is left to the user")
 forgetUpdates()
 
-// The real transfer, with GitHub replaced by answers made on the spot: nothing reaches the network
+// The real transfer, with GitHub replaced by answers built on the spot: nothing reaches the network
 final class GitHubStub: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         guard let url = request.url, url.path != "/hang" else { return }
         if url.path == "/announced" {
-            // Announced too large, then only a little arrives: only the announcement can stop it
+            // Announced as too large, then only a bit of it arrives: only the announcement can stop it
             client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
                                                                   headerFields: ["Content-Length": "1000000"])!, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: Data(count: 70_000))
@@ -1779,12 +1774,11 @@ for target in ["https://example.com/a", "https://objects.githubusercontent.com/b
 hopper.cancel()
 check(hops == [false, true, true, true, true, false], "a redirect elsewhere is refused, and so is a sixth one")
 
-// The texts of a menu, its titles and the labels of its rows
 func menuTexts(_ menu: NSMenu) -> [String] {
     menu.items.flatMap { item in [item.title] + (item.view?.subviews.compactMap { ($0 as? NSTextField)?.stringValue } ?? []) }
 }
 
-// The schedule, with the network replaced by files written on the spot
+// The update schedule, with the network replaced by files written on the spot
 MainActor.assumeIsolated {
     let app = AppDelegate()
     app.idleSeconds = { 0 }
@@ -1965,7 +1959,7 @@ MainActor.assumeIsolated {
     check(!fm.fileExists(atPath: moved.path), "an app replaced on disk while running is not replaced again")
     check(spawned.isEmpty && quits == 0 && prefs.object(forKey: "handoff") == nil, "a candidate that is dropped starts no helper and does not quit")
 
-    // Installing, with the helper and the quit only recorded
+    // The install, with the helper and the quit only recorded
     let ready = stagingFolder(for: app.installedApp)!
     makeApp(ready.path + "/Allowance.app", build: "4", marker: "ready")
     app.update.staged = (ready.appendingPathComponent("Allowance.app"), 4)
@@ -1988,7 +1982,7 @@ MainActor.assumeIsolated {
     app.idleSeconds = { 0 }
     clearStaging(ready)
 
-    // Quitting while an image is attached
+    // Quitting while an image is mounted
     let preparing = stagingFolder(for: app.installedApp)!, preparingImage = preparing.appendingPathComponent("Allowance.dmg")
     runSystemTool("/usr/bin/hdiutil", ["create", "-quiet", "-volname", "Allowance", "-srcfolder", imageSource, "-format", "UDZO", preparingImage.path])
     try! fm.createDirectory(at: preparing.appendingPathComponent("image"), withIntermediateDirectories: false)
@@ -2001,7 +1995,7 @@ MainActor.assumeIsolated {
           "quitting while an image is being prepared detaches it and removes its folder")
     app.update.preparing = nil
 
-    // Switching off
+    // Turning updates off
     forgetUpdates()
     answer = nil
     app.updateTick()
@@ -2051,7 +2045,7 @@ identifierScript.waitUntilExit()
 check(String(data: identifierOut.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) == appIdentifier + "\n",
       "the build scripts read the same identifier as the app")
 
-// The marks are drawn by Allowance itself: every service has one, and the two never look alike
+// Allowance draws the marks itself: each service has its own, and the two never look alike
 func ink(_ image: NSImage) -> [Bool] {
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 32, pixelsHigh: 32, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
                                isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!

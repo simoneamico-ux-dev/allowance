@@ -1,9 +1,9 @@
 /* DESIGN ------------------------------------------------------------------
- * What Allowance knows, on disk and in memory: one live reading per service, one
- * Claude snapshot per session, and the cutoff set when the account changes. The
- * newest usable observation wins for each window, with five minutes of clock
- * skew allowed. The older active contributor gives the pair its age. A service hides
- * on sign out or a switch, or after two reports of no limits for one account.
+ * This is what Allowance knows, on disk and in memory, in particular a live
+ * reading per service, a Claude snapshot per session and the cutoff set when
+ * the account changes. I chose that for each window the most recent usable
+ * observation wins, and that among the sources still running the oldest one
+ * gives the pair of windows its age.
  * ------------------------------------------------------------------------- */
 
 import Foundation
@@ -28,7 +28,7 @@ final class Store {
         return Usage(json)
     }
 
-    // A clock moved backwards can leave future dated readings: they count as stale, not as fresh
+    // A clock moved back can leave readings dated in the future, which are treated as old and not as recent
     func age(_ service: Service, at now: Date = Date()) -> TimeInterval {
         guard let t = usage[service]?.updated(at: now) else { return .infinity }
         let a = now.timeIntervalSince(t)
@@ -42,10 +42,11 @@ final class Store {
     func excluded(_ service: Service) -> Set<String> { Set(readJSON(path(service))?["excluded"] as? [String] ?? []) }
 
     /*
-     * A clock moved back leaves times in the future: the cutoff of an account switch
-     * and the moment a service hid. Brought to the present once, they stop moving
-     * with the clock. I keep the names the old cutoff ruled out, since those
-     * sessions can now look newer than the switch.
+     * A clock moved back can leave in the future the cutoff of an account
+     * switch and the moment a service was hidden. Brought to the present once,
+     * they stop moving with the clock. The names the old cutoff excluded stay
+     * excluded, because those sessions may now look more recent than the
+     * switch.
      */
     func settleFutureTimes(at time: Double = now()) {
         for service in Service.allCases {
@@ -78,10 +79,10 @@ final class Store {
         var hidden: Bool { json["empty"] as? Bool == true }
     }
 
-    // The newest observation wins per window. Nothing from before the service hid fills a gap
+    // Nothing that arrived before the service was hidden can fill a gap
     func reloadClaude() {
         let live = readJSON(path(.claude)), followed = canonical(claudeHome)
-        // stat gives whole seconds, so a session started in the very second of a switch still counts
+        // `stat` gives whole seconds, so the cutoff is rounded down and a session started in the very second of the switch stays included
         let since = (live?["accountSince"] as? Double ?? 0).rounded(.down)
         let ignored = Set(live?["excluded"] as? [String] ?? [])
         let now = Date(), latest = now.timeIntervalSince1970 + 300
@@ -101,9 +102,11 @@ final class Store {
         let comparable = live?["config"] as? String == followed
 
         /*
-         * Rounding can explain a point between the live check and the status
-         * line. I stop at the first reading from the other source, or sooner
-         * if a larger change in the same window came between them.
+         * Rounding can explain one point of difference between the live check
+         * and the status line. The search stops at the first reading of the
+         * other source, or sooner if a larger change came between the two in
+         * the same window. Two readings that reset less than 10 minutes apart
+         * are considered the same window.
          */
         func window(_ key: String) -> Limit? {
             guard let first = visible.firstIndex(where: { Limit($0.json[key]) != nil }),
@@ -126,10 +129,12 @@ final class Store {
     }
 
     /*
-     * A configuration copied with my status line inside writes here too, so a
-     * snapshot counts only when the configuration its session runs with is exactly
-     * the followed one; without that, when its transcript lives inside it; without
-     * either, written by an earlier build, only for the default configuration.
+     * A copied configuration with the status line of Allowance inside also
+     * writes here, so a snapshot is used only when the configuration its
+     * session runs with is exactly the followed one; failing that, when its
+     * transcript (the `.jsonl` file where Claude Code records the conversation)
+     * is inside that folder; failing both, that is when an earlier build wrote
+     * it, only for the default configuration.
      */
     func belongs(_ snapshot: [String: Any], to followed: String) -> Bool {
         switch (snapshot["config"] as? String, snapshot["folder"] as? String) {
@@ -139,13 +144,13 @@ final class Store {
         }
     }
 
-    // One file per Claude Code session, written by my status line
     func snapshots() -> [String] {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: claudeSessionsDir)) ?? []
         return names.filter { $0.hasSuffix(".json") }.map { claudeSessionsDir + "/" + $0 }
     }
 
-    // A redirected folder can hold unrelated JSON, so I require a dated, readable window in a regular file
+    // A redirected folder may hold unrelated JSON, so a file is deleted only if it's a regular file with a readable and
+    // dated window, and only after 8 days or if it's dated more than a day in the future.
     func pruneSessions() {
         for file in snapshots() {
             guard (try? FileManager.default.attributesOfItem(atPath: file))?[.type] as? FileAttributeType == .typeRegular,
@@ -155,12 +160,13 @@ final class Store {
         }
     }
 
-    // Only new numbers or a decision that hides the service settle a check. An already empty bar proves neither
+    // Only new numbers or a decision that hides the service settle a check, that is count it as done, and a bar already
+    // empty proves neither.
     @discardableResult
     func apply(_ live: Live, to service: Service) -> Bool {
         let stored = readJSON(path(service))
         let storedAccount = stored?["account"] as? String
-        // Only a known account replaced or signed out is a change, so the first run keeps its sessions
+        // Only a known account that's replaced or signed out of is a switch, so the first launch keeps its sessions
         let changed = { (account: String?) -> Bool in storedAccount != nil && storedAccount != account }
         let since = { (account: String?) -> Double in changed(account) ? now() : self.cutoff(service) }
         // What hides a service: no numbers, and the account they would belong to
@@ -170,7 +176,7 @@ final class Store {
             if let account { json["account"] = account }
             return json
         }
-        // Any other outcome in between starts the count over
+        // Any other outcome between two answers starts the count again
         let before = noLimitsBefore.removeValue(forKey: service)
         switch live {
         case .failed:
@@ -185,13 +191,14 @@ final class Store {
             save(data, as: service)
             return true
         case let .noLimits(account):
-            // A provider can misreport once: I hide on the second report in a row, or at once when signed out or the account changed
+            // A provider can be wrong once, so the service hides at the second answer in a row, or at once after a
+            // sign-out or an account switch.
             noLimitsBefore[service] = account
             guard account == nil || changed(account) || account == before else { return false }
             save(empty(account), as: service)
         case let .accountOnly(account):
             guard account != storedAccount else { return false }
-            // A switch drops the old numbers until the new account's arrive; a first account is only remembered
+            // A switch removes the old numbers until those of the new account arrive, while a first account is only remembered
             if changed(account) {
                 save(empty(account), as: service)
             } else {
@@ -213,7 +220,7 @@ final class Store {
               !(stored["excluded"] as? [String] ?? []).contains((file as NSString).lastPathComponent) else { return }
         let old = stored["updated"] as? Double ?? 0, seen = json["updated"] as? Double ?? 0
         let hiddenSince = stored["empty"] as? Bool == true ? stored["observed"] as? Double ?? 0 : 0
-        // Five minutes of clock skew are harmless. Beyond that a cached event gives way to the present
+        // 5 minutes of clock drift do no harm, while past that threshold a cached event gives way to the present
         guard seen > old || old > now() + 300, seen > hiddenSince, seen <= now() + 300 else { return }
         var json = json
         for k in ["account", "accountSince", "excluded"] { if let v = stored[k] { json[k] = v } }

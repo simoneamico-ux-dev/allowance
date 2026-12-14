@@ -1,13 +1,15 @@
 /* DESIGN ------------------------------------------------------------------
- * What the user sees, decided in one place: whether the item shows the services,
- * the rings or nothing, which readings are current, and the words for each case.
- * One instant drives visibility, percentages and the next wake-up, so a reset
- * or a change of freshness cannot fall between the picture and its timer.
+ * This file decides in one place what the user sees: whether the item shows the
+ * services, the rings or nothing, which readings are current and the words for
+ * each case. I chose that a single instant decides visibility, percentages and
+ * the next wake-up, so a reset or a change in freshness can't fall between the
+ * image and the timer that updates it.
  * ------------------------------------------------------------------------- */
 
 import Foundation
 
-// Terms come from Localizations/<lang>.lproj, matched by macOS to the Mac's language; English is the fallback
+// The texts come from `Localizations/<lang>.lproj`, picked by macOS from the language of the Mac, and where a
+// translation is missing English stays.
 func L(_ key: String) -> String { Bundle.main.localizedString(forKey: key, value: key, table: nil) }
 let uiLocale = Locale(identifier: Bundle.main.preferredLocalizations.first ?? "en")
 
@@ -22,7 +24,7 @@ func duration(_ seconds: TimeInterval, locale: Locale = uiLocale) -> String {
     return f.string(from: max(60, seconds)) ?? ""
 }
 
-// Claude and ChatGPT both say how long until a reset, not at what time: I do the same
+// Claude and ChatGPT both say how long until a reset, not at what time it happens, and Allowance does the same
 func resetPhrase(until date: Date, from start: Date = Date(), locale: Locale = uiLocale) -> String {
     String(format: L("resets in %@"), duration(date.timeIntervalSince(start), locale: locale))
 }
@@ -30,7 +32,6 @@ func resetPhrase(until date: Date, from start: Date = Date(), locale: Locale = u
 // What the rings say when no service has numbers to show
 enum Neutral { case checking, offline, noData }
 
-// What the item knows about one service
 struct Reading {
     let service: Service, usage: Usage
     var current = true
@@ -47,14 +48,14 @@ func readings(_ usage: [Service: Usage], at now: Date = Date(), current: (Servic
     Service.allCases.compactMap { s in usage[s].flatMap { $0.visible(at: now) ? Reading(service: s, usage: $0, current: current(s)) : nil } }
 }
 
-// Rings while the first checks run and for the neutral minute after, nothing once that is over
+// The rings while the first checks run and for the neutral minute after them, nothing once it's over
 func itemState(_ readings: [Reading], offline: Bool, checking: Bool, neutralShown: Bool) -> ItemState {
     if !readings.isEmpty { return .services(readings) }
     guard checking || neutralShown else { return .hidden }
     return .neutral(offline ? .offline : checking ? .checking : .noData)
 }
 
-// The bar is redrawn only when what you see changes, a bar going from empty to a hair included
+// The bar is redrawn only when what you see changes, including a bar going from empty to a sliver
 func barSignature(_ state: ItemState, at now: Date = Date()) -> String {
     switch state {
     case .hidden: return ""
@@ -66,7 +67,7 @@ func barSignature(_ state: ItemState, at now: Date = Date()) -> String {
     }
 }
 
-// An open menu cannot be rebuilt: when its shape changes, the new one waits for the next opening
+// An open menu can't be rebuilt, so when its shape changes, the new one waits for the next opening
 func menuShape(_ state: ItemState, offline: Bool) -> String {
     switch state {
     case .hidden: return ""
@@ -102,16 +103,17 @@ func spoken(_ state: ItemState, now: Date = Date()) -> String {
 }
 
 /*
- * The one wake-up the item needs: a reset, the end of the start or of the neutral
- * minute, a watched reading turning stale, or the next minute in the age of a
- * reading shown as dashes, so what VoiceOver reads keeps up with the menu.
+ * The only wake-up the item needs: a reset, the end of the launch or of the
+ * neutral minute, a watched reading (of a service no check can confirm at that
+ * moment) that stops being current, or the next minute in the age of a reading
+ * shown as dashes, so what VoiceOver reads keeps pace with the menu.
  */
 func nextRender(after now: Date, usage: [Service: Usage], neutralUntil: Date, checkingUntil: Date?,
                 watched: [Service], dashed: [Service] = []) -> Date? {
     var next = usage.values.flatMap(\.limits).compactMap(\.resets).filter { $0 > now }
     if neutralUntil > now { next.append(neutralUntil) }
     if let checkingUntil, checkingUntil > now { next.append(checkingUntil) }
-    // At exactly three minutes the reading is still current, so wake just past that boundary
+    // At exactly 3 minutes the reading is still current, so the wake-up falls just past that boundary
     for s in watched {
         if let stale = usage[s]?.updated(at: now)?.addingTimeInterval(staleAfter), stale >= now { next.append(stale.addingTimeInterval(1)) }
     }

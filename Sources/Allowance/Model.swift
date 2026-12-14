@@ -1,24 +1,26 @@
 /* DESIGN ------------------------------------------------------------------
- * The data Allowance works with: one usage window, the two windows of a service,
- * what a live check can answer, and the two services with the colors of their
- * rings in the app icon. A value I cannot trust never reaches the screen:
- * percentages out of range and resets years away count as missing.
+ * This file holds the data Allowance works with, namely a usage window, the two
+ * windows of a service, what a live check can answer, and the two services with
+ * the colors of their rings in the app icon. I chose that a value that can't be
+ * trusted never reaches the screen, so out-of-range percentages are treated as
+ * missing, while for a reset more than 400 days away only the date is dropped
+ * and the window is kept.
  * ------------------------------------------------------------------------- */
 
 import Cocoa
 
-// The two services in the order of the bar; the raw value names their files in the cache
+// The two services in the order of the bar; the raw value (`rawValue`) names their files in the cache
 enum Service: String, CaseIterable {
     case claude, codex
 
     var name: String { self == .claude ? "Claude" : "Codex" }
-    // The rings of the app icon (Tools/appicon.swift): Claude outside in terracotta, Codex inside in blue
+    // The rings of the app icon (Tools/appicon.swift)
     var color: NSColor {
         self == .claude ? NSColor(srgbRed: 0.851, green: 0.467, blue: 0.341, alpha: 1) : NSColor(srgbRed: 0.33, green: 0.38, blue: 1.0, alpha: 1)
     }
 }
 
-// A JSON true or false bridges to NSNumber too: it is never a number I can show
+// A JSON true or false also becomes an NSNumber, but it's never a number to show
 func number(_ any: Any?) -> NSNumber? {
     guard let n = any as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
     return n
@@ -31,7 +33,8 @@ struct Limit {
     func expired(at now: Date) -> Bool { resets.map { $0 <= now } ?? false }
     func used(at now: Date) -> Double { expired(at: now) ? 0 : percent }
 
-    // A damaged file must never reach Int(): out of range values count as missing
+    // A damaged file must never reach `Int()`, which crashes the app with an infinite or too large value, so
+    // out-of-range values are treated as missing.
     init?(_ any: Any?) {
         guard let d = any as? [String: Any], let p = number(d["used_percentage"])?.doubleValue,
               p.isFinite, p >= 0, p <= 1000 else { return nil }
@@ -60,7 +63,7 @@ struct Usage {
         timestamp = nil
     }
 
-    // Merged windows have individual dates. Once one resets, its zero needs no observation
+    // Windows merged from different sources each have their own date, and when one resets, its zero needs no observing
     func updated(at now: Date) -> Date? {
         timestamp ?? limits.filter { !$0.expired(at: now) }.compactMap(\.observed).min()
     }
@@ -69,11 +72,11 @@ struct Usage {
     func visible(at now: Date) -> Bool { limits.contains { !$0.expired(at: now) } }
 }
 
-// The account is an opaque identifier, never a token: it only tells me whether it changed
+// The account is an identifier and never a token, and it only serves to tell whether it changed
 enum Live {
     case limits([String: Any], account: String?)
     case noLimits(account: String?)
-    // An account with no numbers, as when the Claude live check is off: a switch or a sign out still counts
+    // An account without numbers, as when the live check of Claude is off, which is still enough to notice an account switch or a sign-out
     case accountOnly(String)
     case failed
 }
@@ -94,9 +97,10 @@ func parseDate(_ s: String?) -> Date? {
 }
 
 /*
- * Only the two windows the providers document, 300 and 10 080 minutes. A server
- * may round them, so 5% either way still counts; another bucket, a daily one say,
- * is ignored rather than mislabeled.
+ * Only the two windows the providers document, 300 and 10,080 minutes. A server
+ * may round them, so a gap of 5% either way is still accepted (15 and 504
+ * minutes), while another group of limits, a daily one for example, is ignored
+ * rather than given a wrong name.
  */
 func window(_ minutes: Double) -> String? {
     if abs(minutes - 300) <= 15 { return "session" }

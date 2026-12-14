@@ -1,31 +1,35 @@
 /* DESIGN ------------------------------------------------------------------
- * Updates for the copies published on GitHub, built from Apple's own pieces with
- * no dependency. Once a day, counted from the last check, I read the number of
- * the latest build from a fixed address. If it is higher I download the disk
- * image, verify its Developer ID signature before opening it, copy the app out
- * and verify that too: our team, our identifier, notarized, the very build
- * announced.
+ * This is where the updates of the copies published on GitHub live, and I chose
+ * to build them with Apple's own frameworks only, with no dependencies. Once a
+ * day, counting from the last check, Allowance reads the number of the latest
+ * build from a fixed address. If it's higher, Allowance downloads the disk
+ * image and checks its Developer ID signature (the certificate Apple uses to
+ * know who distributes apps outside the App Store) before opening it, then
+ * copies the app out and checks that too: my team, my identifier, the
+ * notarization (Apple's automatic check that lets macOS open the app without
+ * warnings) and exactly the announced build.
  *
- * With the menu closed and the Mac idle for five minutes I write down the
- * handoff (the folder, the builds, and the identity on disk of the folder and of
- * both apps), start a copy of myself in a session of its own and quit. The
- * helper finds everything again by identity, never by a path it is given. Once
- * I have quit it swaps the two apps in a single step and opens the new one,
- * which confirms by writing its build into the folder once it is in the menu
- * bar. Without that confirmation the old app goes back, but only if both apps
- * are still the ones swapped; anything that no longer matches is left in place.
+ * With the menu closed and the Mac idle for 5 minutes, Allowance writes the
+ * handoff (the folder, the builds and the identity on disk of the folder and of
+ * the two apps), starts a copy of itself, the helper, in a session of its own,
+ * and quits. The helper finds everything again by identity, never through a
+ * path it's given. Once Allowance has quit, the helper swaps the two apps in a
+ * single step and opens the new one, which confirms by writing its own build
+ * into the folder as soon as it has created its menu bar item, still hidden.
+ * Without that confirmation the old app comes back, but only if the two apps
+ * are still the ones that were swapped; anything that no longer matches stays
+ * where it is.
  *
- * What cannot happen on its own becomes one menu row to the release page, whose
- * address is written here: a copy that is not the user's to replace, a build
- * that failed its checks or is too large, three attempts at a build that came
- * to nothing. While the row waits the item stays in the bar, even with nothing
- * else to show. A network error only waits an hour. Copies built from source
- * never ask anything, and with the switch off nothing is asked at all.
+ * What can't happen on its own becomes a menu row that leads to the releases
+ * page, whose address is written here. This happens in these cases:
+ * - a copy the user can't replace
+ * - a build that failed the checks or is too large
+ * - 3 failed attempts on the same build
  * ------------------------------------------------------------------------- */
 
 import Cocoa
 
-// The permanent identity of the app: install.sh and release.sh write the same identifier
+// The app's permanent identity: install.sh and release.sh write the same identifier, which Tools/identifier.sh reads from this line
 let appIdentifier = "com.simoneamico.allowance"
 
 enum Release {
@@ -33,7 +37,7 @@ enum Release {
     static let page = URL(string: "https://github.com/simoneamico-ux-dev/allowance/releases")!
     static let build = URL(string: "https://github.com/simoneamico-ux-dev/allowance/releases/latest/download/build.txt")!
     static let image = URL(string: "https://github.com/simoneamico-ux-dev/allowance/releases/latest/download/Allowance.dmg")!
-    // GitHub answers through hosts of its own: a redirect anywhere else ends the check
+    // GitHub answers through hosts of its own, so a redirect to any other address ends the check
     static let hosts: Set<String> = ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"]
     static let maxImage = 20_000_000
     #if PUBLIC_RELEASE
@@ -45,7 +49,8 @@ enum Release {
 
 // MARK: Checks that need no network
 
-// Developer ID of our team and our identifier; what I install must be notarized too
+// A signature requirement, the rule macOS uses to check who signed: my team's Developer ID and my identifier, and for
+// what gets installed also the notarization.
 func requirement(_ identifier: String, notarized: Bool = true) -> String {
     "anchor apple generic and identifier \"\(identifier)\""
         + " and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
@@ -57,7 +62,7 @@ func secRequirement(_ text: String) -> SecRequirement? {
     return SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess ? requirement : nil
 }
 
-// A signature found wrong is a verdict; a file that could not be read, or Security failing, is not
+// A signature found wrong is a verdict, while a file that couldn't be read or an error from the Security framework isn't
 enum Verdict { case valid, invalid, unknown }
 
 let definitiveFailures: Set<OSStatus> = [
@@ -69,7 +74,7 @@ let definitiveFailures: Set<OSStatus> = [
     errSecCSInvalidSymlink,
 ]
 
-// An app or a disk image on disk, every architecture and every nested piece
+// An app or a disk image as it is on disk, checked for every architecture and in every nested part
 func verdict(_ url: URL, satisfying text: String) -> Verdict {
     var code: SecStaticCode?
     guard let requirement = secRequirement(text) else { return .invalid }
@@ -82,7 +87,7 @@ func verdict(_ url: URL, satisfying text: String) -> Verdict {
 
 func verified(_ url: URL, satisfying text: String) -> Bool { verdict(url, satisfying: text) == .valid }
 
-// Only a copy signed by our team asks for updates: one built from source never does. Checked without the network
+// Only a copy signed by my team asks for updates, never one built from source, and the check doesn't use the network
 func publishedCopy() -> Bool {
     var me: SecCode?
     guard Release.built, SecCodeCopySelf([], &me) == errSecSuccess, let me,
@@ -90,7 +95,7 @@ func publishedCopy() -> Bool {
     return SecCodeCheckValidity(me, .noNetworkAccess, requirement) == errSecSuccess
 }
 
-// A build number is a positive integer; anything else counts as no answer
+// A build number is a positive integer, and anything else is treated as no answer
 func buildNumber(_ text: String?) -> Int? {
     guard let text, let n = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)), n > 0 else { return nil }
     return n
@@ -102,16 +107,16 @@ func bundleInfo(_ app: URL) -> [String: Any] {
 
 let currentBuild = buildNumber(Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? 0
 
-// Our identifier and exactly the build announced
+// My identifier and exactly the announced build
 func bundleMatches(_ app: URL, build: Int) -> Bool {
     let info = bundleInfo(app)
     return info["CFBundleIdentifier"] as? String == appIdentifier && buildNumber(info["CFBundleVersion"] as? String) == build
 }
 
-// ...and our signature, notarized
+// ...plus my signature, notarized
 func appMatches(_ app: URL, build: Int) -> Bool { bundleMatches(app, build: build) && verified(app, satisfying: requirement(appIdentifier)) }
 
-// Once a day from the last check; a clock moved back is no reason to wait, an error waits an hour
+// Once a day from the last check; a clock moved back by more than 5 minutes is no reason to wait, and after an error the wait is an hour
 func updateDue(now: Date, last: Date?, retry: Date?) -> Bool {
     if let retry, now < retry { return false }
     guard let last else { return true }
@@ -123,15 +128,19 @@ func trustedHop(_ url: URL?, hops: Int) -> Bool {
     return Release.hosts.contains(host)
 }
 
-// Replaced on its own only when it is the user's own copy, reached without links, in a folder the user can write
+// Replaced automatically only when it's the user's own copy, reached without symbolic links, in a folder the user can write to
 func replaceable(_ app: URL) -> Bool {
     var info = stat()
     return physical(app.path) == app.path && lstat(app.path, &info) == 0 && info.st_uid == getuid()
         && access(app.path, W_OK) == 0 && access(app.deletingLastPathComponent().path, W_OK) == 0
 }
 
-// The app on a verified image, taken by its name: a real folder, not a link. The root of an image attached in
-// the staging folder cannot be listed, and the image's signature already covers everything on it
+/*
+ * The app on a verified image, taken by name: a real folder and not a symbolic
+ * link. The root of an image mounted in the staging folder (where the update is
+ * prepared) can't be listed, and the image's signature already covers
+ * everything it holds.
+ */
 func imageApp(in root: URL) -> URL? {
     let app = root.appendingPathComponent("Allowance.app")
     var info = stat()
@@ -139,16 +148,17 @@ func imageApp(in root: URL) -> URL? {
     return app
 }
 
-// The new app takes the place of the old one in one step: the path is never empty, even if the Mac goes off
+// The new app takes the old one's place in a single step: `renamex_np` with `RENAME_SWAP` swaps the two paths in one
+// file system operation, so the path is never empty, not even if the Mac shuts down halfway.
 func swapApps(_ a: URL, _ b: URL) -> Bool { renamex_np(a.path, b.path, UInt32(RENAME_SWAP)) == 0 }
 
-// A system tool with fixed arguments and a deadline, called away from the main thread
+// A system tool with fixed arguments and a time limit, called off the main thread
 @discardableResult
 func runSystemTool(_ path: String, _ arguments: [String], deadline: TimeInterval = 120) -> Bool {
     systemTool(path, arguments, deadline: deadline, keep: false) != nil
 }
 
-// Its output goes to a file of its own, so a long answer cannot block it; nil when it fails
+// Its output goes to a file of its own, so a long answer can't block it the way a full pipe would; nil when it fails
 func systemToolOutput(_ path: String, _ arguments: [String], deadline: TimeInterval = 60) -> Data? {
     systemTool(path, arguments, deadline: deadline, keep: true)
 }
@@ -176,7 +186,7 @@ private func systemTool(_ path: String, _ arguments: [String], deadline: TimeInt
     process.terminationHandler = { _ in done.signal() }
     guard (try? process.run()) != nil else { return nil }
     guard done.wait(timeout: .now() + deadline) == .success else {
-        // A tool that ignores the request to stop is ended for good
+        // A tool that ignores the request to quit is stopped by force: 5 seconds later it gets `SIGKILL`, which can't be ignored
         process.terminate()
         if done.wait(timeout: .now() + 5) != .success {
             kill(process.processIdentifier, SIGKILL)
@@ -188,7 +198,12 @@ private func systemTool(_ path: String, _ arguments: [String], deadline: TimeInt
     return keep ? (try? Data(contentsOf: file)) ?? Data() : Data()
 }
 
-// The identity of a folder on disk: the same device and inode, whichever path leads to it now. Never a link
+/*
+ * The identity of a folder on disk: the same device and the same inode (the
+ * number the file system knows an item by, which stays the same if you rename
+ * it or move it within the volume), whatever path leads to it now, and never a
+ * symbolic link.
+ */
 struct FileID: Equatable {
     let device: Int64, inode: Int64
 
@@ -204,20 +219,20 @@ struct FileID: Equatable {
     }
 }
 
-// MARK: Staging
+// MARK: Staging folder
 
-// Made by macOS on the volume of the app, so the two apps swap on one volume
+// macOS creates it on the app's volume, so the two apps swap without leaving that volume
 func stagingFolder(for app: URL) -> URL? {
     try? FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: app, create: true)
 }
 
-// A folder of mine holds only what I put there: the image, the folder it is attached at, the app, the new app's confirmation
+// A real staging folder holds only what Allowance put there: the image, the folder it's mounted in, the app and the new app's confirmation
 func isStaging(_ folder: URL) -> Bool {
     guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return false }
     return Set(names).isSubset(of: ["Allowance.dmg", "image", "Allowance.app", "launched"])
 }
 
-// Removed piece by piece, each only if it is the kind of thing I put there; never through an attached image
+// Emptied one piece at a time, removing each item only if it's of a kind Allowance put there, and never going inside a mounted image
 func clearStaging(_ folder: URL) {
     guard isStaging(folder) else { return }
     for (name, kind) in [("Allowance.dmg", S_IFREG), ("launched", S_IFREG), ("Allowance.app", S_IFDIR)] {
@@ -234,7 +249,8 @@ func isMountPoint(_ folder: URL) -> Bool {
     return stat(folder.path, &inner) == 0 && stat(folder.deletingLastPathComponent().path, &outer) == 0 && inner.st_dev != outer.st_dev
 }
 
-// The devices hdiutil still lists for an image, found by the image's path; nil when hdiutil cannot say
+// The devices `hdiutil` (the macOS tool for disk images) still lists for an image, found by the image's path; nil when
+// `hdiutil` can't answer.
 func attachedDevices(of image: URL) -> [String]? {
     guard let data = systemToolOutput("/usr/bin/hdiutil", ["info", "-plist"]),
           let info = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any] else { return nil }
@@ -246,7 +262,7 @@ func attachedDevices(of image: URL) -> [String]? {
     }
 }
 
-// Detached by device, so an image attached without a volume goes too; true once hdiutil no longer lists it
+// Detached by device, so an image mounted without a volume goes too; true when `hdiutil` no longer lists it
 @discardableResult
 func detachAll(_ image: URL) -> Bool {
     for force in [false, true] {
@@ -257,18 +273,18 @@ func detachAll(_ image: URL) -> Bool {
     return attachedDevices(of: image)?.isEmpty == true
 }
 
-// A signature or an image that is not ours, or too large, is rejected for good; anything else may go better in an hour
+// A signature or an image that isn't mine, or one too large, is rejected for good, while anything else may go better in an hour
 enum Preparation: Equatable { case ready(URL), rejected, failed }
 
-// The image attached read only and hidden at a folder of mine, and detached on every path
+// The image mounted read-only and hidden in a folder of Allowance's, and detached whatever happens
 func attached(_ image: URL, at mount: URL, going: () -> Bool = { true }, _ body: (URL) -> Preparation) -> Preparation {
     let mounted = runSystemTool("/usr/bin/hdiutil", ["attach", image.path, "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount.path, "-quiet"])
     let result = mounted && isMountPoint(mount) && going() ? body(mount) : .failed
-    // A device left attached would stay until the next restart: the attempt counts as failed, unless it was rejected anyway
+    // A device left mounted would stay until the next restart, so the attempt is treated as failed, unless it was rejected anyway
     return detachAll(image) || result == .rejected ? result : .failed
 }
 
-// Verified before it is opened, the app on it verified, copied out and verified again. `going` turns false when updates are switched off
+// `going` turns false when updates are turned off
 func prepare(image: URL, build: Int, in folder: URL, going: () -> Bool = { true }) -> Preparation {
     let mount = folder.appendingPathComponent("image"), copy = folder.appendingPathComponent("Allowance.app")
     switch verdict(image, satisfying: requirement(appIdentifier + ".dmg")) {
@@ -285,7 +301,7 @@ func prepare(image: URL, build: Int, in folder: URL, going: () -> Bool = { true 
         case .unknown: return .failed
         case .valid: break
         }
-        // Another build means the release changed after its number was read
+        // A different build means the release changed after Allowance read its number
         guard bundleMatches(app, build: build), going(), runSystemTool("/usr/bin/ditto", [app.path, copy.path]), going(),
               appMatches(copy, build: build) else { return .failed }
         return .ready(copy)
@@ -294,7 +310,7 @@ func prepare(image: URL, build: Int, in folder: URL, going: () -> Bool = { true 
 
 // MARK: The last step
 
-// What the helper needs, written down by the app just before it starts it, and found again by identity
+// What the helper needs, written by the app just before starting it and found again by identity
 struct Handoff: Equatable {
     let folder: URL, build: Int, oldBuild: Int
     let folderID: FileID, oldID: FileID, newID: FileID
@@ -306,7 +322,7 @@ struct Handoff: Equatable {
     }
 
     init(folder: URL, build: Int, oldBuild: Int, folderID: FileID, oldID: FileID, newID: FileID) {
-        // The folder by its path alone, so the same folder compares equal however its address was made
+        // The folder by its path alone, so the same folder compares equal however its address was built
         self.folder = URL(fileURLWithPath: folder.path, isDirectory: true)
         (self.build, self.oldBuild, self.folderID, self.oldID, self.newID) = (build, oldBuild, folderID, oldID, newID)
     }
@@ -333,26 +349,27 @@ func waitForExit(_ pid: pid_t, within wait: TimeInterval) -> Bool {
 }
 
 /*
- * The last step runs from the old app once it has quit, as `Allowance
- * --finish-update`. The installed app must still be the very one that started
- * it, the folder the one it prepared, holding the same copy. After the swap the
- * new app has to confirm; if it does not, the two go back only when both are
- * still where the swap left them. A build that does not install is not tried
- * again on its own, and the menu leads to the release page.
+ * The last step is run by the old app after it has quit, started again as
+ * `Allowance --finish-update`. The installed app must still be the very one
+ * that started it, and the folder the one it prepared, with the same copy
+ * inside. After the swap the new app must confirm, and if it doesn't, the two
+ * swap back only when both are still where the swap left them. A build that
+ * doesn't install isn't tried again on its own, and the menu leads to the
+ * releases page.
  */
 func finishUpdate(_ handoff: Handoff, installed: URL, pid: pid_t, wait: TimeInterval = 120,
                   check: (URL, Int) -> Bool = appMatches, open: (URL) -> Bool = openApp,
                   launch: (URL, URL, Int) -> Launch = launchUpdated, reveal: (URL) -> Void = revealInFinder) -> Bool {
     let folder = handoff.folder, staged = folder.appendingPathComponent("Allowance.app")
     let ours = { FileID(folder) == handoff.folderID && FileID(staged) == handoff.newID && isStaging(folder) }
-    // The app did not quit: it carries on, and shows the update as left to the user
+    // The app didn't quit: it keeps working and shows the update as left to the user
     guard waitForExit(pid, within: wait) else {
         if ours() { clearStaging(folder) }
         return leftToUser(handoff.build)
     }
     guard FileID(installed) == handoff.oldID, check(installed, handoff.oldBuild) else {
         if ours() { clearStaging(folder) }
-        // Something else is there now: it is opened only if it is a signed Allowance of its own
+        // Something else is in its place now, and it's opened only if it's a signed Allowance, checked against its own build
         let info = bundleInfo(installed)
         if info["CFBundleIdentifier"] as? String == appIdentifier, let build = buildNumber(info["CFBundleVersion"] as? String),
            check(installed, build) { _ = open(installed) }
@@ -366,11 +383,11 @@ func finishUpdate(_ handoff: Handoff, installed: URL, pid: pid_t, wait: TimeInte
     }
     switch launch(installed, folder, handoff.build) {
     case .confirmed:
-        // The old app now waits where the new one was, and goes only if it is still that app
+        // Now the old app waits where the new one was, and it's removed only if it's still that app
         if FileID(staged) == handoff.oldID { clearStaging(folder) }
         return true
     case .inconclusive:
-        // The new app is still starting: nothing is swapped back or removed
+        // The new app is still starting, so the helper neither swaps back nor removes anything
         return false
     case .failed:
         leftToUser(handoff.build)
@@ -392,7 +409,8 @@ func leftToUser(_ build: Int) -> Bool {
     return false
 }
 
-// When the two cannot go back, the previous app leaves temporary storage for a place beside the installed one, shown in Finder
+// When the two can't swap back, the previous version leaves the temporary folder for a place next to the installed one
+// (`Allowance (previous).app`) and is shown in the Finder.
 func keepPrevious(_ staged: URL, id: FileID, beside installed: URL, reveal: (URL) -> Void) {
     guard FileID(staged) == id else { return }
     let kept = installed.deletingLastPathComponent().appendingPathComponent("Allowance (previous).app")
@@ -405,14 +423,15 @@ func openApp(_ app: URL) -> Bool { runSystemTool("/usr/bin/open", ["-g", app.pat
 
 enum Launch { case confirmed, failed, inconclusive }
 
-// The new app is told where to confirm, and confirms once it is in the menu bar
+// The new app is told where to confirm, and it confirms as soon as it has created its menu bar item, still hidden
 func launchUpdated(_ app: URL, confirmingIn folder: URL, build: Int) -> Launch {
     guard runSystemTool("/usr/bin/open", ["-g", app.path, "--args", "--updated", folder.path], deadline: 60) else { return .failed }
     return awaitLaunch(confirmation: folder.appendingPathComponent("launched"), build: build,
                        executable: app.appendingPathComponent("Contents/MacOS/Allowance").path)
 }
 
-// Failed when the app never runs, or runs and ends without confirming; inconclusive when it still runs unconfirmed at the deadline
+// Failed when the app never starts, or starts and ends without confirming; uncertain when it's still running at the
+// deadline without having confirmed.
 func awaitLaunch(confirmation: URL, build: Int, executable: String, grace: TimeInterval = 20, deadline: TimeInterval = 120) -> Launch {
     let started = ContinuousClock.now
     var seen = false, misses = 0
@@ -432,7 +451,7 @@ func awaitLaunch(confirmation: URL, build: Int, executable: String, grace: TimeI
     return .confirmed
 }
 
-// Opened by the last step of an update: I confirm in the folder it watches
+// Opened by the last step of an update, the app confirms in the folder the helper is watching
 func confirmUpdate(arguments: [String], build: Int) {
     guard let i = arguments.firstIndex(of: "--updated"), i + 1 < arguments.count else { return }
     let folder = URL(fileURLWithPath: arguments[i + 1])
@@ -440,7 +459,7 @@ func confirmUpdate(arguments: [String], build: Int) {
     try? Data("\(build)".utf8).write(to: folder.appendingPathComponent("launched"))
 }
 
-// The processes running this executable, other than me
+// The processes running this executable, except this very process
 func runningCopies(of executable: String) -> [pid_t] {
     let target = physical(executable) ?? executable
     var pids = [pid_t](repeating: 0, count: 8192), path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
@@ -450,7 +469,8 @@ func runningCopies(of executable: String) -> [pid_t] {
     }
 }
 
-// The helper runs in a session of its own with none of my files open, so nothing that ends me ends it
+// The helper runs in a Unix session of its own (`POSIX_SPAWN_SETSID`) and with none of the app's open files, so nothing
+// that closes the app closes the helper too.
 func spawnDetached(_ path: String, _ arguments: [String]) -> Bool {
     var attributes: posix_spawnattr_t?, actions: posix_spawn_file_actions_t?
     posix_spawnattr_init(&attributes)
@@ -469,10 +489,9 @@ func spawnDetached(_ path: String, _ arguments: [String]) -> Bool {
 
 // MARK: Network
 
-// One download through GitHub's own hosts, with no cookies, cache or stored credentials, and a size limit
-// What a download comes to: a file, nothing, or something larger than allowed
 enum Download: Equatable { case saved(URL), failed, oversized }
 
+// A download through GitHub's own hosts only, with no cookies, cache or stored credentials, and with a size limit
 final class UpdateTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let destination: URL, limit: Int, done: (Download) -> Void
     private var hops = 0, saved: URL?, tooLarge = false
@@ -511,7 +530,7 @@ final class UpdateTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Sen
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
                     totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        // Stopped as soon as the size is known to be too large, announced or written
+        // The download stops as soon as it's known to be too large, because it says so or because it has already written that much
         guard totalBytesWritten > limit || totalBytesExpectedToWrite > limit else { return }
         tooLarge = true
         downloadTask.cancel()
@@ -536,7 +555,8 @@ final class UpdateTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Sen
 
 // MARK: Schedule
 
-// The generation of updates, also read on the queue that prepares an image: switching off moves it on
+// The update generation, a counter also read by the queue that prepares an image: turning updates off moves it forward,
+// so work already started knows it has to stop.
 final class UpdateRun: @unchecked Sendable {
     private let lock = NSLock()
     private var value = 0
@@ -548,29 +568,30 @@ struct UpdateState {
     var cancel: (() -> Void)?
     var retry: Date?
     var staged: (app: URL, build: Int)?
-    // Attempts at one build that came to nothing: the third leaves it to the user until the next day
+    // The failed attempts on a build: the third leaves it to the user until the next day
     var attempts: (build: Int, count: Int)?
-    // The folder of an image being prepared, detached if I quit meanwhile
+    // The folder of an image being prepared, to detach if the app quits in the meantime
     var preparing: URL?
-    // Set by uninstall: nothing starts again before the app quits
+    // Set by the uninstall, so from then on nothing starts again before the app quits
     var ended = false
     let run = UpdateRun()
 }
 
 extension AppDelegate {
-    // The switch is read first: with updates off not even my own signature is examined
+    // The switch is read first, so with updates off the app doesn't even examine its own signature
     var updatesOn: Bool { !prefs.bool(forKey: "automaticUpdatesOff") && isPublished }
 
-    // A newer build the user has to install: the row at the top of the menu
+    // A newer build the user has to install by hand
     var manualUpdate: Bool { updatesOn && prefs.integer(forKey: "manualBuild") > installedBuild }
 
-    // The half minute tick, a wake and a network that comes back all land here
+    // The half-minute timer, the Mac waking up and the network coming back all arrive here
     func updateTick(at now: Date = Date()) {
         guard updatesOn, !update.ended else { return }
         let last = (prefs.object(forKey: "lastUpdateCheck") as? Double).map { Date(timeIntervalSince1970: $0) }
         let due = updateDue(now: now, last: last, retry: update.retry)
         if let staged = update.staged {
-            // A candidate a day old may have been superseded: it makes way for a new check
+            // A candidate (the version already prepared and waiting to install) a day old may have been overtaken, so
+            // it gives way to a new check.
             guard due else {
                 if readyToInstall { install(staged) }
                 return
@@ -589,7 +610,7 @@ extension AppDelegate {
         }
     }
 
-    // Nobody is using the Mac, and no menu, alert or check of mine is in the middle of something
+    // Nobody has used the Mac for 5 minutes, and no menu, alert or check of Allowance is halfway through anything
     var readyToInstall: Bool {
         !menuOpen && NSApp?.modalWindow == nil && fetching.isEmpty && !resolving && idleSeconds() >= 300
     }
@@ -643,7 +664,6 @@ extension AppDelegate {
 
     func retryLater() { update.retry = Date().addingTimeInterval(3600) }
 
-    // The day's check is done; a build left to the user becomes the menu row, and keeps the item in the bar
     func checkedUpdates(manual build: Int?) {
         prefs.set(Date().timeIntervalSince1970, forKey: "lastUpdateCheck")
         if let build { prefs.set(build, forKey: "manualBuild") } else { prefs.removeObject(forKey: "manualBuild") }
@@ -655,11 +675,11 @@ extension AppDelegate {
         update.staged = nil
     }
 
-    // I cannot replace the app I am running from while I run: a copy of myself finishes once I have quit
+    // While it runs, the app can't replace itself, so a copy of it finishes the job after it has quit
     func install(_ staged: (app: URL, build: Int)) {
         update.staged = nil
         let folder = staged.app.deletingLastPathComponent()
-        // Checked now, while I can still carry on: my own signed copy, the very one I run from, and the copy I prepared
+        // The app checks this now, while it can still keep working: its signed copy, the very one it runs from, and the copy it prepared
         guard let handoff = Handoff(folder: folder, build: staged.build, installed: installedApp, oldBuild: installedBuild),
               handoff.oldID == launchID, isStaging(folder), verifyApp(installedApp, installedBuild) else { return clearStaging(folder) }
         prefs.set(handoff.record, forKey: "handoff")
@@ -672,7 +692,7 @@ extension AppDelegate {
         quit()
     }
 
-    // Nothing of an update outlives me: an image being prepared is detached, a candidate never installed is removed
+    // Nothing of an update outlives the app: an image being prepared is detached and a candidate never installed is removed
     func applicationWillTerminate(_ note: Notification) {
         if let folder = update.preparing {
             detachAll(folder.appendingPathComponent("Allowance.dmg"))
@@ -680,7 +700,7 @@ extension AppDelegate {
         }
         guard update.staged != nil else { return }
         dropStaged()
-        // The next launch checks again
+        // So the next launch checks again
         prefs.removeObject(forKey: "lastUpdateCheck")
     }
 
@@ -691,7 +711,7 @@ extension AppDelegate {
         render()
     }
 
-    // Switched off, Allowance is as it was before updates: nothing in flight, nothing waiting, no row
+    // With updates off, Allowance goes back to how it was before they existed, with nothing running, nothing waiting and no row in the menu
     func stopUpdates() {
         update.run.next()
         update.cancel?()

@@ -1,12 +1,15 @@
 #!/bin/sh
 # DESIGN ---------------------------------------------------------------------
-# Removes Allowance with the same code as the "Uninstall Allowance…" menu item
-# (Option held in the menu): the login item, the Claude Code status line only if
-# it is the one Allowance linked, the cached data and its preferences. Then the
-# app itself. The source stays where it is.
+# This script removes Allowance, from the login item to the Claude Code status
+# line (only if it's the one Allowance linked), the cached data and its
+# preferences, up to the app itself. It doesn't touch the source code folder
+# it's run from.
+#
+# I chose to use the same code as the menu item "Uninstall Allowance…", the one
+# that appears while Option is held.
 # ----------------------------------------------------------------------------
 app="$HOME/Applications/Allowance.app"
-# Both identifiers must be read: two empty answers are not a match
+# Both identifiers must be read, because two empty answers aren't a match
 expected=$(sh "$(dirname "$0")/Tools/identifier.sh") || exit 1
 id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null)
 if [ -z "$expected" ] || [ -z "$id" ] || [ "$id" != "$expected" ]; then

@@ -1,36 +1,21 @@
 /* DESIGN ------------------------------------------------------------------
- * Allowance shows the Claude and Codex usage limits in the menu bar: for each
- * service its mark, the 5 hour window on top and the weekly window below, each
- * with a small bar and the percentage; a bar in its last tenth takes the color
- * of its service in the app icon.
+ * Allowance shows the Claude and Codex usage limits in the menu bar, the 5-hour
+ * window on top and the weekly one below. This file starts it, keeps its menu
+ * bar item up to date and uninstalls it.
  *
- * I chose never to handle credentials. I ask the tools themselves for the
- * numbers (`claude -p "/usage"` and `codex app-server`), which also see usage
- * from other devices and resets granted by the provider, and I collect them for
- * free from the files they write while you use them: the Claude Code status
- * line, one snapshot file per session, and the Codex session logs. Between two
- * readings the most recently observed usable window wins. On an account change I set
- * a cutoff, so readings from sessions started before it are ignored. I follow
- * the configuration a new terminal would use, a folder moved with
- * CLAUDE_CONFIG_DIR or CODEX_HOME included.
+ * I chose never to handle credentials, so Allowance asks the tools themselves
+ * for the numbers (`claude -p "/usage"` and `codex app-server`) and picks them
+ * up from the files the tools write while you use them. I chose to listen
+ * wherever possible, with FSEvents (the service macOS uses to report that a
+ * file changed), and to ask only where needed. I also chose that the app looks
+ * after itself: it registers as a login item and links the Claude Code status
+ * line only if there isn't one already.
  *
- * Anything unexpected is a temporary failure, never a change: an error or an
- * unknown format keeps the numbers I already have. Once they are over three
- * minutes old a failed check, a missing connection or the weekly suspension of
- * the Claude check replaces them with dashes until new numbers arrive, even
- * across a restart. A failure on fresh numbers gets one more try a minute later.
- * Checks.swift keeps those rules and the schedule. A service disappears only when
- * its account is gone, when the provider explicitly reports no limits twice in a
- * row, or when all its windows have expired.
- *
- * The cost follows a single rule: I listen where I can (FSEvents, no work while
- * idle), I ask only where I must (when the numbers turn two minutes old while the
- * screen is on and the Mac is in use, and on opening the menu) and I redraw only
- * when what you see changes. Each tool has a deadline and answers on the main queue.
- *
- * The app looks after itself: it registers as a login item on first launch and
- * links the Claude Code status line only if none is set, editing nothing it
- * does not own and respecting later choices made by the user.
+ * The rules live where the code applies them:
+ * - checks and dashes in Checks.swift and Updates.swift
+ * - snapshots and account switches in Store.swift
+ * - Claude Code settings in ClaudeSettings.swift
+ * - updates in AppUpdate.swift
  * ------------------------------------------------------------------------- */
 
 import Cocoa
@@ -48,7 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var nextResolve = Date.distantFuture
     var stream: FSEventStreamRef?
     var following: Homes?
-    // Bumped when the followed folders change: a reading begun before is dropped on arrival
+    // Goes up when the followed folders change, so a reading started before is dropped when it arrives
     var generation = 0
     var resetTimer: Timer?
     var retryTimers: [Service: Timer] = [:]
@@ -61,11 +46,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return { transfer.cancel() }
     }
     var optionHeld = { NSEvent.modifierFlags.contains(.option) }
-    // Starting the helper and quitting, replaced in the tests so that they never do either
+    // Starting the helper (the copy of the app that finishes an update after the app quits) and quitting: tests replace
+    // them, so they never happen.
     var spawnHelper: (String, [String]) -> Bool = spawnDetached
     var quit: () -> Void = { NSApp.terminate(nil) }
     var verifyApp: (URL, Int) -> Bool = appMatches
-    // The app on disk I was started from: the helper starts only while it is still there
+    // The app on disk this run started from: the helper starts only while it's still there
     lazy var launchID = FileID(installedApp)
     var lastDrawn = ""
     var fetching: Set<Service> = []
@@ -77,9 +63,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let network = NWPathMonitor()
     var networkUp: Bool?
     var offline: Bool { networkUp == false }
-    // When each service was checked, how it went, and whether its numbers are shown as dashes
     var checks: [Service: Checks] = [:]
-    // At launch the rings wait up to 30 seconds for the first answers
+    // At launch the rings (the small icon the item shows when it has no numbers) wait up to 30 seconds for the first answers
     var checking = Set(Service.allCases)
     var checkingUntil = Date().addingTimeInterval(30)
     var clockReference = (wall: Date(), steady: ContinuousClock.now)
@@ -88,17 +73,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var menuComposition = ""
     var rows: [Service: (session: NSTextField, weekly: NSTextField)] = [:]
     var notes: [Service: NSTextField] = [:]
-    // Measured inside the menu on macOS 27: where the text of "Quit Allowance" starts
+    // Measured inside the menu on macOS 27, it's where the text of "Quit Allowance" starts
     let rowInset: CGFloat = 14
 
     func applicationDidFinishLaunching(_ note: Notification) {
-        // Started at login and then double clicked: the running copy shows itself and this one leaves
+        // Launched at login and then opened with a double-click: the copy already running shows itself and this one quits
         if NSRunningApplication.runningApplications(withBundleIdentifier: appIdentifier).contains(where: { $0 != .current }) {
             DistributedNotificationCenter.default().postNotificationName(reopenNotification, object: nil, deliverImmediately: true)
             NSApp.terminate(nil)
             return
         }
-        // A downloaded app opened in place runs from a temporary copy: registering it for login would be useless
+        /*
+         * An app downloaded and opened without moving it runs from a temporary
+         * copy (macOS calls this App Translocation, and it's the name the app
+         * looks for in the path), so registering it as a login item would be
+         * useless.
+         */
         if Bundle.main.bundlePath.contains("/AppTranslocation/") {
             message(String(format: L("Move %@ to the Applications folder"), "Allowance"),
                     String(format: L("Drag %@.app to Applications and open it from there, so it can start on its own at every login."), "Allowance"))
@@ -118,10 +108,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.delegate = self
         item.menu = menu
         item.isVisible = false
-        // Opened by an update: the helper waits for this to keep the new version
+        // Opened by an update: the helper waits for this confirmation to keep the new version
         confirmUpdate(arguments: CommandLine.arguments, build: installedBuild)
 
-        // The network state comes first and on a queue of its own, so no check starts offline behind a long scan
+        // The network state is asked first and on a queue of its own, so the answer doesn't wait behind a long file
+        // read and the first check can start right away.
         network.pathUpdateHandler = { path in
             let up = path.status == .satisfied
             DispatchQueue.main.async { MainActor.assumeIsolated { self.networkChanged(up) } }
@@ -137,7 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         render()
         resolve()
 
-        // Every half minute I only look at the clock: a check runs when the numbers turn two minutes old
+        // Every half minute the timer only looks at the clock, and a check starts when the numbers turn 2 minutes old
         let live = Timer(timeInterval: 30, target: self, selector: #selector(liveTick), userInfo: nil, repeats: true)
         live.tolerance = 10
         RunLoop.main.add(live, forMode: .common)
@@ -149,7 +140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(reopened), name: reopenNotification, object: nil)
     }
 
-    // Registered once; afterwards the switch in System Settings > Login Items belongs to the user
+    // The login item is registered only once, and from then on its switch in the login items of System Settings belongs to the user
     func setupLoginItem() {
         if !prefs.bool(forKey: "loginItemRegistered"),
            (try? SMAppService.mainApp.register()) != nil || SMAppService.mainApp.status == .enabled {
@@ -157,7 +148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    // A double click on the running app in Finder arrives here rather than as a second launch
+    // A double-click in the Finder on the app already open arrives here instead of as a second launch
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         reopened()
         return false
@@ -188,7 +179,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         NSWorkspace.shared.recycle([Bundle.main.bundleURL]) { _, error in
             DispatchQueue.main.async {
-                // The Trash can refuse, on a locked volume say: the app is shown in Finder to drag it there by hand
+                // The Trash can refuse, for example on a locked volume, and in that case the app is shown in the Finder
+                // so it can be dragged by hand.
                 if error != nil { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) }
                 NSApp.terminate(nil)
             }
@@ -197,10 +189,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Menu bar item
 
-    // The state of the item now; the menu forces the neutral minute on, since it only opens while the item shows
+    // The menu forces the neutral minute (the one in which the rings stay to explain why there are no numbers), since
+    // it opens only while the item is visible.
     func state(at now: Date, neutralShown: Bool? = nil) -> ItemState {
         let list = readings(store.usage, at: now) { self.current($0, at: now) }
-        // An update left to the user keeps the item in the bar, so its row can be reached
+        // An update left to the user keeps the item in the bar, so its row in the menu stays within reach
         return itemState(list, offline: offline, checking: !checking.isEmpty && now < checkingUntil,
                          neutralShown: neutralShown ?? (neutralUntil > now || manualUpdate))
     }
@@ -213,7 +206,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if store.visibleServices(at: now).isEmpty { neutralUntil = now.addingTimeInterval(60) }
         }
         let state = state(at: now)
-        // The status line rewrites its files often: I redraw only when what you see changes
+        // The status line rewrites its files often, so the item is redrawn only when what you see changes
         let signature = barSignature(state, at: now)
         if signature != lastDrawn {
             lastDrawn = signature
@@ -232,7 +225,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let next = nextRender(after: now, usage: store.usage, neutralUntil: neutralUntil,
                                  checkingUntil: checking.isEmpty ? nil : checkingUntil, watched: watched, dashed: dashed) {
             let t = Timer(fireAt: next, interval: 0, target: self, selector: #selector(render), userInfo: nil, repeats: false)
-            // A long tolerance here delays the dashes and keeps the rings waiting for another half minute
+            // A long tolerance here would delay the dashes and keep the rings waiting another half minute, so I kept it at 2 seconds
             t.tolerance = 2
             RunLoop.main.add(t, forMode: .common)
             resetTimer = t
@@ -241,7 +234,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         saveDoubts()
     }
 
-    // A dissolve, the transition Apple keeps even with Reduce Motion: the item fades in, fades out and changes picture softly
+    // A dissolve, the transition macOS keeps even with Reduce Motion, so the item appears, disappears and changes image smoothly
     func show(_ image: NSImage) {
         guard let item, let button = item.button else { return }
         hiding = false
@@ -275,7 +268,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-// Shared by the menu and by `Allowance --uninstall`; false when the status line could not be removed, so the app stays
+// Shared by the menu and `Allowance --uninstall`; returns false when the status line couldn't be removed, and in that case the app stays
 func uninstallEverything() -> Bool {
     guard unlinkEverywhere() else { return false }
     try? SMAppService.mainApp.unregister()

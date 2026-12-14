@@ -1,11 +1,12 @@
 /* DESIGN ------------------------------------------------------------------
- * Draws the app icon, "Rings": two concentric rings, Claude outside in
- * terracotta and Codex inside in blue. Usage: swift appicon.swift <out.png>
+ * This script draws the app icon, "Rings", namely two concentric rings, Claude
+ * outside in terracotta and Codex inside in blue. It's used with `swift
+ * appicon.swift <out.png>`.
  *
- * I chose an icon made only of shapes and colors, with no logos: it reads even
- * at 16 px and comes out identical on any Mac, without depending on other apps.
- * It follows the macOS grid, with an 824 px body on a 1024 px canvas, and
- * macOS adds the Liquid Glass treatment on its own.
+ * I chose an icon made only of shapes and colors, with no logos, because it
+ * reads even at 16 px and comes out the same on any Mac, without depending on
+ * other apps. It follows the macOS grid, with a body of 824 px on a canvas of
+ * 1024 px, and macOS adds the Liquid Glass treatment on its own.
  * ------------------------------------------------------------------------- */
 
 import AppKit

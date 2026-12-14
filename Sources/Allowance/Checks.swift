@@ -1,30 +1,31 @@
 /* DESIGN ------------------------------------------------------------------
- * Whether the numbers of a service can be shown and when to ask for them again,
- * kept in one small value per service. The time is a parameter, so a whole
- * sequence of checks, failures and network changes can be played in a test,
- * second by second.
+ * This file decides whether the numbers of a service can be shown and when to
+ * ask for them again, and keeps it all in one small value per service. I chose
+ * to pass the time as a parameter, so a whole sequence of checks, failures and
+ * network changes can be replayed in a test, second by second.
  * ------------------------------------------------------------------------- */
 
 import Foundation
 
-// Numbers older than this give way to dashes once something says they may be wrong
+// Past this age, that is 3 minutes, the numbers give way to dashes as soon as something says they may be wrong
 let staleAfter: TimeInterval = 180
 
 struct Checks {
-    // A clock correction invalidates both the start and the answer time
+    // A clock correction voids both the start time and the time of the answer
     var started: Date?
     var answered: Date?
-    // Checks in a row that left the numbers unconfirmed
+    // The checks in a row that left the numbers unconfirmed
     var failures = 0
-    // Dashes stay until an observation newer than this one arrives
+    // The dashes stay until an observation newer than this arrives
     var doubted: Date?
-    // The old timestamp may still be within the five minutes of skew allowed on disk
+    // The old time may still be within the 5 minutes of clock drift Allowance accepts for data on disk
     var beforeCorrection: Date?
 
     /*
-     * Fresh files let the service wait up to ten minutes between account checks.
-     * Only the first failure shortens the wait, so a lasting outage never doubles
-     * the requests. The wait starts with the answer, which can take 30 seconds.
+     * When numbers arrive fresh from the files, the service can wait up to 10
+     * minutes between one account check and the next. Only the first failure
+     * shortens the wait, so a lasting outage never doubles the requests. The
+     * wait starts from the answer, which may take 30 seconds to arrive.
      */
     func due(age: TimeInterval, at now: Date) -> Bool {
         let sinceStart = now.timeIntervalSince(started ?? .distantPast)
@@ -33,7 +34,7 @@ struct Checks {
         return age >= 120 && sinceAnswer >= (failures == 1 ? 60 : 120)
     }
 
-    // Opening the menu asks for numbers over 15 seconds old, at most once every 15 seconds
+    // When the menu opens, numbers older than 15 seconds are asked for, at most once every 15 seconds
     func dueOnOpen(age: TimeInterval, at now: Date) -> Bool {
         age > 15 && !(0..<15).contains(now.timeIntervalSince(started ?? .distantPast))
     }
@@ -42,7 +43,7 @@ struct Checks {
 
     // Only numbers still fresh when the first check fails get a second try before the dashes
     mutating func finish(settled: Bool, reading: Date?, age: TimeInterval, at now: Date) {
-        // The clock may have changed while the request was in flight
+        // The clock may have changed while the request was running
         if started == nil { started = now }
         answered = now
         if settled { failures = 0; return }
@@ -61,7 +62,7 @@ struct Checks {
         return (reading ?? .distantPast) <= doubted || reading == beforeCorrection
     }
 
-    // Age alone says nothing about a Mac left idle. A lost connection or repeated failures do
+    // Age alone says nothing about a Mac left idle, while a lost connection or several failures in a row do
     func current(reading: Date?, age: TimeInterval, offline: Bool) -> Bool {
         !doubts(reading) && (age <= staleAfter || !(offline || failures >= 2))
     }

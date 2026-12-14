@@ -1,15 +1,22 @@
 /* DESIGN ------------------------------------------------------------------
- * When to ask: FSEvents for the files the tools write, a live check when the
- * numbers turn two minutes old while the Mac is in use and the network is there,
- * a minute after the answer of a first failure, and right away when the network
- * comes back. A reading begun for folders no longer followed is dropped when it
- * arrives, and no second request for a service starts while one is running.
+ * This file decides when to ask for the numbers. I chose that Allowance listens
+ * with FSEvents (the service macOS uses to report that a file changed) to the
+ * files the tools write, and makes a live check at these moments:
+ * - when the numbers turn 2 minutes old while the Mac is in use and the network
+ *   is there
+ * - a minute after the answer to a first failure
+ * - right away when the network comes back
+ *
+ * A reading started for folders Allowance no longer follows is dropped when it
+ * arrives, and a second request for a service doesn't start while the first one
+ * is running.
  * ------------------------------------------------------------------------- */
 
 import Cocoa
 
 extension AppDelegate {
-    // Asked again every 6 hours, so a change in the shell profile arrives without a restart; an incomplete answer in 15 minutes
+    // The shell is asked again every 6 hours, so a change in its profile arrives without a restart; after an incomplete
+    // answer, in 15 minutes.
     func resolve() {
         guard !resolving else { return }
         resolving = true
@@ -25,7 +32,12 @@ extension AppDelegate {
         }
     }
 
-    // On the first discovery the folders may already be known. Either way a synchronous answer counts just once
+    /*
+     * At the first discovery of the tools the folders may already be known
+     * (saved from an earlier answer), and either way the request for the
+     * numbers starts only from here, so a synchronous answer, like the one from
+     * a missing tool, is handled only once.
+     */
     func resolved(_ found: Tools) {
         let ask = tools == nil || following != found.homes
         tools = found
@@ -36,7 +48,8 @@ extension AppDelegate {
     // Where Claude Code and Codex live; a change moves everything with them, the history of the checks included
     func follow(_ new: Homes) {
         guard following != new else {
-            // A watch that could not start is tried again at every discovery, and reads once what it missed meanwhile
+            // An FSEvents watch that failed to start is tried again at every discovery, and when it starts it reads
+            // once what it missed in the meantime.
             if stream == nil {
                 watch()
                 if stream != nil { store.reloadClaude(); rescanCodex(); render() }
@@ -45,14 +58,14 @@ extension AppDelegate {
         }
         following = new
         homes = new
-        // A request still running keeps its place, so no second one starts beside it: its answer is dropped when it ends
+        // A request still running keeps its place, so a second one doesn't start next to it, and its answer is dropped when it ends
         generation += 1
         lastAutoRefresh = .distantPast
         store.noLimitsBefore.removeAll()
         watch()
         let previous = store.usage, now = Date()
         store.reloadClaude()
-        // A saved reading still on screen after discovery must keep its dashes
+        // A saved reading that stays on screen after the discovery must keep its dashes
         for s in Service.allCases {
             let same = previous[s] != nil && previous[s]?.updated(at: now) == store.usage[s]?.updated(at: now)
             let keep = same ? checks[s] : nil
@@ -62,18 +75,20 @@ extension AppDelegate {
         render()
     }
 
-    // Only for folders known from a complete answer of the shell, never for a guess
+    // Only for folders known from a complete answer of the shell
     func linkBundledStatusLine() {
         if let script = Bundle.main.path(forResource: "statusline", ofType: "sh") { linkStatusLine(script) }
     }
 
     @objc func screensSlept() { screensAsleep = true }
-    // A wake redraws at once: a reset or a stale reading passed while asleep, even when no check may start
+    // Waking up redraws at once, because a reset may have passed or a reading grown old while the Mac was asleep, even
+    // when no check can start.
     @objc func screensWoke() { screensAsleep = false; render(); refreshIfEligible() }
     @objc func woke() { render(); refreshIfEligible(); updateTick() }
 
     @objc func clockChanged() {
-        // The rings and the neutral minute count elapsed seconds, even across a correction of the wall clock
+        // The rings and the neutral minute count the seconds that really passed, even when the time of the Mac is
+        // corrected, and that's why the comparison uses `ContinuousClock`, which doesn't move with the clock.
         let now = Date(), steady = ContinuousClock.now
         let shift = now.timeIntervalSince(clockReference.wall) - (steady - clockReference.steady) / .seconds(1)
         clockReference = (now, steady)
@@ -94,13 +109,13 @@ extension AppDelegate {
         item?.button?.performClick(nil)
     }
 
-    // macOS says when the network goes and when it comes back: nothing to poll, and a check the moment it returns
+    // macOS says when the network goes and when it comes back, so there's nothing to poll and a check starts the moment it returns
     func networkChanged(_ up: Bool) {
         guard networkUp != up else { return }
         let returning = offline
         networkUp = up
         if up {
-            // While asleep we may have missed the very moment the numbers went stale
+            // While the Mac was asleep, the very moment the numbers grew old may have been missed
             let now = Date()
             for s in Service.allCases where returning && store.age(s, at: now) > staleAfter {
                 checks[s, default: Checks()].doubt(store.usage[s]?.updated(at: now))
@@ -113,13 +128,13 @@ extension AppDelegate {
         render()
     }
 
-    // The start is over once every service has answered; with nothing to show, the rings explain why for a minute
+    // The launch is over when every service has answered, and if there's nothing to show the rings explain why for a minute
     func checked(_ service: Service) {
         guard checking.remove(service) != nil, checking.isEmpty, store.visibleServices().isEmpty else { return }
         neutralUntil = Date().addingTimeInterval(60)
     }
 
-    // While the Claude live check is off for the week nothing can confirm its numbers, as when offline
+    // While the live check of Claude is off for the week nothing can confirm its numbers, as when offline
     func unchecked(_ service: Service) -> Bool { offline || (service == .claude && !claudeLiveAllowed()) }
 
     func current(_ service: Service, at now: Date) -> Bool {
@@ -129,19 +144,19 @@ extension AppDelegate {
         return current
     }
 
-    // With the screen off or the Mac idle nobody looks at the bar
+    // If the screen is off or the Mac has been idle for 10 minutes, nobody is looking at the bar
     func eligible() -> Bool {
         !screensAsleep && idleSeconds() < 600
     }
 
     func refreshIfEligible() {
-        // A clock moved back leaves the last time in the future: that is no reason to wait
+        // At most one check every 30 seconds; a clock moved back leaves the last time in the future, and that's no reason to wait
         guard eligible(), !(0...30).contains(Date().timeIntervalSince(lastAutoRefresh)) else { return }
         lastAutoRefresh = Date()
         refreshAll()
     }
 
-    // While you use a service the reading already arrives for free
+    // While you use a service the reading already arrives "free" from its files, so here the numbers are asked for only when they grow old
     @objc func liveTick() {
         // Updates install precisely while the Mac is idle, so they come before the check that skips an idle Mac
         updateTick()
@@ -159,7 +174,7 @@ extension AppDelegate {
 
     func refresh(_ service: Service) {
         guard let tools, networkUp == true, !fetching.contains(service) else { return }
-        // A tool that moved since I found it: I look for it again instead of failing forever
+        // A tool that moved since it was found is looked for again, instead of failing for good
         if let exe = service == .codex ? tools.codex : tools.claude, !FileManager.default.isExecutableFile(atPath: exe) {
             resolve()
             return
@@ -178,7 +193,7 @@ extension AppDelegate {
         let settled = store.apply(live, to: service)
         let usage = store.usage[service], now = Date()
         checks[service, default: Checks()].finish(settled: settled, reading: usage?.updated(at: now), age: store.age(service, at: now), at: now)
-        // A first failure gets its second try a minute after the answer, not at the next half-minute tick
+        // A first failure gets its second try a minute after the answer, not at the next half-minute round
         retryTimers[service]?.invalidate()
         retryTimers[service] = nil
         if checks[service]?.failures == 1 {
@@ -191,7 +206,7 @@ extension AppDelegate {
         render()
     }
 
-    // Dashes outlive a restart: the doubted reading is kept per service and configuration
+    // The dashes survive a restart, because the doubted reading is saved per service and per configuration
     func doubtKey(_ service: Service) -> String {
         "doubted." + service.rawValue + ":" + canonical(service == .claude ? claudeHome : codexDir)
     }
@@ -212,7 +227,7 @@ extension AppDelegate {
         readCodex { latestCodex(in: dir, after: since, excluding: excluded).map { [$0] } ?? [] }
     }
 
-    // Logs are read off the main thread; what arrives for folders no longer followed is dropped
+    // The logs are read off the main thread
     func readCodex(_ read: @escaping () -> [(file: String, json: [String: Any])]) {
         let current = generation
         work.async {
@@ -248,7 +263,7 @@ extension AppDelegate {
             let rescan = (0..<count).contains { flags[$0] & lost != 0 }
             MainActor.assumeIsolated { me.changed(list, rescan: rescan) }
         }
-        // WatchRoot reports a watched folder moved or replaced, which the rescan below relies on
+        // `WatchRoot` reports that a watched folder was moved or replaced, and the full rescan further down relies on it
         let flags = kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagIgnoreSelf
             | kFSEventStreamCreateFlagWatchRoot
         guard let s = FSEventStreamCreate(nil, callback, &ctx, [cacheDir, codexDir] as CFArray,
@@ -260,14 +275,14 @@ extension AppDelegate {
     }
 
     func changed(_ paths: [String], rescan: Bool) {
-        // Events were dropped or a folder was replaced: I read everything again
+        // Some events were lost or a folder was replaced, so everything is read again
         if rescan {
             store.load()
             rescanCodex()
         } else if paths.contains(where: { $0.hasPrefix(claudeSessionsDir) || $0.hasSuffix("/claude.json") }) {
             store.reloadClaude()
         }
-        // Of the two folders I watch, only the Codex one holds .jsonl files, wherever CODEX_HOME puts it
+        // Of the two watched folders, only the Codex one holds `.jsonl` files, wherever `CODEX_HOME` puts it
         let logs = Set(paths.filter { $0.hasSuffix(".jsonl") })
         if !logs.isEmpty { readCodex { logs.compactMap { file in codexLimits(in: file).map { (file, $0) } } } }
         render()

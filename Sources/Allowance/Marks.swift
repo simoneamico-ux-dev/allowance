@@ -1,11 +1,11 @@
 /* DESIGN ------------------------------------------------------------------
- * Each service has a mark of mine in the bar: an asterisk for Claude and a
+ * These are the marks Allowance uses in the bar, an asterisk for Claude and a
  * terminal prompt for Codex. I chose not to show the logos of Anthropic and
  * OpenAI, because their rules allow them only with permission and never
- * altered. Reading them from the installed apps also made the bar depend on
- * files that are not mine, and on apps that many people who work only in the
- * terminal do not have. These marks look the same on every Mac, and nothing
- * outside Allowance can change them.
+ * altered. Reading them from the installed apps would also make the bar depend
+ * on files that aren't mine, and on apps that many people who work only in the
+ * terminal (me included) don't have. These marks look the same on every Mac,
+ * and nothing outside Allowance can change them.
  *
  * Both are drawn on a square of 64 units with the same stroke, the weight of a
  * medium system symbol at this size, and the bar tints them for light and dark
@@ -21,7 +21,7 @@ extension Service {
     var mark: NSImage { self == .claude ? asteriskMark() : promptMark() }
 }
 
-// Black on clear: the bar keeps only the shape and fills it with the label color
+// Black on clear: the bar keeps only the shape and fills it with the color of the text
 private func markImage(_ path: @escaping (CGContext) -> Void) -> NSImage {
     NSImage(size: NSSize(width: 64, height: 64), flipped: false) { _ in
         guard let c = NSGraphicsContext.current?.cgContext else { return false }
@@ -35,7 +35,7 @@ private func markImage(_ path: @escaping (CGContext) -> Void) -> NSImage {
     }
 }
 
-// Four strokes through the center, so eight rays that reach the edges of the square
+// 4 strokes through the center, so 8 rays that reach the edges of the square
 private func asteriskMark() -> NSImage {
     markImage { c in
         for k in 0..<4 {

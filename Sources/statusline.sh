@@ -1,21 +1,28 @@
 #!/bin/sh
 # DESIGN ---------------------------------------------------------------------
-# Claude Code status line: saves the usage limits this session sees to
-# ~/.cache/allowance/claude/<session>.json for Allowance and prints nothing, so
-# the status line stays empty.
+# This is the Claude Code status line, namely the command Claude Code runs and
+# passes the session data to: it saves the usage limits this session sees in
+# `~/.cache/allowance/claude/<session>.json` for Allowance and prints nothing,
+# so the status line stays empty.
 #
-# I chose one file per session: each session knows the limits from its own last
-# reply, even hours old, and no two sessions ever compete for the same file.
-# Claude Code touches idle transcripts too, so I date a snapshot by the last
-# usable reply I can find, in whole seconds. To keep the work bounded I try the
-# last 20 lines matching the compact assistant marker in the final million bytes.
-# Without a match or a usable window I leave the saved snapshot alone.
-# The transcript's start and location and the configuration help Allowance
-# filter sessions after a switch. Once dated this way, unchanged numbers need
-# another reply at least 15 seconds later before I write again.
+# I chose one file per session, because each session knows the limits from its
+# own last answer, even one that's hours old, and this way two sessions never
+# compete for the same file. Claude Code also touches the transcripts of idle
+# sessions (the `.jsonl` files where it records every conversation), so a
+# snapshot takes the date of the last usable answer the script can find, in
+# whole seconds. To keep the work bounded the script tries the last 20 lines
+# with the compact marker of the assistant's answers (`"type":"assistant"`) in
+# the last million bytes. Without a match or a usable window the saved snapshot
+# stays as it is.
+#
+# The start and location of the transcript and the configuration help Allowance
+# filter the sessions after an account switch. Once a snapshot is dated this
+# way, with unchanged numbers the script rewrites it only when another answer
+# arrives, at least 15 seconds later.
 # ----------------------------------------------------------------------------
 
-# jq ships in /usr/bin since macOS 15; without it I do nothing and Allowance still asks for the numbers every 2 minutes
+# `jq` (the command line tool that reads JSON) is in `/usr/bin` since macOS 15; without it, the script does nothing and
+# Allowance keeps asking for the numbers every 2 minutes.
 JQ=/usr/bin/jq
 [ -x "$JQ" ] || JQ=$(command -v jq) || exit 0
 input=$("$JQ" -r '
@@ -34,13 +41,15 @@ input=$("$JQ" -r '
 $input
 EOF
 [ -n "$session" ] && [ -n "$transcript" ] || exit 0
-# The last reply, from the end of the transcript; a line that only quotes one is not one, and without a reply nothing is known
+# The last answer, searched from the end of the transcript: a line that only quotes one isn't an answer, API errors and
+# synthetic messages aren't considered, and without an answer nothing is known.
 seen=$(tail -c 1000000 "$transcript" 2>/dev/null | grep -F '"type":"assistant"' | tail -n 20 \
   | "$JQ" -R -r 'fromjson? | select(type == "object" and .type == "assistant")
       | select(.isApiErrorMessage != true and .message.model != "<synthetic>")
       | (.timestamp | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601)? // empty' 2>/dev/null | tail -n 1)
 case "$seen" in '' | *[!0-9]*) exit 0 ;; esac
-# The BSD stat by full path: a GNU stat first in PATH (Homebrew coreutils, Nix) reads -f differently
+# The `stat` is the BSD one, called by its full path, because a GNU `stat` placed earlier in `PATH` (Homebrew coreutils,
+# Nix) reads `-f` another way; `%B` is the creation date of the file.
 started=$(/usr/bin/stat -f %B "$transcript" 2>/dev/null) || exit 0
 folder=$(CDPATH= cd -P -- "$(dirname -- "$transcript")" 2>/dev/null && pwd -P) || exit 0
 config=$(CDPATH= cd -P -- "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" 2>/dev/null && pwd -P) || config=
@@ -48,7 +57,7 @@ dir="$HOME/.cache/allowance/claude"
 out="$dir/$session.json"
 old="$out"
 [ -f "$out" ] || old=/dev/null
-# A saved reading from the future is a clock that ran ahead: it gives way to the present
+# A reading saved with a date in the future is a clock that ran fast, and it gives way to the present
 snapshot() {
   printf '%s' "$limits" | "$JQ" -c --slurpfile old "$1" --argjson seen "$seen" --argjson started "$started" --arg folder "$folder" --arg config "$config" '
     select($seen <= now + 300)
@@ -60,7 +69,7 @@ snapshot() {
     | . + {version: 1, updated: $seen, observed: $seen, started: $started, folder: $folder}
       + (if $config == "" then {} else {config: $config} end)' 2>/dev/null
 }
-# A saved file I cannot read is replaced, so one damaged write never silences the session
+# An unreadable saved file is replaced, so a single damaged write never silences the session
 new=$(snapshot "$old") || new=$(snapshot /dev/null) || exit 0
 [ -n "$new" ] || exit 0
 mkdir -p "$dir"

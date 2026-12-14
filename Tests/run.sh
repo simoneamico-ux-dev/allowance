@@ -1,7 +1,8 @@
 #!/bin/sh
 # DESIGN ---------------------------------------------------------------------
-# Type-check the app and run the suite in temporary folders. The test binary
-# must create its own home, so even a link left by an earlier run is harmless.
+# This script type-checks the app (`swiftc -typecheck`) and runs the suite in
+# temporary folders. I chose that the test binary must create its own home, so
+# even a symbolic link left by an earlier run does no harm.
 # ----------------------------------------------------------------------------
 set -e
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -13,7 +14,7 @@ swiftc -typecheck "$root"/Sources/Allowance/*.swift "$root/Sources/main.swift"
 swiftc "$root"/Sources/Allowance/*.swift "$root/Tests/main.swift" -o "$tmp/allowance-tests"
 unset CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
 ALLOWANCE_HOME="$tmp/home" "$tmp/allowance-tests"
-# A folder used before could hide a link to real data: the tests must refuse it
+# A folder already used might hide a symbolic link to real data, and the tests must refuse it
 mkdir "$tmp/empty" "$tmp/used" "$tmp/target"
 ln -s "$tmp/target" "$tmp/used/.claude"
 for folder in used empty; do
@@ -23,7 +24,8 @@ for folder in used empty; do
 done
 sh "$root/Tests/statusline.sh"
 
-# Every language must translate the same keys as English, with the same number of %@ placeholders
+# Every language must translate the same keys as English, with the same number of `%@` placeholders (the points where
+# the text inserts a value).
 shape() { plutil -convert json -o - "$1" | "$JQ" -S -c 'with_entries(.value |= ([match("%@"; "g")] | length))'; }
 base=$(shape "$root/Sources/Localizations/en.lproj/Localizable.strings")
 for f in "$root"/Sources/Localizations/*.lproj/Localizable.strings; do

@@ -1,14 +1,16 @@
 /* DESIGN ------------------------------------------------------------------
- * Every command line tool runs through ToolRun: a hard deadline, one completion
- * on the main queue whatever happens, output capped as it is read, and SIGKILL
- * for a tool that ignores SIGTERM. Nothing a tool does can hang or crash the app.
+ * Every command line tool goes through `ToolRun`. I chose a strict time limit,
+ * a single completion on the main queue whatever happens, an output capped
+ * while it's read, and `SIGKILL` for a tool that ignores `SIGTERM` (`SIGTERM`
+ * is the request to quit, which can be ignored, while `SIGKILL` can't). This
+ * way nothing a tool does can block the app or make it quit.
  * ------------------------------------------------------------------------- */
 
 import Foundation
 
-// Runs a command line tool with a hard deadline; done runs once, on the main queue, even if the tool hangs
 final class ToolRun: @unchecked Sendable {
-    // A write to a tool that already exited must fail as an error instead of killing the app with SIGPIPE
+    // A write to a tool that has already quit must fail as an error instead of closing the app with `SIGPIPE`, the
+    // signal the system sends to whoever writes to a pipe nobody reads anymore.
     private static let ignoreBrokenPipes: Void = { signal(SIGPIPE, SIG_IGN) }()
     private let process = Process(), input = Pipe(), output = Pipe()
     private let queue = DispatchQueue(label: "com.simoneamico.allowance.tool")
@@ -35,10 +37,12 @@ final class ToolRun: @unchecked Sendable {
 
     func start(deadline: TimeInterval) -> Bool {
         /*
-         * availableData raises an Objective-C exception, which Swift cannot catch,
-         * when the descriptor fails under it. read() reports the same condition as a
-         * return value, and the descriptor is never closed while a read can run: it
-         * closes with the pipe, when the runner goes away.
+         * `availableData` raises an Objective-C exception, which Swift can't
+         * catch, when the descriptor (the number the system knows an open pipe
+         * or file by) fails under it. `read()` reports the same condition as a
+         * return value, and the descriptor is never closed while a read may be
+         * running: it closes with the pipe, when the `ToolRun` instance goes
+         * away.
          */
         let fd = output.fileHandleForReading.fileDescriptor
         var total = 0
@@ -46,7 +50,7 @@ final class ToolRun: @unchecked Sendable {
             var bytes = [UInt8](repeating: 0, count: 65_536)
             let n = read(fd, &bytes, bytes.count)
             if n < 0 && (errno == EINTR || errno == EAGAIN) { return }
-            // Reading stops here at the end or past the cap, so a flood never piles up behind the deadline
+            // Reading stops here at the end or past the limit, so a flood of output doesn't pile up behind the time limit
             total += max(n, 0)
             if n <= 0 || total > maxToolOutput { handle.readabilityHandler = nil }
             let chunk = n > 0 ? Data(bytes[0..<n]) : Data()
@@ -87,7 +91,7 @@ final class ToolRun: @unchecked Sendable {
         process.terminationHandler = nil
         onOutput = nil
         closeInput()
-        // A tool that ignores SIGTERM gets SIGKILL after a short grace, so nothing piles up
+        // A tool that ignores `SIGTERM` gets `SIGKILL` after a short margin of 2 seconds, so nothing piles up
         if process.isRunning {
             process.terminate()
             let pid = process.processIdentifier

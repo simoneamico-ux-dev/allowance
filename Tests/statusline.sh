@@ -1,13 +1,17 @@
 #!/bin/sh
 # DESIGN ---------------------------------------------------------------------
-# Status line tests: each session writes its own snapshot with the physical
-# folders of its transcript and configuration, dated by its last reply; a reading
-# older than a dated reply never overwrites it. A damaged, future or unversioned
-# snapshot gives way once. Without usable limits the transcript stays unread.
-# Runs in a temporary folder.
+# These are the tests of the status line, and they check that:
+# - each session writes its own snapshot with the physical folders of its
+#   transcript and of its configuration, dated with its last answer
+# - a reading older than an answer already dated never overwrites it
+# - a damaged snapshot, or one dated in the future or without a version, gives
+#   way once
+# - without usable limits the transcript isn't even read
+#
+# I chose to run them in a temporary folder, with `HOME` pointed there.
 # ----------------------------------------------------------------------------
 set -e
-# A configuration folder inherited from the shell running the tests must not leak into them
+# A configuration folder inherited from the shell that launches the tests must not end up inside them
 unset CLAUDE_CONFIG_DIR
 root="$(cd "$(dirname "$0")/.." && pwd)"
 JQ=/usr/bin/jq
@@ -16,7 +20,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 statusline="$root/Sources/statusline.sh"
 dir="$tmp/.cache/allowance/claude"
-# A reply as Claude Code writes it, at a UTC time
+# An answer as Claude Code writes it, at a UTC time
 reply() { printf '{"type":"assistant","timestamp":"%s.000Z","message":{"content":[]}}\n' "$2" >> "$1"; }
 epoch() { "$JQ" -n --arg t "$1" '$t + "Z" | fromdateiso8601'; }
 reply "$tmp/one.jsonl" 2026-12-12T10:00:00
@@ -66,7 +70,6 @@ inode=$(ls -i "$dir/six.json" | awk '{print $1}')
 input six "$tmp/real/projects/p/six.jsonl" 41 61 | HOME="$tmp" CLAUDE_CONFIG_DIR="$tmp/link" "$statusline"
 expect "$(ls -i "$dir/six.json" | awk '{print $1}')" "$inode" "with a configuration recorded, the same numbers are not written again either"
 
-# A snapshot is dated by its last reply; an idle session is never written again, however long ago it last wrote
 reply "$tmp/seven.jsonl" 2026-12-12T12:00:00
 at=$(epoch 2026-12-12T12:00:00)
 touch "$tmp/seven.jsonl"
@@ -89,7 +92,6 @@ expect "$("$JQ" -r '.observed' "$dir/seven.json")" "$((at + 15))" "15 seconds on
 input seven "$tmp/seven.jsonl" 25 70 | HOME="$tmp" "$statusline"
 expect "$(session seven)" 25 "changed numbers are written even in the same second"
 
-# A damaged snapshot is replaced at the next run, and one dated in the future gives way to the present
 printf 'not json' > "$dir/seven.json"
 input seven "$tmp/seven.jsonl" 21 70 | HOME="$tmp" "$statusline"
 expect "$(session seven)" 21 "a damaged snapshot is replaced at the next run"
@@ -103,7 +105,7 @@ reply "$tmp/seven.jsonl" 2099-01-01T00:00:00
 input seven "$tmp/seven.jsonl" 99 70 | HOME="$tmp" "$statusline"
 expect "$(session seven)" 21 "a reply far ahead of the clock cannot displace a usable snapshot"
 
-# Without a reply the session knows no limits of its own
+# Without an answer the session knows no limits of its own
 printf '{"type":"user","timestamp":"2026-12-12T10:00:00.000Z"}\n' > "$tmp/eight.jsonl"
 input eight "$tmp/eight.jsonl" 30 30 | HOME="$tmp" "$statusline"
 printf '{"type":"assistant","timestamp":"yesterday"}\n' > "$tmp/nine.jsonl"
@@ -131,7 +133,7 @@ expect "$("$JQ" -r '.observed' "$dir/legacy.json")" "$(epoch 2026-12-12T10:00:00
 input legacy "$tmp/older.jsonl" 2 3 | HOME="$tmp" "$statusline"
 expect "$(session legacy)" 51 "the corrected snapshot refuses older replies again"
 
-# Count the processes that read the input and catch a scan of the transcript
+# The test counts the processes that read the input, and that's how it catches a read of the transcript
 sed 's|^JQ=/usr/bin/jq$|JQ="$HOME/gnubin/jq"|' "$statusline" > "$tmp/count.sh"
 cat > "$tmp/gnubin/jq" <<'SH'
 #!/bin/sh

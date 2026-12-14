@@ -1,16 +1,17 @@
 /* DESIGN ------------------------------------------------------------------
- * Linking the Claude Code status line edits a file that belongs to the user. I
- * add or remove only my own entry, check that the result changes nothing else,
- * write only if nobody changed the file meanwhile, and put back what I already
- * wrote when a later step fails.
+ * Linking the Claude Code status line means editing a file that belongs to the
+ * user, their `settings.json`. I chose to add or remove only the entry of
+ * Allowance, to check that the result changes nothing else, to write only if
+ * nobody changed the file in the meantime, and to put back what was already
+ * written when a later step fails.
  * ------------------------------------------------------------------------- */
 
 import Foundation
 
-// Claude Code runs the status line through a shell: the path is quoted so spaces cannot break it
+// Claude Code runs the status line through a shell, so the path goes in quotes and spaces can't break it
 func shellQuote(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: #"'\''"#) + "'" }
 
-// One quoted word only: '/bin/sh' '/path' is two words, and a command of someone else's
+// A single quoted word: `'/bin/sh' '/path'` is two words, and it's someone else's command
 func unquoted(_ s: String) -> String {
     guard s.count >= 2, s.hasPrefix("'"), s.hasSuffix("'") else { return s }
     let inner = String(s.dropFirst().dropLast())
@@ -18,8 +19,13 @@ func unquoted(_ s: String) -> String {
     return inner.replacingOccurrences(of: #"'\''"#, with: "'")
 }
 
-// Ownership is a command made only of the bundled script's path, in any copy of the app ("Allowance 2.app" too):
-// a wrapper or anything around it belongs to someone else, so a path left unquoted may hold no shell syntax at all
+/*
+ * Only a command made of nothing but the path of the script inside the app
+ * belongs to Allowance, in any copy of the app (even "Allowance 2.app"): a
+ * wrapper, that is a command that calls it and adds something, or anything
+ * around it belongs to someone else, so an unquoted path can't contain any
+ * shell syntax.
+ */
 func isOurScript(_ command: String) -> Bool {
     let path = unquoted(command)
     let shell = CharacterSet(charactersIn: ";&|<>()$`\\\"'*?[]{}!#~").union(.whitespacesAndNewlines)
@@ -32,13 +38,17 @@ func jsonString(_ s: String) -> String {
     return String(String(decoding: data, as: UTF8.self).dropFirst().dropLast())
 }
 
-// A settings file kept as a symlink, as dotfile managers do, stays one: I work on the file it points to.
-// A link that points nowhere counts as a file I cannot read
+/*
+ * A settings file kept as a symbolic link, as dotfile managers do (tools that
+ * keep configuration files in a repository and link them into the home folder),
+ * stays one because the change goes to the file it points to. A link that leads
+ * nowhere is treated as an unreadable file.
+ */
 func settingsTarget(_ path: String) -> String? {
     (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) == nil ? path : physical(path)
 }
 
-// A missing file means empty settings; a file I cannot read must never be replaced
+// A missing file means empty settings, while an unreadable file is never replaced
 func settingsText(_ path: String = claudeSettings) -> (text: String, json: [String: Any])? {
     guard let target = settingsTarget(path) else { return nil }
     var text = "{}\n"
@@ -52,19 +62,20 @@ func settingsText(_ path: String = claudeSettings) -> (text: String, json: [Stri
     return (text, json)
 }
 
-// I edit the text instead of reserializing, and write only if nobody changed the file meanwhile
+// The text is edited instead of being serialized again, so the order and formatting of the user stay as they were, and
+// the write happens only if nobody changed the file in the meantime.
 @discardableResult
 func writeSettings(_ text: String, replacing original: String, in path: String = claudeSettings) -> Bool {
     guard (try? JSONSerialization.jsonObject(with: Data(text.utf8))) != nil, let target = settingsTarget(path) else { return false }
-    // A file that appeared meanwhile and cannot be read is not the empty settings I started from
+    // An unreadable file that appeared in the meantime isn't the empty settings this started from
     let fm = FileManager.default
     let current = fm.fileExists(atPath: target) ? fm.contents(atPath: target).map { String(decoding: $0, as: UTF8.self) } : "{}\n"
     guard current == original else { return false }
     return (try? text.write(toFile: target, atomically: true, encoding: .utf8)) != nil
 }
 
-// Every settings file that held my status line, and the file a symlink pointed to: a removal by the user is respected
-// there, and the uninstall finds them all
+// Every settings file that has held the status line of Allowance, plus the file a symbolic link pointed to: there the
+// removal made by the user is respected, and the uninstall finds them all.
 func linkedSettings() -> [String] { prefs.stringArray(forKey: "statusLineSettings") ?? [] }
 
 func rememberLinked(_ path: String) {
@@ -73,7 +84,8 @@ func rememberLinked(_ path: String) {
     prefs.set(list, forKey: "statusLineSettings")
 }
 
-// The text minus nothing but the edit I meant: anything else changed, as by a hook holding the same text, is refused
+// The text must differ only by the intended change: any other change, like one in a Claude Code hook (a command the
+// settings run on certain events) that contains the same text, is refused.
 func onlyChange(_ text: String, expected: [String: Any]) -> Bool {
     guard let parsed = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else { return false }
     return NSDictionary(dictionary: parsed).isEqual(to: expected)
@@ -85,20 +97,20 @@ func linkStatusLine(_ script: String) {
     let command = shellQuote(script)
     var expected = settings.json, text: String?
     if let existing = settings.json["statusLine"] {
-        // Someone else's status line, or one in a shape I do not know, is left alone
+        // Someone else's status line, or one in an unknown form, stays as it is
         guard var line = existing as? [String: Any], let current = line["command"] as? String, isOurScript(current) else { return }
         rememberLinked(path)
         guard current != command else { return }
         line["command"] = command
         expected["statusLine"] = line
-        // The file may spell slashes escaped: I try both spellings and keep the one that changes my entry alone
+        // The file may write slashes escaped (`\/`), so both spellings are tried and the one that changes only the entry of Allowance wins
         for old in [jsonString(current), jsonString(current).replacingOccurrences(of: "/", with: #"\/"#)]
         where settings.text.components(separatedBy: old).count == 2 {
             let new = settings.text.replacingOccurrences(of: old, with: jsonString(command))
             if onlyChange(new, expected: expected) { text = new; break }
         }
     } else {
-        // The user removed it after I added it here: that choice wins
+        // The user removed it after Allowance had added it here, and their choice wins
         guard !linkedSettings().contains(path), let end = settings.text.lastIndex(of: "}") else { return }
         let body = String(settings.text[..<end]).replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
         let entry = "\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"command\": \(jsonString(command))\n  }\n"
@@ -114,7 +126,7 @@ enum Unlink {
     case edit(target: String, original: String, new: String)
 }
 
-// What removing my entry from one file would write; blocked when it cannot be done safely
+// What removing the entry of Allowance from a file would write; `blocked` when it can't be done safely
 func unlinkPlan(_ path: String) -> Unlink {
     guard FileManager.default.fileExists(atPath: path) else { return .clean }
     guard let target = settingsTarget(path), let (text, json) = settingsText(path) else { return .blocked }
@@ -129,9 +141,9 @@ func unlinkPlan(_ path: String) -> Unlink {
 }
 
 /*
- * Every edit is prepared before the first is written, and a write that fails
- * puts back the ones already made, so the settings never end half cleaned and
- * "nothing was removed" stays true.
+ * Every change is prepared before the first one is written, and a failed write
+ * puts back the ones already made, so the settings are never left half cleaned
+ * and the uninstall error message ("nothing was removed") stays true.
  */
 func unlink(_ files: [String]) -> Bool {
     var edits: [(target: String, original: String, new: String)] = []
@@ -152,7 +164,7 @@ func unlink(_ files: [String]) -> Bool {
     return true
 }
 
-// The files I linked, plus the followed and the default ones; true when no status line of mine is left
+// The linked files, plus the followed one and the default one; true when no status line of Allowance is left
 @discardableResult
 func unlinkEverywhere() -> Bool {
     var files = linkedSettings()

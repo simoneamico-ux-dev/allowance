@@ -1,7 +1,8 @@
 /* DESIGN ------------------------------------------------------------------
- * The menu bar item as an image: for each service its mark, two thin bars and the
- * percentages. Colors resolve when the image is drawn, so the item follows a
- * light or dark menu bar on its own.
+ * This file draws the menu bar item as an image, with the mark of each service,
+ * two thin bars and the percentages. I chose not to fix the colors when the
+ * image is created, so macOS picks them every time it draws the image and the
+ * item adapts on its own to a light or dark menu bar.
  * ------------------------------------------------------------------------- */
 
 import Cocoa
@@ -10,15 +11,16 @@ func rounded(_ l: Limit?, at now: Date) -> Int? { l.map { Int(min($0.used(at: no
 func pct(_ l: Limit?, at now: Date = Date()) -> String { rounded(l, at: now).map { "\($0)%" } ?? "–" }
 
 /*
- * A bar in its last tenth takes the color of its service in the app icon, so the
- * menu bar speaks the language of the icon and tells at a glance which service is
- * close to its limit: a calm cue rather than an alarm. The digits stay black or
- * white, readable on any bar. The threshold reads the rounded number, so the cue
- * always matches the digits.
+ * A bar in its last tenth takes the color of its service in the app icon, so
+ * the menu bar and the icon speak the same language, and you can tell at a
+ * glance which service is close to its limit, with a calm cue rather than an
+ * alarm. The digits stay black or white, readable on any bar. The threshold
+ * (`90`) reads the rounded number, so the cue always matches the digits.
  */
 func fillColor(_ l: Limit?, service color: NSColor, at now: Date = Date()) -> NSColor { (rounded(l, at: now) ?? 0) >= 90 ? color : .labelColor }
 
-// The empty part reads like the body of the battery: a white veil needs more weight on a dark bar than a black one on a light bar
+// The empty part reads like the body of a battery: a white veil on a dark bar needs more weight (`0.45`) than a black
+// one on a light bar (`0.25`).
 let trackColor = NSColor(name: nil) { appearance in
     appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .white.withAlphaComponent(0.45) : .black.withAlphaComponent(0.25)
 }
@@ -26,17 +28,16 @@ func str(_ s: String, _ f: NSFont, _ c: NSColor = .labelColor) -> NSAttributedSt
     NSAttributedString(string: s, attributes: [.font: f, .foregroundColor: c])
 }
 
-// Strictly proportional, so 16% never looks like 20%; a hair of 1.5 points keeps any usage above zero visible
+// Strictly proportional, so 16% never looks like 20%; a sliver of 1.5 points keeps any use above zero visible
 func fillWidth(_ used: Double, track: CGFloat) -> CGFloat {
     used <= 0 ? 0 : max(1.5, track * CGFloat(min(used, 100)) / 100)
 }
 
-// Colors resolve on every draw, so the item follows a light or dark menu bar on its own
 func barImage(_ list: [Reading], at now: Date = Date()) -> NSImage {
     let H: CGFloat = 22, iconSize: CGFloat = 15, barW: CGFloat = 16, gap: CGFloat = 9
     let font = NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .medium)
     let lineH = str("0", font).size().height
-    // An empty bar already means 0%: a value I cannot vouch for has no bar at all, only a short dash in its place
+    // An empty bar already means 0%, so a value that can't be confirmed has no bar at all, only a short dash in its place
     let dashW: CGFloat = 7
     let colW = list.map { s in
         s.current ? iconSize + 3 + barW + 3 + [s.usage.session, s.usage.weekly].map { str(pct($0, at: now), font).size().width }.max()!
@@ -81,7 +82,7 @@ func barImage(_ list: [Reading], at now: Date = Date()) -> NSImage {
     }
 }
 
-// The app icon in miniature, shown while there is nothing to report
+// The app icon in miniature, shown when there's nothing to report
 func ringsImage() -> NSImage {
     let img = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { r in
         for inset in [1.5, 5.0] as [CGFloat] {

@@ -1,9 +1,7 @@
 /* DESIGN ------------------------------------------------------------------
- * The menu explains what the bar shows: the limits with their reset times, or why
- * there are none. An open menu cannot be rebuilt, so while it stays open only its
- * texts change, ages and countdowns included. An update that could not install
- * on its own adds one row at the top; the switch for automatic updates appears
- * only when the menu opens with Option held, beside Uninstall.
+ * The menu explains what the bar shows, that is the limits with their reset
+ * times, or why there are none. An open menu can't be rebuilt, so I chose that
+ * while it stays open only its texts change, ages and countdowns included.
  * ------------------------------------------------------------------------- */
 
 import Cocoa
@@ -13,7 +11,7 @@ extension AppDelegate: NSMenuDelegate {
         menuOpen = true
         let now = Date()
         refresh { (checks[$0] ?? Checks()).dueOnOpen(age: store.age($0, at: now), at: now) }
-        // While the menu stays open, ages and reset times move with the clock
+        // While the menu stays open, the ages and reset times follow the clock, updated every minute
         let t = Timer(timeInterval: 60, repeats: true) { _ in MainActor.assumeIsolated { self.updateOpenMenu() } }
         RunLoop.main.add(t, forMode: .common)
         menuTimer = t
@@ -33,7 +31,7 @@ extension AppDelegate: NSMenuDelegate {
         notes = [:]
         let now = Date(), state = state(at: now, neutralShown: true)
         menuComposition = menuShape(state, offline: offline)
-        // An update that could not install on its own leads to the release page, at the top where it is seen
+        // An update that couldn't install itself leads to the releases page, at the top, where it's seen
         if manualUpdate {
             let row = NSMenuItem(title: String(format: L("Update %@ Manually…"), "Allowance"), action: #selector(openReleases), keyEquivalent: "")
             row.target = self
@@ -58,11 +56,12 @@ extension AppDelegate: NSMenuDelegate {
             case .offline: menu.addItem(textRow(str(L("Limits will appear when the connection is back."), rowFont)).item)
             case .noData:
                 menu.addItem(textRow(str(L("Open Claude Code or Codex with a plan to see the limits here."), rowFont)).item)
-                // An update left to the user keeps the item, so it does not hide
+                // An update left to the user keeps the item in the bar, so here the menu doesn't announce that the item will hide
                 if !manualUpdate { menu.addItem(textRow(str(L("This item hides in a minute."), rowFont)).item) }
             }
         case let .services(readings):
-            // Offline, the cause comes first and a reminder last: other devices may have used the same quota meanwhile
+            // Without a connection the menu puts the cause first and a reminder last, because other devices may have
+            // used the same limits in the meantime.
             let offlineNote = offline && readings.contains { !$0.current }
             if offlineNote {
                 header(L("No Internet connection"))
@@ -83,7 +82,7 @@ extension AppDelegate: NSMenuDelegate {
             }
         }
         menu.addItem(.separator())
-        // Shown only when the menu opens with Option held, beside Uninstall, and only in copies that update
+        // Shown only when the menu opens with Option held, next to Uninstall, and only in the copies that update themselves
         if isPublished && optionHeld() {
             let automatic = NSMenuItem(title: L("Automatic Updates"), action: #selector(toggleAutomaticUpdates), keyEquivalent: "")
             automatic.target = self
@@ -91,7 +90,7 @@ extension AppDelegate: NSMenuDelegate {
             menu.addItem(automatic)
         }
         menu.addItem(NSMenuItem(title: String(format: L("Quit %@"), "Allowance"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
-        // Alternate item: it replaces "Quit" while Option is held
+        // An alternate item that takes the place of "Quit" while Option is held
         let remove = NSMenuItem(title: String(format: L("Uninstall %@…"), "Allowance"), action: #selector(uninstall), keyEquivalent: "q")
         remove.keyEquivalentModifierMask = [.command, .option]
         remove.isAlternate = true
@@ -99,7 +98,7 @@ extension AppDelegate: NSMenuDelegate {
         menu.addItem(remove)
     }
 
-    // Rebuilding the open menu left a blank gap under "Quit": I only change the texts, and only while the shape is the same
+    // Rebuilding the open menu left an empty space under "Quit", so only the texts change, and only while the shape stays the same
     func updateOpenMenu(at now: Date = Date()) {
         guard menuOpen, menuShape(state(at: now, neutralShown: true), offline: offline) == menuComposition else { return }
         for (service, r) in rows {
@@ -119,7 +118,7 @@ extension AppDelegate: NSMenuDelegate {
         return str(text, rowFont)
     }
 
-    // On macOS 27 disabled items are dimmed even with an explicit color: a view does not highlight and stays readable
+    // On macOS 27 disabled items are dimmed even with an explicit color, while a view isn't highlighted and stays readable
     func textRow(_ text: NSAttributedString, top: CGFloat = 4, bottom: CGFloat = 4) -> (item: NSMenuItem, label: NSTextField) {
         let label = NSTextField(labelWithAttributedString: text)
         label.sizeToFit()
