@@ -12,15 +12,20 @@ final class Store {
     var usage: [Service: Usage] = [:]
     // The account of the last answer, when that answer reported no limits
     var noLimitsBefore: [Service: String] = [:]
+    // A record the disk refused, kept so a full disk or a locked folder can't bring back the numbers of an account just left
+    private var unsaved: [Service: [String: Any]] = [:]
 
     func path(_ service: Service) -> String { cacheDir + "/\(service.rawValue).json" }
+
+    // The record of a service, with one the disk refused in place of the older one still on it
+    func record(_ service: Service) -> [String: Any]? { unsaved[service] ?? readJSON(path(service)) }
 
     func load() {
         try? FileManager.default.createDirectory(atPath: claudeSessionsDir, withIntermediateDirectories: true)
         settleFutureTimes()
         pruneSessions()
         reloadClaude()
-        usage[.codex] = readJSON(path(.codex)).flatMap(codexUsage)
+        usage[.codex] = record(.codex).flatMap(codexUsage)
     }
 
     private func codexUsage(_ json: [String: Any]) -> Usage? {
@@ -37,9 +42,9 @@ final class Store {
 
     func visibleServices(at now: Date = Date()) -> [Service] { Service.allCases.filter { usage[$0]?.visible(at: now) ?? false } }
 
-    func cutoff(_ service: Service) -> Double { readJSON(path(service))?["accountSince"] as? Double ?? 0 }
+    func cutoff(_ service: Service) -> Double { record(service)?["accountSince"] as? Double ?? 0 }
 
-    func excluded(_ service: Service) -> Set<String> { Set(readJSON(path(service))?["excluded"] as? [String] ?? []) }
+    func excluded(_ service: Service) -> Set<String> { Set(record(service)?["excluded"] as? [String] ?? []) }
 
     /*
      * A clock moved back can leave in the future the cutoff of an account
@@ -50,7 +55,7 @@ final class Store {
      */
     func settleFutureTimes(at time: Double = now()) {
         for service in Service.allCases {
-            guard var json = readJSON(path(service)) else { continue }
+            guard var json = record(service) else { continue }
             if let since = json["accountSince"] as? Double, since > time {
                 var names = Set(json["excluded"] as? [String] ?? [])
                 if service == .claude {
@@ -81,7 +86,7 @@ final class Store {
 
     // Nothing that arrived before the service was hidden can fill a gap
     func reloadClaude() {
-        let live = readJSON(path(.claude)), followed = canonical(claudeHome)
+        let live = record(.claude), followed = canonical(claudeHome)
         // `stat` gives whole seconds, so the cutoff is rounded down and a session started in the very second of the switch stays included
         let since = (live?["accountSince"] as? Double ?? 0).rounded(.down)
         let ignored = Set(live?["excluded"] as? [String] ?? [])
@@ -164,7 +169,7 @@ final class Store {
     // empty proves neither.
     @discardableResult
     func apply(_ live: Live, to service: Service) -> Bool {
-        let stored = readJSON(path(service))
+        let stored = record(service)
         let storedAccount = stored?["account"] as? String
         // Only a known account that's replaced or signed out of is a switch, so the first launch keeps its sessions
         let changed = { (account: String?) -> Bool in storedAccount != nil && storedAccount != account }
@@ -215,7 +220,7 @@ final class Store {
     }
 
     func storeCodex(_ json: [String: Any], from file: String) {
-        let stored = readJSON(path(.codex)) ?? [:]
+        let stored = record(.codex) ?? [:]
         guard creationDate(file) >= (stored["accountSince"] as? Double ?? 0),
               !(stored["excluded"] as? [String] ?? []).contains((file as NSString).lastPathComponent) else { return }
         let old = stored["updated"] as? Double ?? 0, seen = json["updated"] as? Double ?? 0
@@ -230,8 +235,11 @@ final class Store {
 
     func save(_ json: [String: Any], as service: Service) {
         try? FileManager.default.createDirectory(atPath: cacheDir, withIntermediateDirectories: true)
-        if let data = try? JSONSerialization.data(withJSONObject: json) {
-            try? data.write(to: URL(fileURLWithPath: path(service)), options: .atomic)
+        do {
+            try JSONSerialization.data(withJSONObject: json).write(to: URL(fileURLWithPath: path(service)), options: .atomic)
+            unsaved[service] = nil
+        } catch {
+            unsaved[service] = json
         }
         if service == .claude { reloadClaude() } else { usage[.codex] = codexUsage(json) }
     }

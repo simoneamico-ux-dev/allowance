@@ -809,6 +809,18 @@ check(store.cutoff(.codex) >= t0, "a hidden service still knows its account, so 
 
 for file in (try? fm.contentsOfDirectory(atPath: claudeSessionsDir)) ?? [] { try? fm.removeItem(atPath: claudeSessionsDir + "/" + file) }
 try? fm.removeItem(atPath: store.path(.claude))
+let lockedBefore = Service.allCases.map { readJSON(store.path($0)) }
+let locked = Store()
+for service in Service.allCases { locked.save(windows(40, 50).merging(["updated": now(), "account": "P"]) { $1 }, as: service) }
+try! fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: cacheDir)
+for service in Service.allCases { locked.apply(.accountOnly("Q"), to: service) }
+check(Service.allCases.allSatisfy { locked.usage[$0]?.visible(at: Date()) == false }, "an account switch the cache cannot save still drops the old numbers")
+locked.load()
+check(Service.allCases.allSatisfy { locked.usage[$0]?.visible(at: Date()) == false }, "reading the cache again cannot bring them back")
+try! fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cacheDir)
+for (service, json) in zip(Service.allCases, lockedBefore) {
+    if let json { writeJSON(json, to: store.path(service)) } else { try? fm.removeItem(atPath: store.path(service)) }
+}
 session("live-off", 12, 34, observed: now() - 60, started: now() - 600)
 store.reloadClaude()
 store.apply(.accountOnly("C"), to: .claude)
