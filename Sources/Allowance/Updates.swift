@@ -153,9 +153,8 @@ extension AppDelegate {
 
     @objc func refreshAll() { refresh { _ in true } }
 
-    // A check for each service that needs one; the order they start in is not the order of the bar
     func refresh(where needed: (Service) -> Bool) {
-        for service in [Service.codex, .claude] where needed(service) { refresh(service) }
+        for service in Service.allCases where needed(service) { refresh(service) }
     }
 
     func refresh(_ service: Service) {
