@@ -12,8 +12,6 @@ enum Service: String, CaseIterable {
     case claude, codex
 
     var name: String { self == .claude ? "Claude" : "Codex" }
-    // Drawn only when the logo of the installed app is missing
-    var symbol: String { self == .claude ? "✳︎" : "◎" }
     // The rings of the app icon (Tools/appicon.swift): Claude outside in terracotta, Codex inside in blue
     var color: NSColor {
         self == .claude ? NSColor(srgbRed: 0.851, green: 0.467, blue: 0.341, alpha: 1) : NSColor(srgbRed: 0.33, green: 0.38, blue: 1.0, alpha: 1)

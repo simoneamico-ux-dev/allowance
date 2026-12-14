@@ -5,7 +5,7 @@
 <h3 align="center">Your Claude and Codex allowance, right in the macOS menu bar.<br>Session on top, week below, nothing to maintain.</h3>
 
 <p align="center">
-  <img src="docs/menubar.webp" alt="Menu bar item with Claude and Codex usage, session on top and week below" width="368"><br><br>
+  <img src="docs/bar.webp" alt="Menu bar item with Claude and Codex usage, session on top and week below" width="368"><br><br>
   <a href="https://github.com/simoneamico-ux-dev/allowance/releases/latest/download/Allowance.dmg"><strong>Download</strong></a>
 </p>
 
@@ -48,4 +48,4 @@ Tests/run.sh                           # logic, status line and translation test
 
 ---
 
-<p align="center">MIT License. Not affiliated with Anthropic or OpenAI. The service logos are read from the installed apps at launch.</p>
+<p align="center">MIT License. Not affiliated with Anthropic or OpenAI. Claude and Codex are trademarks of their respective owners.</p>

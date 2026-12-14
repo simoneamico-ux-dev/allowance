@@ -1,5 +1,5 @@
 /* DESIGN ------------------------------------------------------------------
- * The menu bar item as an image: for each service its logo, two thin bars and the
+ * The menu bar item as an image: for each service its mark, two thin bars and the
  * percentages. Colors resolve when the image is drawn, so the item follows a
  * light or dark menu bar on its own.
  * ------------------------------------------------------------------------- */
@@ -26,32 +26,13 @@ func str(_ s: String, _ f: NSFont, _ c: NSColor = .labelColor) -> NSAttributedSt
     NSAttributedString(string: s, attributes: [.font: f, .foregroundColor: c])
 }
 
-// The official Claude icon has a transparent margin: without trimming it looks smaller than the Codex one
-func trimmed(_ img: NSImage) -> NSImage {
-    guard let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return img }
-    let w = cg.width, h = cg.height
-    var px = [UInt8](repeating: 0, count: w * h * 4)
-    guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return img }
-    ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
-    var minX = w, minY = h, maxX = -1, maxY = -1
-    for y in 0..<h { for x in 0..<w where px[(y * w + x) * 4 + 3] > 20 {
-        minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
-    } }
-    guard maxX >= minX else { return img }
-    let side = max(maxX - minX, maxY - minY) + 1
-    let r = CGRect(x: minX - (side - (maxX - minX + 1)) / 2, y: minY - (side - (maxY - minY + 1)) / 2, width: side, height: side)
-    guard let crop = ctx.makeImage()?.cropping(to: r) else { return img }
-    return NSImage(cgImage: crop, size: NSSize(width: side, height: side))
-}
-
 // Strictly proportional, so 16% never looks like 20%; a hair of 1.5 points keeps any usage above zero visible
 func fillWidth(_ used: Double, track: CGFloat) -> CGFloat {
     used <= 0 ? 0 : max(1.5, track * CGFloat(min(used, 100)) / 100)
 }
 
 // Colors resolve on every draw, so the item follows a light or dark menu bar on its own
-func barImage(_ list: [Reading], icons: [Service: NSImage] = [:], at now: Date = Date()) -> NSImage {
+func barImage(_ list: [Reading], at now: Date = Date()) -> NSImage {
     let H: CGFloat = 22, iconSize: CGFloat = 15, barW: CGFloat = 16, gap: CGFloat = 9
     let font = NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .medium)
     let lineH = str("0", font).size().height
@@ -67,16 +48,12 @@ func barImage(_ list: [Reading], icons: [Service: NSImage] = [:], at now: Date =
         var x0: CGFloat = 0
         for (i, s) in list.enumerated() {
             let iconRect = NSRect(x: x0, y: (H - iconSize) / 2, width: iconSize, height: iconSize)
-            if let icon = icons[s.service] {
-                NSImage(size: iconRect.size, flipped: false) { b in
-                    icon.draw(in: b)
-                    NSColor.labelColor.set()
-                    b.fill(using: .sourceAtop)
-                    return true
-                }.draw(in: iconRect)
-            } else {
-                str(s.service.symbol, .systemFont(ofSize: 13)).draw(at: NSPoint(x: x0, y: (H - 16) / 2))
-            }
+            NSImage(size: iconRect.size, flipped: false) { b in
+                s.service.mark.draw(in: b)
+                NSColor.labelColor.set()
+                b.fill(using: .sourceAtop)
+                return true
+            }.draw(in: iconRect)
             for (row, l) in [s.usage.session, s.usage.weekly].enumerated() {
                 let y = row == 0 ? H / 2 - lineH + 0.5 : H / 2 - 0.5
                 guard s.current else {

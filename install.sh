@@ -5,8 +5,8 @@
 #
 # I chose a universal binary, Apple Silicon and Intel, carrying everything it
 # needs (its icon and the status line): moving it to another Mac only takes
-# copying the app, with no developer tools. The service logos are read by the
-# app from the apps installed on each Mac. This script is only needed to build it.
+# copying the app, with no developer tools. This script is only needed to
+# build it.
 # ----------------------------------------------------------------------------
 set -e
 root="$(cd "$(dirname "$0")" && pwd)"

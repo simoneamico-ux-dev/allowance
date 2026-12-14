@@ -1,6 +1,6 @@
 /* DESIGN ------------------------------------------------------------------
  * Allowance shows the Claude and Codex usage limits in the menu bar: for each
- * service its logo, the 5 hour window on top and the weekly window below, each
+ * service its mark, the 5 hour window on top and the weekly window below, each
  * with a small bar and the percentage; a bar in its last tenth takes the color
  * of its service in the app icon.
  *
@@ -46,7 +46,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var tools: Tools?
     var resolving = false
     var nextResolve = Date.distantFuture
-    var icons: [Service: NSImage] = [:]
     var stream: FSEventStreamRef?
     var following: Homes?
     // Bumped when the followed folders change: a reading begun before is dropped on arrival
@@ -109,7 +108,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupLoginItem()
         _ = launchID
         prefs.removeObject(forKey: "handoff")
-        for service in Service.allCases { icons[service] = serviceLogo(service) }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         self.item = item
         item.autosaveName = "allowance"
@@ -222,7 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             switch state {
             case .hidden: hide()
             case .neutral: show(ringsImage())
-            case let .services(readings): show(barImage(readings, icons: icons, at: now))
+            case let .services(readings): show(barImage(readings, at: now))
             }
         }
         item?.button?.setAccessibilityValue(spoken(state, now: now))
