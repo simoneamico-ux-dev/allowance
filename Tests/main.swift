@@ -107,11 +107,15 @@ func writeJSON(_ object: Any, to path: String) {
 func windows(_ s: Double, _ w: Double) -> [String: Any] {
     ["session": ["used_percentage": s, "resets_at": t0 + 3600], "weekly": ["used_percentage": w, "resets_at": t0 + 86400]]
 }
-// Stops what a test app may leave running: its timers, its retries and its watch on the files
+// Stops what a test app may leave running: its timers, its retries, its watch on the files, and a reading of the logs
+// still under way, which would otherwise draw and save its doubts in the middle of a later scenario.
 @MainActor func tearDown(_ app: AppDelegate) {
     app.resetTimer?.invalidate()
     app.retryTimers.values.forEach { $0.invalidate() }
     app.stopWatching()
+    app.generation += 1
+    app.work.sync {}
+    drainMain()
 }
 
 // MARK: - Claude /usage
@@ -922,9 +926,12 @@ func snapshotsGroup() {
     }
     locked.load()
     for service in Service.allCases { check(locked.usage[service]?.visible(at: Date()) == false, "reading the cache again cannot bring back \(service.name)") }
-    check(readJSON(store.path(.claude))?["account"] as? String == "P", "the cache that cannot be written still holds the account just left")
     let restarted = Store(), restartedAt = now()
     restarted.load()
+    for service in Service.allCases {
+        check(readJSON(store.path(service))?["account"] as? String == "P", "the cache of \(service.name) that cannot be written still holds the account just left")
+        check(restarted.usage[service]?.visible(at: Date()) == true, "after a restart the numbers of \(service.name) come back from that cache")
+    }
     for service in Service.allCases { restarted.apply(.accountOnly("Q"), to: service) }
     for service in Service.allCases {
         check(restarted.usage[service]?.visible(at: Date()) == false, "after a restart the first check drops the old numbers of \(service.name) again")
@@ -1035,6 +1042,7 @@ func settingsGroup() {
     check(linkTarget() == "../dotfiles/settings.json" && statusCommand() == quoted, "a symlinked settings file stays a symlink and its target gets the status line")
     check(unlinkStatusLine() && linkTarget() == "../dotfiles/settings.json" && settings() == original, "uninstall through the symlink restores its target")
     fresh(); linkStatusLine(script)
+    check(statusCommand() == quoted, "the status line goes back in through the symlink")
     try! original.write(toFile: dotfiles + "/other.json", atomically: true, encoding: .utf8)
     link(to: "other.json")
     check(unlinkEverywhere() && (try? String(contentsOfFile: dotfiles + "/settings.json", encoding: .utf8)) == original,
@@ -1360,8 +1368,9 @@ func checksGroup() {
         writeJSON(["config": workHome, "started": t0 - 500, "observed": t0 - 300, "session": ["used_percentage": 42]],
                   to: claudeSessionsDir + "/work.json")
         app.store.reloadClaude()
+        expect(app.store.usage[.claude]?.session?.percent, 42, "the moved configuration shows its own reading")
         app.screensWoke()
-        check(app.checks[.claude]?.doubted != nil, "an account without a live check leaves old file numbers unconfirmed")
+        expect(app.checks[.claude]?.doubted, Date(timeIntervalSince1970: t0 - 300), "an account without a live check leaves old file numbers unconfirmed")
         app.resolved(old)
         check(app.checks[.codex]?.failures == 1 && app.checks[.codex]?.started != nil,
               "changing folders while awake starts a check immediately")
@@ -1379,6 +1388,27 @@ func checksGroup() {
         app.received(.failed, for: .codex, generation: current)
         app.received(.limits(windows(9, 10).merging(["updated": now()]) { $1 }, account: "B"), for: .codex, generation: current)
         check(app.checks[.codex]?.failures == 0 && app.lastDrawn == showing(.codex, 9, 10), "new live numbers end the failures and the dashes")
+    }
+
+    // With the screens asleep a discovery starts no check, so the default configuration keeps its own reading on screen
+    try? fm.removeItem(atPath: store.path(.claude))
+    for key in prefs.dictionaryRepresentation().keys where key.hasPrefix("doubted.") { prefs.removeObject(forKey: key) }
+    MainActor.assumeIsolated {
+        let app = AppDelegate()
+        app.idleSeconds = { 0 }
+        defer { tearDown(app); homes = Homes() }
+        app.screensSlept()
+        writeJSON(["config": workHome, "started": t0 - 500, "observed": t0 - 300, "session": ["used_percentage": 42]],
+                  to: claudeSessionsDir + "/work.json")
+        session("base", 17, nil, observed: t0 - 400, started: t0 - 900)
+        app.resolved(Tools(homes: Homes(claude: moved)))
+        expect(app.store.usage[.claude]?.session?.percent, 42, "the moved configuration shows its own reading")
+        app.checks[.claude]?.doubt(app.store.usage[.claude]?.updated(at: Date()))
+        expect(app.checks[.claude]?.doubted, Date(timeIntervalSince1970: t0 - 300), "a failed check doubts the reading on screen")
+        app.resolved(Tools(homes: Homes()))
+        expect(app.store.usage[.claude]?.session?.percent, 17, "back in the default configuration its own reading is shown")
+        check(app.checks[.claude]?.doubted == nil, "the doubt of one reading does not follow the discovery onto another")
+        try? fm.removeItem(atPath: claudeSessionsDir + "/base.json")
     }
 
     MainActor.assumeIsolated {
@@ -1608,12 +1638,12 @@ func updatesGroup() {
         guard let rule = secRequirement(text), SecRequirementCopyString(rule, [], &out) == errSecSuccess else { return nil }
         return out as String?
     }
-    for (what, rule) in [("app", compiledRule(appRequirement)), ("image", compiledRule(imageRequirement))] {
-        check(rule != nil, "the rule for the \(what) compiles")
-        check(rule?.contains("notarized") == true, "the \(what) is installed only once notarized")
-        // macOS writes a plain value back without its quotes
-        check(rule?.replacingOccurrences(of: "\"", with: "").contains("leaf[subject.OU] = \(Release.team)") == true,
-              "the \(what) is installed only when signed by the same developer")
+    // The rules written out again, so a clause lost, two rules swapped or clauses joined by `or` show
+    for (what, rule, identifier) in [("app", appRequirement, appIdentifier), ("image", imageRequirement, appIdentifier + ".dmg")] {
+        let promised = "anchor apple generic and identifier \"\(identifier)\" and certificate 1[field.1.2.840.113635.100.6.2.6] exists"
+            + " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"\(Release.team)\" and notarized"
+        check(compiledRule(rule) != nil, "the rule for the \(what) compiles")
+        expect(compiledRule(rule), compiledRule(promised), "the \(what) is installed only when it is ours, notarized and signed by the same developer")
     }
     check(!Release.built && !publishedCopy(), "a copy built without the release flag never checks for updates")
     check(buildNumber("12\n") == 12 && buildNumber(" 7 ") == 7 && buildNumber("0") == nil && buildNumber("-3") == nil
@@ -1726,10 +1756,12 @@ func updatesGroup() {
     clearStaging(dmgStage)
     check(!fm.fileExists(atPath: dmgStage.path), "the staging folder goes once the image is detached")
     let bare = stagingFolder(for: URL(fileURLWithPath: updates))!, bareImage = bare.appendingPathComponent("Allowance.dmg")
-    runSystemTool("/usr/bin/hdiutil", ["create", "-quiet", "-volname", "Allowance", "-srcfolder", imageSource, "-format", "UDZO", bareImage.path])
-    runSystemTool("/usr/bin/hdiutil", ["attach", bareImage.path, "-readonly", "-nomount", "-quiet"])
-    check(attachedDevices(of: bareImage)?.count == 1 && detachAll(bareImage) && attachedDevices(of: bareImage) == [],
-          "an image attached without a volume is found and detached by its device")
+    check(runSystemTool("/usr/bin/hdiutil", ["create", "-quiet", "-volname", "Allowance", "-srcfolder", imageSource, "-format", "UDZO", bareImage.path]),
+          "an image to attach without a volume is created")
+    check(runSystemTool("/usr/bin/hdiutil", ["attach", bareImage.path, "-readonly", "-nomount", "-quiet"]), "the image is attached without a volume")
+    expect(attachedDevices(of: bareImage)?.count, 1, "an image attached without a volume is found by its device")
+    check(detachAll(bareImage), "an image attached without a volume is detached by its device")
+    expect(attachedDevices(of: bareImage), [], "an image detached by its device is no longer attached")
     clearStaging(bare)
     let junkStage = stagingFolder(for: URL(fileURLWithPath: updates))!
     fm.createFile(atPath: junkStage.path + "/Allowance.dmg", contents: Data("not an image".utf8))
@@ -2157,7 +2189,8 @@ func scheduleGroup() {
               "the third attempt that comes to nothing leaves the build to the user until the next day")
         imageFails = false
         app.update.retry = nil
-        prefs.removeObject(forKey: "lastUpdateCheck")
+        // The build the third attempt left to the user is taken back, so only the rejected image can hand it over again
+        for key in ["lastUpdateCheck", "manualBuild"] { prefs.removeObject(forKey: key) }
         app.idleSeconds = { 700 }
         let beforeIdle = asked.count
         app.liveTick()
@@ -2253,7 +2286,8 @@ func scheduleGroup() {
               && handed == Handoff(folder: ready, build: 4, installed: app.installedApp, oldBuild: 3) && app.update.staged == nil
               && fm.fileExists(atPath: ready.path + "/Allowance.app"),
               "on an idle Mac the handoff is written down, the helper starts from the installed app with my pid only, and the app quits")
-        prefs.removeObject(forKey: "handoff")
+        // Nothing left to the user yet, so only the helper that cannot start can hand the update over
+        for key in ["handoff", "manualBuild"] { prefs.removeObject(forKey: key) }
         spawnWorks = false
         let unstarted = stagingFolder(for: app.installedApp)!
         makeApp(unstarted.path + "/Allowance.app", build: "4", marker: "unstarted")
@@ -2266,14 +2300,15 @@ func scheduleGroup() {
 
         // Quitting while an image is mounted
         let preparing = stagingFolder(for: app.installedApp)!, preparingImage = preparing.appendingPathComponent("Allowance.dmg")
-        runSystemTool("/usr/bin/hdiutil", ["create", "-quiet", "-volname", "Allowance", "-srcfolder", imageSource, "-format", "UDZO", preparingImage.path])
+        check(runSystemTool("/usr/bin/hdiutil", ["create", "-quiet", "-volname", "Allowance", "-srcfolder", imageSource, "-format", "UDZO",
+                                                 preparingImage.path]), "an image to prepare is created")
         try! fm.createDirectory(at: preparing.appendingPathComponent("image"), withIntermediateDirectories: false)
-        runSystemTool("/usr/bin/hdiutil", ["attach", preparingImage.path, "-readonly", "-nobrowse", "-noautoopen",
-                                           "-mountpoint", preparing.path + "/image", "-quiet"])
+        check(runSystemTool("/usr/bin/hdiutil", ["attach", preparingImage.path, "-readonly", "-nobrowse", "-noautoopen",
+                                                 "-mountpoint", preparing.path + "/image", "-quiet"]), "the image to prepare is mounted")
         app.update.preparing = preparing
-        let wasAttached = attachedDevices(of: preparingImage)?.count == 1
+        expect(attachedDevices(of: preparingImage)?.count, 1, "the image being prepared is attached before quitting")
         app.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
-        check(wasAttached && attachedDevices(of: preparingImage) == [] && !fm.fileExists(atPath: preparing.path),
+        check(attachedDevices(of: preparingImage) == [] && !fm.fileExists(atPath: preparing.path),
               "quitting while an image is being prepared detaches it and removes its folder")
         app.update.preparing = nil
 

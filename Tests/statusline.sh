@@ -41,8 +41,13 @@ unchanged() {
   if cmp -s "$1" "$tmp/sealed" && [ "$(/usr/bin/stat -f %m "$1")" = "$(/usr/bin/stat -f %m "$tmp/sealed")" ]; then echo yes; else echo no; fi
 }
 
-# Created long ago, so a start read from the clock instead of the transcript would show
+# Created long ago and last changed later, so a start read from the clock or from the last change would show. Moving
+# the modification time back moves the creation with it, and moving it forward leaves the creation where it is.
 touch -t 202001010000 "$tmp/one.jsonl"
+touch -t 202101010000 "$tmp/one.jsonl"
+# The moment a `touch -t` value stands for, read in the same local time
+touched() { /bin/date -j -f %Y%m%d%H%M%S "${1}00" +%s; }
+expect "$(/usr/bin/stat -f '%B %m' "$tmp/one.jsonl")" "$(touched 202001010000) $(touched 202101010000)" "the transcript was created before its last change"
 input one "$tmp/one.jsonl" 19 76 | HOME="$tmp" "$statusline"
 input two "$tmp/two.jsonl" 13 75 | HOME="$tmp" "$statusline"
 expect "$(session one)/$(session two)" 19/13 "each session writes its own snapshot, and two never share a file"

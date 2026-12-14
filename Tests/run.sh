@@ -10,25 +10,49 @@
 # ----------------------------------------------------------------------------
 set -e
 root="$(cd "$(dirname "$0")/.." && pwd)"
-JQ=/usr/bin/jq
-[ -x "$JQ" ] || JQ=$(command -v jq)
 tmp="$(mktemp -d)"
+bin="$tmp/allowance-tests-${tmp##*.}"
 # An image left attached by a group that crashed stays attached after the run. It's found by where it lives: here, or
 # in the folder macOS gives the update for its staging, named after this run's binary.
+ours() {
+  info=$(hdiutil info) || return 1
+  printf '%s\n' "$info" | awk -v dir="$physical/" -v name="/NSIRD_${bin##*/}_" '
+    /^image-path/ { path = $0; sub(/^image-path[[:space:]]*:[[:space:]]*/, "", path); ours = index(path, dir) == 1 || index(path, name) > 0 }
+    ours && /^\/dev\/disk[0-9]+[[:space:]]/ { print $1 }'
+}
+# A run that leaves an image attached fails, even when every test passed
 cleanup() {
+  outcome=$?
+  set +e
   physical=$(cd "$tmp" && pwd -P)
-  hdiutil info 2>/dev/null \
-    | awk -v dir="$physical/" -v name="/NSIRD_${bin##*/}_" \
-      '/^image-path/ { ours = index($3, dir) == 1 || index($3, name) > 0 } ours && /^\/dev\/disk[0-9]+[[:space:]]/ { print $1 }' \
-    | while read -r device; do hdiutil detach -force -quiet "$device" 2>/dev/null || true; done
+  for device in $(ours); do hdiutil detach -force -quiet "$device" 2>/dev/null; done
+  if ! left=$(ours); then
+    echo "FAILED: the images still attached could not be listed"
+    outcome=1
+  elif [ -n "$left" ]; then
+    echo "FAILED: images of the tests are still attached:" $left
+    outcome=1
+  else
+    rm -rf "$(getconf DARWIN_USER_TEMP_DIR)TemporaryItems/NSIRD_${bin##*/}_"*
+  fi
   rm -rf "$tmp"
+  exit "$outcome"
 }
 trap cleanup EXIT
 swiftc -typecheck "$root"/Sources/Allowance/*.swift "$root/Sources/main.swift"
-bin="$tmp/allowance-tests-${tmp##*.}"
 swiftc "$root"/Sources/Allowance/*.swift "$root/Tests/main.swift" -o "$bin"
+# A list that cannot be read must not pass for a run with nothing to run
+listed=$("$bin" --list) && [ -n "$listed" ] || { echo "FAILED: the tests did not list their groups"; exit 1; }
+# A group named on the command line becomes part of folder names, so it must be one of the list, and named only once
+for group in "$@"; do
+  case "$group" in *[!a-z]* | "") ;; *) printf '%s\n' "$listed" | grep -qx "$group" && continue ;; esac
+  echo "FAILED: there is no group named $group; the groups are" $listed
+  exit 64
+done
+twice=$(printf '%s\n' "$@" | sort | uniq -d)
+[ -z "$twice" ] || { echo "FAILED: the group $twice is named more than once"; exit 64; }
 named=$#
-[ "$named" -gt 0 ] || set -- $("$bin" --list)
+[ "$named" -gt 0 ] || { set -f; set -- $listed; set +f; }
 
 # A folder already used might hide a symbolic link to real data, and the tests must refuse it, as they refuse a group
 # they don't have.
@@ -36,7 +60,7 @@ mkdir "$tmp/empty" "$tmp/used" "$tmp/target"
 ln -s "$tmp/target" "$tmp/used/.claude"
 for folder in used empty; do
   status=0
-  ALLOWANCE_HOME="$tmp/$folder" "$bin" "$("$bin" --list | head -n 1)" >/dev/null 2>&1 || status=$?
+  ALLOWANCE_HOME="$tmp/$folder" "$bin" "$1" >/dev/null 2>&1 || status=$?
   [ "$status" = 2 ] || { echo "FAILED: the tests did not refuse an existing home ($folder)"; exit 1; }
 done
 status=0
@@ -55,16 +79,17 @@ for group in "$@"; do
     USER="${USER:-$(id -un)}" LOGNAME="${LOGNAME:-$(id -un)}" ALLOWANCE_HOME="$tmp/home-$group" "$bin" "$group") > "$log" 2>&1 \
     || status=$?
   grep '^FAILED' "$log" || true
-  summary=$(tail -n 1 "$log")
-  case "$summary" in
-    *" tests passed, "*" failed")
-      passed=$((passed + $(echo "$summary" | awk '{ print $1 }')))
-      failed=$((failed + $(echo "$summary" | awk '{ print $4 }')))
-      printf '%-10s %s, %s s\n' "$group" "$summary" "$(($(date +%s) - started))" ;;
+  # The results count only on the last line, and only when the way the process ended agrees with them
+  counts=$(tail -n 1 "$log" | awk '/^[0-9]+ tests passed, [0-9]+ failed$/ { print $1, $4 }')
+  case "$status ${counts#* }" in
+    "0 0" | "1 "[1-9]*)
+      passed=$((passed + ${counts% *}))
+      failed=$((failed + ${counts#* }))
+      printf '%-10s %s, %s s\n' "$group" "$(tail -n 1 "$log")" "$(($(date +%s) - started))" ;;
     *)
       # A crash or a time limit leaves no results: what the group printed last says where it stopped
       broken=$((broken + 1))
-      echo "FAILED: the group $group ended without its results (status $status)"
+      echo "FAILED: the group $group did not end with its results (status $status)"
       grep -v '^FAILED' "$log" | tail -n 20 ;;
   esac
 done
@@ -75,16 +100,22 @@ if [ "$named" -gt 0 ]; then [ "$failed" = 0 ] && [ "$broken" = 0 ]; exit; fi
 
 sh "$root/Tests/statusline.sh" || broken=1
 
-# Every language must translate the same keys as English, with the same number of `%@` placeholders (the points where
-# the text inserts a value).
-shape() { plutil -convert json -o - "$1" | "$JQ" -S -c 'with_entries(.value |= ([match("%@"; "g")] | length))'; }
-base=$(shape "$root/Sources/Localizations/en.lproj/Localizable.strings")
-for f in "$root"/Sources/Localizations/*.lproj/Localizable.strings; do
-  [ "$(shape "$f")" = "$base" ] || { echo "FAILED: $f differs from English in keys or placeholders"; broken=1; }
+# Every language the README lists, no more and no fewer, must translate the same keys as English, with the same number
+# of `%@` placeholders (the points where the text inserts a value).
+JQ=/usr/bin/jq
+[ -x "$JQ" ] || JQ=$(command -v jq) || { echo "FAILED: the translation checks need jq"; exit 1; }
+languages="de en es-419 es fr hi id it ja ko pt-BR"
+shape() {
+  plutil -convert json -o - "$root/Sources/Localizations/$1.lproj/Localizable.strings" 2>/dev/null \
+    | "$JQ" -S -c 'with_entries(.value |= ([match("%@"; "g")] | length))'
+}
+translations=ok
+base=$(shape en)
+[ -n "$base" ] && [ "$base" != "{}" ] || { echo "FAILED: the English strings cannot be read"; translations=failed; }
+for language in $languages; do
+  [ "$(shape "$language")" = "$base" ] || { echo "FAILED: $language is missing, or differs from English in keys or placeholders"; translations=failed; }
 done
-# The languages the README lists, no more and no fewer
-languages=$(cd "$root/Sources/Localizations" && LC_ALL=C ls -d *.lproj | tr '\n' ' ')
-[ "$languages" = "de.lproj en.lproj es-419.lproj es.lproj fr.lproj hi.lproj id.lproj it.lproj ja.lproj ko.lproj pt-BR.lproj " ] \
-  || { echo "FAILED: the languages are $languages"; broken=1; }
-echo "$(ls -d "$root"/Sources/Localizations/*.lproj | wc -l | tr -d ' ') languages consistent"
+found=$(cd "$root/Sources/Localizations" && LC_ALL=C ls -d *.lproj | sed 's/\.lproj$//' | tr '\n' ' ')
+[ "$found" = "$languages " ] || { echo "FAILED: the languages are $found"; translations=failed; }
+if [ "$translations" = ok ]; then echo "$(set -- $languages; echo $#) languages consistent"; else broken=1; fi
 [ "$broken" = 0 ]

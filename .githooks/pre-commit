@@ -2,7 +2,8 @@
 [ -x Tests/run.sh ] || exit 0
 log=$(mktemp) || exit 1
 if ! Tests/run.sh > "$log" 2>&1; then
-  grep -E 'FAILED|error:|Fatal error' "$log" || tail -n 20 "$log"
+  # The whole run, since what explains a crash sits next to its FAILED line, not on it
+  cat "$log"
   rm -f "$log"
   echo "pre-commit: tests are failing"
   exit 1
