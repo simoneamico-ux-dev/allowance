@@ -108,9 +108,10 @@ The command creates `~/Applications/Allowance.app` and opens it. A copy built on
 ```
 git config core.hooksPath .githooks    # commit message checks and checks before every commit
 Tests/run.sh                           # logic, status line and translation tests (needs jq, in /usr/bin since macOS 15)
+Tests/run.sh view snapshots            # only the groups of logic tests named, for a quick check while working on them
 ```
 
-Before every commit the hook runs the tests, which cover the logic, the status line and the translations: every language must translate the same sentences as English, with the same placeholders. The tests run in a temporary folder and never touch the real files.
+Before every commit the hook runs the tests, which cover the logic, the status line and the translations: every language must translate the same sentences as English, with the same placeholders. The tests run in a temporary folder and never touch the real files. The logic tests come in groups, and each group runs in a process of its own, with a new home and a clean environment, so no group depends on what another left behind and the shell settings of whoever runs them can't change the result. Each group's name appears next to its results.
 
 ---
 
