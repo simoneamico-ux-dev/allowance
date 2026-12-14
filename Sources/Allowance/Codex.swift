@@ -74,19 +74,30 @@ func replies(in data: Data) -> [Int: [String: Any]] {
     return out
 }
 
+// Reads the replies as the output of a server grows, only the lines completed since the last read, so a chatty server
+// costs no more than a quiet one.
+struct ReplyReader {
+    private(set) var found: [Int: [String: Any]] = [:]
+    private var parsed = 0
+
+    mutating func read(_ buffer: Data) {
+        let start = buffer.startIndex + parsed
+        guard start < buffer.endIndex, let end = buffer[start...].lastIndex(of: 0x0A) else { return }
+        found.merge(replies(in: buffer[start...end])) { $1 }
+        parsed = end + 1 - buffer.startIndex
+    }
+}
+
 func fetchCodexLive(_ tools: Tools, _ done: @escaping (Live) -> Void) {
     guard let exe = tools.codex else { done(.failed); return }
     let run = ToolRun(exe, ["app-server"], environment: tools.environment, interactive: true) { data, _ in
         let r = replies(in: data)
         done(r[1]?["error"] == nil ? parseLive(r) : .failed)
     }
-    var r: [Int: [String: Any]] = [:], parsed = 0, sentRequests = false
-    // Only the lines completed since the last call, so a chatty server costs no more than a quiet one
+    var reader = ReplyReader(), sentRequests = false
     run.onOutput = { run, buffer in
-        let start = buffer.startIndex + parsed
-        guard start < buffer.endIndex, let end = buffer[start...].lastIndex(of: 0x0A) else { return }
-        r.merge(replies(in: buffer[start...end])) { $1 }
-        parsed = end + 1 - buffer.startIndex
+        reader.read(buffer)
+        let r = reader.found
         if r[1]?["error"] != nil { run.closeInput(); return }
         // The protocol wants the answer to `initialize` before anything else
         if r[1] != nil && !sentRequests {

@@ -109,17 +109,16 @@ check(percent(notStarted, "session") == 0 && (notStarted?["session"] as? [String
 
 var rome = Calendar(identifier: .gregorian)
 rome.timeZone = TimeZone(identifier: "Europe/Rome")!
-if let d = parseReset("Jan 2 at 10am", zone: "Europe/Rome") {
-    check(d.timeIntervalSince1970 > t0 - 86400 && d.timeIntervalSince1970 < t0 + 367 * 86400, "a reset without a year falls within the next twelve months")
-    check(rome.component(.month, from: d) == 1 && rome.component(.hour, from: d) == 10, "reset on January 2 at 10")
-} else {
-    check(false, "reset with date and hour without minutes")
+func inRome(_ month: Int, _ day: Int, _ hour: Int, _ minute: Int = 0, year: Int = 2026) -> Date {
+    rome.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))!
 }
-if let d = parseReset("11:05pm", zone: "Europe/Rome") {
-    check(d.timeIntervalSince1970 > t0 - 60 && d.timeIntervalSince1970 < t0 + 86400, "a reset with only the time falls within a day")
-} else {
-    check(false, "reset with only the time")
-}
+func resetSeen(_ text: String, at now: Date) -> Date? { parseReset(text, zone: "Europe/Rome", now: now) }
+let midJune = inRome(6, 15, 12)
+expect(resetSeen("Jun 16 at 4:20pm", at: midJune), inRome(6, 16, 16, 20), "a reset without a year still ahead stays in this year")
+expect(resetSeen("Jan 2 at 10am", at: midJune), inRome(1, 2, 10, year: 2027), "a reset without a year already past this year is next year's")
+expect(resetSeen("Jan 2 at 10am", at: inRome(12, 31, 20)), inRome(1, 2, 10, year: 2027), "on the last day of the year a reset in January is next year's")
+expect(resetSeen("11:05pm", at: midJune), inRome(6, 15, 23, 5), "a reset with only the time is later the same day")
+expect(resetSeen("9am", at: midJune), inRome(6, 16, 9), "a reset with only a time already past is the next day")
 
 func claudeReply(_ fields: [String: Any]) -> Data {
     try! JSONSerialization.data(withJSONObject: ["type": "result", "result": usageText, "is_error": false, "num_turns": 0].merging(fields) { $1 })
@@ -146,8 +145,10 @@ if case .accountOnly("A") = claudeLive(from: claudeReply(["num_turns": 1]), stat
     check(false, "a reply that went through the model is rejected")
 }
 check(!claudeLiveAllowed(), "a switch just set keeps the live check off")
-try! fm.setAttributes([.modificationDate: Date().addingTimeInterval(-8 * 86400)], ofItemAtPath: claudeLiveOff)
-check(claudeLiveAllowed() && !fm.fileExists(atPath: claudeLiveOff), "after a week the live check gets one more try")
+let switchSet = Date(timeIntervalSince1970: now().rounded(.down)), aWeek: TimeInterval = 7 * 86400
+try! fm.setAttributes([.modificationDate: switchSet], ofItemAtPath: claudeLiveOff)
+check(!claudeLiveAllowed(now: switchSet.addingTimeInterval(aWeek - 60)), "the switch keeps the live check off until the week is over")
+check(claudeLiveAllowed(now: switchSet.addingTimeInterval(aWeek)) && !fm.fileExists(atPath: claudeLiveOff), "after a week the live check gets one more try")
 check(claudeLiveAllowed(), "without the switch the live check runs")
 fm.createFile(atPath: claudeLiveOff, contents: nil)
 try! fm.setAttributes([.modificationDate: Date().addingTimeInterval(3600)], ofItemAtPath: claudeLiveOff)
@@ -156,6 +157,9 @@ try? fm.removeItem(atPath: claudeLiveOff)
 try! fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: cacheDir)
 _ = claudeLive(from: claudeReply(["num_turns": 1]), status: 0, account: "A")
 check(!fm.fileExists(atPath: claudeLiveOff) && !claudeLiveAllowed(), "a switch that cannot be written to disk still holds in memory")
+let heldSince = claudeLiveOffInMemory ?? Date()
+check(!claudeLiveAllowed(now: heldSince.addingTimeInterval(aWeek - 60)), "kept in memory, the switch holds until the week is over")
+check(claudeLiveAllowed(now: heldSince.addingTimeInterval(aWeek)), "kept in memory, the switch lets go once the week is over")
 try! fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cacheDir)
 claudeLiveOffInMemory = nil
 
@@ -164,9 +168,11 @@ claudeLiveOffInMemory = nil
 let english = Locale(identifier: "en_US")
 let start = Date(timeIntervalSince1970: t0)
 func resetIn(_ seconds: TimeInterval) -> String { resetPhrase(until: start.addingTimeInterval(seconds), from: start, locale: english) }
-check(resetIn(4 * 3600 + 20 * 60 + 30).contains("4h 20m"), "reset in hours and minutes")
-check(resetIn(3 * 86400 + 21 * 3600).contains("3d 21h"), "reset in days and hours")
-check(resetIn(10).contains("1m"), "a reset under a minute away still reads one minute")
+let hoursAndMinutes = resetIn(4 * 3600 + 20 * 60)
+check(resetIn(4 * 3600 + 20 * 60 + 30) == hoursAndMinutes && hoursAndMinutes != resetIn(4 * 3600), "a reset reads hours and minutes, without the seconds")
+check(resetIn(3 * 86400 + 21 * 3600) != resetIn(3 * 86400) && resetIn(3 * 86400 + 21 * 3600) == resetIn(3 * 86400 + 21 * 3600 + 5 * 60),
+      "a reset days away reads days and hours, without the minutes")
+expect(resetIn(10), resetIn(60), "a reset under a minute away still reads one minute")
 check(Limit(["used_percentage": true, "resets_at": t0 + 3600]) == nil && Limit(["used_percentage": 1, "resets_at": t0 + 3600]) != nil,
       "a true or false is never read as a percentage")
 check(Limit(["used_percentage": 1e30]) == nil, "an absurd percentage is rejected instead of crashing")
@@ -211,8 +217,9 @@ check(Checks().current(reading: nil, age: 3600, offline: false) && Checks().curr
       "an old reading stays until a check fails or cannot run: a Mac left idle shows no dashes")
 check(!Checks().current(reading: nil, age: 400, offline: true) && !failedTwice.current(reading: nil, age: 400, offline: false),
       "old, and two checks in a row failed or the network is gone: it turns to dashes")
-check(duration(14 * 60 + 20, locale: english) == "14m" && duration(3 * 3600 + 5 * 60, locale: english) == "3h 5m",
-      "the age of a reading reads like the reset times")
+check(duration(14 * 60 + 20, locale: english) == duration(14 * 60, locale: english)
+      && duration(3 * 3600 + 5 * 60, locale: english) != duration(3 * 3600, locale: english),
+      "the age of a reading leaves out the seconds and keeps the minutes after the hours")
 
 // MARK: - What the user sees
 
@@ -651,6 +658,12 @@ if case .failed? = flooded.live { check(flooded.seconds < 6, "a server that floo
 let replyLines: [String] = [#"{"id":1,"result":{}}"#, #"{"method":"note"}"#, #"{"id":3,"result":{"x":1}}"#]
 let lines = Data((replyLines.joined(separator: "\n") + "\n").utf8)
 check(Set(replies(in: lines).keys) == [1, 3], "replies are matched by id")
+var replyReader = ReplyReader(), grown = Data()
+for (piece, ids) in [(#"{"id":1,"#, [Int]()), (#""result":{}}"# + "\n" + #"{"id":3,"#, [1]), (#""result":{"x":1}}"# + "\n", [1, 3])] {
+    grown.append(Data(piece.utf8))
+    replyReader.read(grown)
+    expect(Set(replyReader.found.keys), Set(ids), "a reply is read once its line is complete, and not before (\(grown.count) bytes)")
+}
 
 // MARK: - Codex session files
 
@@ -787,9 +800,15 @@ store.save(windows(1, 2).merging(["updated": now() + 3600]) { $1 }, as: .codex)
 check(store.usage[.codex] == nil, "saving a future record cannot put it in memory")
 store.load()
 check(store.usage[.codex] == nil, "a future event cached before a clock correction stays out of the bar")
+// Stops what a test app may leave running: its timers, its retries and its watch on the files
+@MainActor func tearDown(_ app: AppDelegate) {
+    app.resetTimer?.invalidate()
+    app.retryTimers.values.forEach { $0.invalidate() }
+    app.stopWatching()
+}
 MainActor.assumeIsolated {
     let app = AppDelegate()
-    defer { app.resetTimer?.invalidate() }
+    defer { tearDown(app) }
     app.store.load()
     app.received(.accountOnly("A"), for: .codex, generation: 0)
     let remembered = readJSON(app.store.path(.codex))
@@ -836,6 +855,14 @@ for service in Service.allCases {
 }
 locked.load()
 for service in Service.allCases { check(locked.usage[service]?.visible(at: Date()) == false, "reading the cache again cannot bring back \(service.name)") }
+check(readJSON(store.path(.claude))?["account"] as? String == "P", "the cache that cannot be written still holds the account just left")
+let restarted = Store(), restartedAt = now()
+restarted.load()
+for service in Service.allCases { restarted.apply(.accountOnly("Q"), to: service) }
+for service in Service.allCases {
+    check(restarted.usage[service]?.visible(at: Date()) == false, "after a restart the first check drops the old numbers of \(service.name) again")
+    check(restarted.cutoff(service) >= restartedAt, "after a restart the first check notices the switch of \(service.name) again")
+}
 try! fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cacheDir)
 for (service, json) in zip(Service.allCases, lockedBefore) {
     if let json { writeJSON(json, to: store.path(service)) } else { try? fm.removeItem(atPath: store.path(service)) }
@@ -1119,7 +1146,7 @@ check(store.usage[.claude]?.session?.percent == 30 && store.age(.claude) > 590 &
 MainActor.assumeIsolated {
     let app = AppDelegate()
     app.idleSeconds = { 0 }
-    defer { app.resetTimer?.invalidate() }
+    defer { tearDown(app) }
     let end = app.checkingUntil
     app.redraw(at: end.addingTimeInterval(-1))
     check(kind(app.state(at: end.addingTimeInterval(-1))) == "checking" && app.resetTimer?.fireDate == end
@@ -1160,7 +1187,7 @@ MainActor.assumeIsolated {
 MainActor.assumeIsolated {
     let app = AppDelegate()
     app.idleSeconds = { 0 }
-    defer { app.resetTimer?.invalidate() }
+    defer { tearDown(app) }
     app.store.usage[.codex] = reading(2, 4, updated: now() - 181)
     app.networkChanged(true)
     check(app.lastDrawn == showing(.codex, 2, 4), "the initial online path is not a reconnection")
@@ -1179,7 +1206,7 @@ MainActor.assumeIsolated {
 MainActor.assumeIsolated {
     let app = AppDelegate()
     app.idleSeconds = { 0 }
-    defer { app.resetTimer?.invalidate() }
+    defer { tearDown(app) }
     app.tools = Tools()
     app.refreshAll()
     check(app.checks.isEmpty, "discovery cannot launch a check until the first network path arrives")
@@ -1212,7 +1239,7 @@ MainActor.assumeIsolated {
 MainActor.assumeIsolated {
     let app = AppDelegate()
     app.idleSeconds = { 0 }
-    defer { app.resetTimer?.invalidate(); app.stopWatching(); homes = Homes() }
+    defer { tearDown(app); homes = Homes() }
     let old = Tools(homes: Homes(codex: home + "/one"))
     let new = Tools(homes: Homes(claude: moved, codex: home + "/two"))
     app.networkChanged(true)
@@ -1273,7 +1300,7 @@ MainActor.assumeIsolated {
 MainActor.assumeIsolated {
     let app = AppDelegate()
     app.idleSeconds = { 0 }
-    defer { app.resetTimer?.invalidate(); app.retryTimers.values.forEach { $0.invalidate() } }
+    defer { tearDown(app) }
     app.networkChanged(true)
     fm.createFile(atPath: claudeLiveOff, contents: nil)
     let suspendedAt = now() - 170
@@ -1297,7 +1324,7 @@ MainActor.assumeIsolated {
     // A new `AppDelegate` restores the doubt for the same configuration
     let again = AppDelegate()
     again.idleSeconds = { 0 }
-    defer { again.resetTimer?.invalidate() }
+    defer { tearDown(again) }
     again.store.load()
     again.resolved(Tools(homes: homes))
     again.redraw(at: Date())
@@ -1350,10 +1377,10 @@ func observation(_ name: String, _ percent: Double, _ time: Any?, reset: Double 
 }
 let shot = claudeSessionsDir + "/shot.json", middleShot = claudeSessionsDir + "/middle.json"
 observation("shot", 85, t0 - 50)
-for gap in [599.0, 600, 601] {
+for gap in [Store.sameWindow - 1, Store.sameWindow, Store.sameWindow + 1] {
     observation("live", 84, t0 - 10, reset: t0 + 3600 + gap)
-    check(store.usage[.claude]?.session?.percent == (gap == 599 ? 85 : 84),
-          "session resets \(gap) seconds apart use a strict ten minute tolerance")
+    expect(store.usage[.claude]?.session?.percent, gap < Store.sameWindow ? 85 : 84,
+           "resets \(gap) seconds apart are the same window only below the tolerance")
 }
 observation("live", 84, t0 - 10)
 observation("middle", 84, t0 - 30)
@@ -1408,7 +1435,7 @@ writeJSON(["weekly": ["used_percentage": 21, "resets_at": t0 + 7200], "observed"
           to: middleShot)
 MainActor.assumeIsolated {
     let app = AppDelegate()
-    defer { app.resetTimer?.invalidate() }
+    defer { tearDown(app) }
     app.networkUp = false
     app.checking = []
     app.store.reloadClaude()
@@ -1592,9 +1619,10 @@ let attachResult = attached(dmg, at: dmgStage.appendingPathComponent("image")) {
     survived = isMountPoint(root) && imageApp(in: root) != nil
     return .ready(root)
 }
-check(attachResult == .ready(dmgStage.appendingPathComponent("image")) && seenOnImage == "dmg" && survived
-      && !isMountPoint(dmgStage.appendingPathComponent("image")),
-      "an image is attached, read, never cleared through, and detached")
+expect(attachResult, .ready(dmgStage.appendingPathComponent("image")), "an image is attached and its result returned")
+expect(seenOnImage, "dmg", "the app on an attached image can be read")
+check(survived, "clearing the staging folder never reaches through an attached image")
+check(!isMountPoint(dmgStage.appendingPathComponent("image")), "the image is detached once it has been read")
 check(attachedDevices(of: dmg) == [], "the image is no longer attached")
 clearStaging(dmgStage)
 check(!fm.fileExists(atPath: dmgStage.path), "the staging folder goes once the image is detached")
@@ -1863,16 +1891,25 @@ for (path, limit, wait) in [("/announced", 100_000, 3.0), ("/big", 64, 10)] {
     expect(stopped.results, [.oversized], "a download above the limit, announced or written, stops as too large (\(path))")
     check(stopped.file == nil, "a download above the limit saves nothing (\(path))")
 }
-let hopper = UpdateTransfer(URL(string: "https://github.com/hang")!, to: URL(fileURLWithPath: updates + "/hops"), limit: 64,
-                            configuration: { let c = UpdateTransfer.configuration(); c.protocolClasses = [GitHubStub.self]; return c }()) { _ in }
-let hopTask = URLSession.shared.dataTask(with: URL(string: "https://github.com/hang")!)
-var hops: [Bool] = []
-for target in ["https://example.com/a", "https://objects.githubusercontent.com/b", "https://github.com/c", "https://github.com/d", "https://github.com/e", "https://github.com/f"] {
-    hopper.urlSession(URLSession.shared, task: hopTask, willPerformHTTPRedirection: HTTPURLResponse(url: hopTask.originalRequest!.url!, statusCode: 302, httpVersion: nil, headerFields: nil)!,
-                      newRequest: URLRequest(url: URL(string: target)!)) { hops.append($0 != nil) }
+// The answers of a new download to a chain of redirects
+func redirects(_ targets: [String]) -> [Bool] {
+    let configuration = UpdateTransfer.configuration()
+    configuration.protocolClasses = [GitHubStub.self]
+    let hopper = UpdateTransfer(URL(string: "https://github.com/hang")!, to: URL(fileURLWithPath: updates + "/hops-\(UUID().uuidString)"),
+                                limit: 64, configuration: configuration) { _ in }
+    let task = URLSession.shared.dataTask(with: URL(string: "https://github.com/hang")!)
+    let response = HTTPURLResponse(url: task.originalRequest!.url!, statusCode: 302, httpVersion: nil, headerFields: nil)!
+    var answers: [Bool] = []
+    for target in targets {
+        hopper.urlSession(URLSession.shared, task: task, willPerformHTTPRedirection: response,
+                          newRequest: URLRequest(url: URL(string: target)!)) { answers.append($0 != nil) }
+    }
+    hopper.cancel()
+    return answers
 }
-hopper.cancel()
-check(hops == [false, true, true, true, true, false], "a redirect elsewhere is refused, and so is a sixth one")
+expect(redirects(["https://example.com/a"]), [false], "a redirect to a host that is not GitHub is refused")
+expect(redirects(["https://objects.githubusercontent.com/b"] + (1...5).map { "https://github.com/\($0)" }), [true, true, true, true, true, false],
+       "five redirects between GitHub hosts are followed, and a sixth is refused")
 
 // A menu row found by what it does, so a change of wording can't hide it from the tests
 func menuRow(_ menu: NSMenu, _ action: Selector) -> NSMenuItem? { menu.items.first { $0.action == action } }
@@ -1885,7 +1922,7 @@ func menuTexts(_ menu: NSMenu) -> [String] {
 MainActor.assumeIsolated {
     let app = AppDelegate()
     app.idleSeconds = { 0 }
-    defer { app.resetTimer?.invalidate() }
+    defer { tearDown(app) }
     var spawned: [[String]] = [], quits = 0, spawnWorks = true
     app.spawnHelper = { path, arguments in spawned.append([path] + arguments); return spawnWorks }
     app.quit = { quits += 1 }

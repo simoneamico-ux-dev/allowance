@@ -128,10 +128,10 @@ func claudeLive(from data: Data, status: Int32?, account: String) -> Live {
 var claudeLiveOffInMemory: Date?
 
 // A fixed Claude Code gets the live check back at the cost of at most one attempt a week, and a clock moved back ends the wait
-func claudeLiveAllowed() -> Bool {
-    if let set = claudeLiveOffInMemory, (0..<7 * 86400).contains(Date().timeIntervalSince(set)) { return false }
+func claudeLiveAllowed(now: Date = Date()) -> Bool {
+    if let set = claudeLiveOffInMemory, (0..<7 * 86400).contains(now.timeIntervalSince(set)) { return false }
     guard let set = (try? FileManager.default.attributesOfItem(atPath: claudeLiveOff))?[.modificationDate] as? Date else { return true }
-    if (0..<7 * 86400).contains(Date().timeIntervalSince(set)) { return false }
+    if (0..<7 * 86400).contains(now.timeIntervalSince(set)) { return false }
     try? FileManager.default.removeItem(atPath: claudeLiveOff)
     return true
 }
@@ -156,7 +156,7 @@ func parseClaudeUsage(_ text: String) -> [String: Any]? {
 }
 
 // "Dec 16 at 2pm" has no year: at the end of December a January reset falls in the next year
-func parseReset(_ s: String, zone: String) -> Date? {
+func parseReset(_ s: String, zone: String, now: Date = Date()) -> Date? {
     let f = DateFormatter()
     f.locale = Locale(identifier: "en_US_POSIX")
     f.timeZone = TimeZone(identifier: zone) ?? .current
@@ -164,7 +164,7 @@ func parseReset(_ s: String, zone: String) -> Date? {
     f.pmSymbol = "pm"
     var cal = Calendar(identifier: .gregorian)
     cal.timeZone = f.timeZone
-    let current = Date(), year = cal.component(.year, from: current)
+    let current = now, year = cal.component(.year, from: current)
     for fmt in ["MMM d 'at' h:mma yyyy", "MMM d 'at' ha yyyy"] {
         f.dateFormat = fmt
         if let d = f.date(from: "\(s) \(year)") {

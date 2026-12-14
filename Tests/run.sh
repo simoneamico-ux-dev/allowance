@@ -31,4 +31,8 @@ base=$(shape "$root/Sources/Localizations/en.lproj/Localizable.strings")
 for f in "$root"/Sources/Localizations/*.lproj/Localizable.strings; do
   [ "$(shape "$f")" = "$base" ] || { echo "FAILED: $f differs from English in keys or placeholders"; exit 1; }
 done
+# The languages the README lists, no more and no fewer
+languages=$(cd "$root/Sources/Localizations" && LC_ALL=C ls -d *.lproj | tr '\n' ' ')
+[ "$languages" = "de.lproj en.lproj es-419.lproj es.lproj fr.lproj hi.lproj id.lproj it.lproj ja.lproj ko.lproj pt-BR.lproj " ] \
+  || { echo "FAILED: the languages are $languages"; exit 1; }
 echo "$(ls -d "$root"/Sources/Localizations/*.lproj | wc -l | tr -d ' ') languages consistent"

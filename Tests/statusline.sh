@@ -35,11 +35,19 @@ failed=0
 expect() {
   if [ "$1" = "$2" ]; then passed=$((passed + 1)); else failed=$((failed + 1)); echo "FAILED: $3 (expected $2, got $1)"; fi
 }
+# A snapshot left alone keeps its content and an old modification time set on purpose, so a write of any kind shows
+seal() { touch -t 200001010000 "$1" && cp -p "$1" "$tmp/sealed"; }
+unchanged() {
+  if cmp -s "$1" "$tmp/sealed" && [ "$(/usr/bin/stat -f %m "$1")" = "$(/usr/bin/stat -f %m "$tmp/sealed")" ]; then echo yes; else echo no; fi
+}
 
+# Created long ago, so a start read from the clock instead of the transcript would show
+touch -t 202001010000 "$tmp/one.jsonl"
 input one "$tmp/one.jsonl" 19 76 | HOME="$tmp" "$statusline"
 input two "$tmp/two.jsonl" 13 75 | HOME="$tmp" "$statusline"
 expect "$(session one)/$(session two)" 19/13 "each session writes its own snapshot, and two never share a file"
-expect "$("$JQ" -r 'has("observed") and has("started")' "$dir/one.json")" true "a snapshot records when it was observed and when its session started"
+expect "$("$JQ" -r '"\(.observed) \(.started)"' "$dir/one.json")" "$(epoch 2026-12-12T10:00:00) $(/usr/bin/stat -f %B "$tmp/one.jsonl")" \
+  "a snapshot records its last reply, and as its start the creation of its transcript"
 reply "$tmp/older.jsonl" 2020-01-01T00:00:00
 input one "$tmp/older.jsonl" 5 5 | HOME="$tmp" "$statusline"
 expect "$(session one)" 19 "an older reading never overwrites a newer one"
@@ -50,24 +58,25 @@ reply "$tmp/four.jsonl" 2026-12-12T10:00:00
 input four "$tmp/four.jsonl" 33 66 | HOME="$tmp" PATH="$tmp/gnubin:$PATH" "$statusline"
 expect "$(session four)" 33 "a different stat first in PATH does not stop the snapshot"
 rm "$dir/four.json"
+before=$(ls -A "$dir")
 input "" "$tmp/one.jsonl" 50 50 | HOME="$tmp" "$statusline"
 input three /missing 50 50 | HOME="$tmp" "$statusline"
-expect "$(ls "$dir" | wc -l | tr -d ' ')" 2 "no session or no transcript, no write"
+expect "$(ls -A "$dir")" "$before" "no session or no transcript, no write"
 mkdir -p "$tmp/real/projects/p"
 ln -s "$tmp/real" "$tmp/link"
 reply "$tmp/real/projects/p/five.jsonl" 2026-12-12T10:00:00
 input five "$tmp/link/projects/p/five.jsonl" 40 60 | HOME="$tmp" "$statusline"
 expect "$("$JQ" -r '.folder' "$dir/five.json")" "$(cd "$tmp/real/projects/p" && pwd -P)" "a snapshot records the physical folder of its transcript"
-inode=$(ls -i "$dir/five.json" | awk '{print $1}')
+seal "$dir/five.json"
 input five "$tmp/link/projects/p/five.jsonl" 40 60 | HOME="$tmp" "$statusline"
-expect "$(ls -i "$dir/five.json" | awk '{print $1}')" "$inode" "the same numbers from the same transcript are not written again"
+expect "$(unchanged "$dir/five.json")" yes "the same numbers from the same transcript are not written again"
 expect "$("$JQ" -r '.config // "none"' "$dir/five.json")" none "without a configuration folder on disk none is recorded"
 reply "$tmp/real/projects/p/six.jsonl" 2026-12-12T10:00:00
 input six "$tmp/real/projects/p/six.jsonl" 41 61 | HOME="$tmp" CLAUDE_CONFIG_DIR="$tmp/link" "$statusline"
 expect "$("$JQ" -r '.config' "$dir/six.json")" "$(cd "$tmp/real" && pwd -P)" "a snapshot records the physical configuration folder the session runs with"
-inode=$(ls -i "$dir/six.json" | awk '{print $1}')
+seal "$dir/six.json"
 input six "$tmp/real/projects/p/six.jsonl" 41 61 | HOME="$tmp" CLAUDE_CONFIG_DIR="$tmp/link" "$statusline"
-expect "$(ls -i "$dir/six.json" | awk '{print $1}')" "$inode" "with a configuration recorded, the same numbers are not written again either"
+expect "$(unchanged "$dir/six.json")" yes "with a configuration recorded, the same numbers are not written again either"
 
 reply "$tmp/seven.jsonl" 2026-12-12T12:00:00
 at=$(epoch 2026-12-12T12:00:00)
@@ -75,16 +84,18 @@ touch "$tmp/seven.jsonl"
 input seven "$tmp/seven.jsonl" 20 70 | HOME="$tmp" "$statusline"
 expect "$("$JQ" -r '"\(.updated) \(.observed)"' "$dir/seven.json")" "$at $at" "a snapshot is dated by its last reply, not by the transcript file or the moment the status line ran"
 "$JQ" -c '.updated = 0' "$dir/seven.json" > "$tmp/aged.json" && mv "$tmp/aged.json" "$dir/seven.json"
-inode=$(ls -i "$dir/seven.json" | awk '{print $1}')
+seal "$dir/seven.json"
 input seven "$tmp/seven.jsonl" 20 70 | HOME="$tmp" "$statusline"
-expect "$(ls -i "$dir/seven.json" | awk '{print $1}')" "$inode" "an idle session is never written again, however long ago it last wrote"
+expect "$(unchanged "$dir/seven.json")" yes "an idle session is never written again, however long ago it last wrote"
 touch "$tmp/seven.jsonl"
 printf '{"type":"user","timestamp":"2026-12-12T13:00:00.000Z","message":{"content":[{"type":"assistant"}]}}\n' >> "$tmp/seven.jsonl"
+seal "$dir/seven.json"
 input seven "$tmp/seven.jsonl" 20 70 | HOME="$tmp" "$statusline"
-expect "$(ls -i "$dir/seven.json" | awk '{print $1}')" "$inode" "a transcript touched or written without a reply, even one quoting a reply, is not newer"
+expect "$(unchanged "$dir/seven.json")" yes "a transcript touched or written without a reply, even one quoting a reply, is not newer"
 reply "$tmp/seven.jsonl" 2026-12-12T12:00:14
+seal "$dir/seven.json"
 input seven "$tmp/seven.jsonl" 20 70 | HOME="$tmp" "$statusline"
-expect "$(ls -i "$dir/seven.json" | awk '{print $1}')" "$inode" "a reply 14 seconds newer with the same numbers is not written again"
+expect "$(unchanged "$dir/seven.json")" yes "a reply 14 seconds newer with the same numbers is not written again"
 reply "$tmp/seven.jsonl" 2026-12-12T12:00:15
 input seven "$tmp/seven.jsonl" 20 70 | HOME="$tmp" "$statusline"
 expect "$("$JQ" -r '.observed' "$dir/seven.json")" "$((at + 15))" "15 seconds on, the same numbers are written again with the new time"

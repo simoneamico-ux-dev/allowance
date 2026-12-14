@@ -9,6 +9,9 @@
 import Foundation
 
 final class Store {
+    // Two readings that reset less than 10 minutes apart are considered the same window
+    static let sameWindow: TimeInterval = 600
+
     var usage: [Service: Usage] = [:]
     // The account of the last answer, when that answer reported no limits
     var noLimitsBefore: [Service: String] = [:]
@@ -110,8 +113,7 @@ final class Store {
          * Rounding can explain one point of difference between the live check
          * and the status line. The search stops at the first reading of the
          * other source, or sooner if a larger change came between the two in
-         * the same window. Two readings that reset less than 10 minutes apart
-         * are considered the same window.
+         * the same window.
          */
         func window(_ key: String) -> Limit? {
             guard let first = visible.firstIndex(where: { Limit($0.json[key]) != nil }),
@@ -121,7 +123,7 @@ final class Store {
             guard comparable, let reset = shown.resets, reset > now else { return shown }
             for reading in visible.dropFirst(first + 1) where reading.seen > 0 {
                 guard let other = Limit(reading.json[key]), let end = other.resets, end > now,
-                      abs(reset.timeIntervalSince(end)) < 600 else { continue }
+                      abs(reset.timeIntervalSince(end)) < Store.sameWindow else { continue }
                 if abs(other.percent - shown.percent) > 1 { break }
                 if reading.live != source.live {
                     shown.percent = max(shown.percent, other.percent)
