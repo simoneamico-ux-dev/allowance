@@ -717,13 +717,23 @@ func codexGroup() {
     read -r line
     yes '{"method":"noise","params":{}}' | head -c 6000000
     """#)
-    // I measured a flood at 2 to 3 times one parse of its 4 MB, here and on GitHub's Intel Macs, and at 32 times when
-    // everything is parsed again at every chunk. The limit follows the speed of the machine, measured before and after.
+    /*
+     * I measured a flood at 2 to 3 times one parse of its 4 MB, here and on
+     * GitHub's Intel Macs, and at 32 times when everything is parsed again at
+     * every chunk. The limit follows the speed of the machine, measured before
+     * and after, and a flood over it is measured once more, because a busy
+     * moment of this Mac once made a correct one 12 times slower.
+     */
     let noise = Data(String(repeating: #"{"method":"noise","params":{}}"# + "\n", count: maxToolOutput / 31).utf8)
     func parseOnce() -> Double { let start = uptime(); _ = replies(in: noise); return uptime() - start }
-    let parsedBefore = parseOnce()
-    let flooded = askCodex(flooding)
-    let parse = max(parsedBefore, parseOnce())
+    var parsedBefore = parseOnce()
+    var flooded = askCodex(flooding)
+    var parse = max(parsedBefore, parseOnce())
+    if flooded.seconds >= 10 * parse {
+        parsedBefore = parseOnce()
+        flooded = askCodex(flooding)
+        parse = max(parsedBefore, parseOnce())
+    }
     if case .failed? = flooded.live {
         check(flooded.seconds < 10 * parse, "a server that floods its output is cut off within a few parses of it"
               + " (\(String(format: "%.2f", flooded.seconds)) s, one parse \(String(format: "%.2f", parse)) s)")
