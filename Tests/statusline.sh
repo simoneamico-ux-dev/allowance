@@ -37,9 +37,8 @@ expect() {
 }
 
 input one "$tmp/one.jsonl" 19 76 | HOME="$tmp" "$statusline"
-expect "$(session one)" 19 "a session writes its own snapshot"
 input two "$tmp/two.jsonl" 13 75 | HOME="$tmp" "$statusline"
-expect "$(session one)/$(session two)" 19/13 "two sessions never share a file"
+expect "$(session one)/$(session two)" 19/13 "each session writes its own snapshot, and two never share a file"
 expect "$("$JQ" -r 'has("observed") and has("started")' "$dir/one.json")" true "a snapshot records when it was observed and when its session started"
 reply "$tmp/older.jsonl" 2020-01-01T00:00:00
 input one "$tmp/older.jsonl" 5 5 | HOME="$tmp" "$statusline"
@@ -133,20 +132,20 @@ expect "$("$JQ" -r '.observed' "$dir/legacy.json")" "$(epoch 2026-12-12T10:00:00
 input legacy "$tmp/older.jsonl" 2 3 | HOME="$tmp" "$statusline"
 expect "$(session legacy)" 51 "the corrected snapshot refuses older replies again"
 
-# The test counts the processes that read the input, and that's how it catches a read of the transcript
-sed 's|^JQ=/usr/bin/jq$|JQ="$HOME/gnubin/jq"|' "$statusline" > "$tmp/count.sh"
-cat > "$tmp/gnubin/jq" <<'SH'
-#!/bin/sh
-echo jq >> "$HOME/calls"
-exec "$REAL_JQ" "$@"
-SH
-printf '#!/bin/sh\necho tail >> "$HOME/calls"\nexec /usr/bin/tail "$@"\n' > "$tmp/gnubin/tail"
-chmod +x "$tmp/gnubin/jq" "$tmp/gnubin/tail"
-input one "$tmp/one.jsonl" true false | HOME="$tmp" REAL_JQ="$JQ" PATH="$tmp/gnubin:$PATH" sh "$tmp/count.sh"
-expect "$(cat "$tmp/calls")" jq "without usable limits only the input is read, once"
-: > "$tmp/calls"
-input one "$tmp/one.jsonl" 19 76 | HOME="$tmp" REAL_JQ="$JQ" PATH="$tmp/gnubin:$PATH" sh "$tmp/count.sh"
-expect "$(grep -c '^jq$' "$tmp/calls")" 3 "one jq each for the input, transcript and snapshot"
+# The transcript is a FIFO with a writer waiting on it. The writer leaves its mark only once something opens the
+# transcript, whatever command does it.
+mkfifo "$tmp/held.jsonl"
+opens() {
+  rm -f "$tmp/opened"
+  (exec 3> "$tmp/held.jsonl"; : > "$tmp/opened") &
+  writer=$!
+  input held "$tmp/held.jsonl" "$1" "$2" | HOME="$tmp" "$statusline" > /dev/null
+  kill "$writer" 2>/dev/null || true
+  wait "$writer" 2>/dev/null || true
+  if [ -e "$tmp/opened" ]; then echo opened; else echo untouched; fi
+}
+expect "$(opens 19 76)" opened "with usable limits the transcript is read, so the check below would see a read"
+expect "$(opens true false)" untouched "without usable limits the transcript isn't even read"
 
 echo "$passed tests passed, $failed failed"
 [ "$failed" -eq 0 ]

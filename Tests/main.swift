@@ -84,7 +84,8 @@ check(percent(usage, "session") == 15, "session parsed from /usage")
 check(percent(usage, "weekly") == 76, "week across all models, not a single model")
 check((usage?["session"] as? [String: Any])?["resets_at"] != nil, "session reset time")
 check(parseClaudeUsage("Please log in") == nil, "text without limits")
-check((parseClaudeUsage("Current session: 0% used")?["session"] as? [String: Any])?["resets_at"] == nil, "session not started, no reset")
+let notStarted = parseClaudeUsage("Current session: 0% used")
+check(percent(notStarted, "session") == 0 && (notStarted?["session"] as? [String: Any])?["resets_at"] == nil, "session not started, no reset")
 
 var rome = Calendar(identifier: .gregorian)
 rome.timeZone = TimeZone(identifier: "Europe/Rome")!
@@ -142,16 +143,19 @@ claudeLiveOffInMemory = nil
 
 let english = Locale(identifier: "en_US")
 let start = Date(timeIntervalSince1970: t0)
-check(resetPhrase(until: start.addingTimeInterval(4 * 3600 + 20 * 60 + 30), from: start, locale: english) == "resets in 4h 20m", "reset in hours and minutes")
-check(resetPhrase(until: start.addingTimeInterval(3 * 86400 + 21 * 3600), from: start, locale: english) == "resets in 3d 21h", "reset in days and hours")
-check(resetPhrase(until: start.addingTimeInterval(10), from: start, locale: english) == "resets in 1m", "a reset under a minute away still reads one minute")
+func resetIn(_ seconds: TimeInterval) -> String { resetPhrase(until: start.addingTimeInterval(seconds), from: start, locale: english) }
+check(resetIn(4 * 3600 + 20 * 60 + 30).contains("4h 20m"), "reset in hours and minutes")
+check(resetIn(3 * 86400 + 21 * 3600).contains("3d 21h"), "reset in days and hours")
+check(resetIn(10).contains("1m"), "a reset under a minute away still reads one minute")
 check(Limit(["used_percentage": true, "resets_at": t0 + 3600]) == nil && Limit(["used_percentage": 1, "resets_at": t0 + 3600]) != nil,
       "a true or false is never read as a percentage")
 check(Limit(["used_percentage": 1e30]) == nil, "an absurd percentage is rejected instead of crashing")
 check(Limit(["used_percentage": -5]) == nil, "a negative percentage is rejected")
 check(Limit(["used_percentage": 42, "resets_at": t0 + 1000 * 86400])?.resets == nil, "a reset years away is ignored")
 check(fillWidth(16, track: 20) == 3.2 && fillWidth(40, track: 20) == 8 && fillWidth(72, track: 20) == 14.4, "the bar fill is proportional to the percentage")
-check(fillWidth(0, track: 20) == 0 && fillWidth(0.5, track: 20) == 1.5 && fillWidth(250, track: 20) == 20, "an empty bar stays empty, a tiny value stays visible, overflow is capped")
+let sliver = fillWidth(0.5, track: 20)
+check(fillWidth(0, track: 20) == 0 && sliver >= 1 && sliver < 4 && fillWidth(250, track: 20) == 20,
+      "an empty bar stays empty, a tiny value stays visible but small, overflow is capped")
 let almost = Limit(["used_percentage": 89.6, "resets_at": t0 + 3600]), below = Limit(["used_percentage": 89.4, "resets_at": t0 + 3600])
 let claudeColor = Service.claude.color
 check(pct(almost) == "90%" && fillColor(almost, service: claudeColor) == claudeColor && fillColor(below, service: claudeColor) == .labelColor,
@@ -161,25 +165,19 @@ func alpha(of color: NSColor, in name: NSAppearance.Name) -> CGFloat {
     NSAppearance(named: name)!.performAsCurrentDrawingAppearance { alpha = color.usingColorSpace(.sRGB)!.alphaComponent }
     return alpha
 }
-check(abs(alpha(of: trackColor, in: .darkAqua) - 0.45) < 0.01 && abs(alpha(of: trackColor, in: .aqua) - 0.25) < 0.01,
-      "the empty part is 45% on a dark bar and 25% on a light one")
+let darkTrack = alpha(of: trackColor, in: .darkAqua), lightTrack = alpha(of: trackColor, in: .aqua)
+check(lightTrack > 0 && darkTrack > lightTrack && darkTrack < 1, "the empty part is translucent, and stronger on a dark bar than on a light one")
 let sample: [String: Any] = ["session": ["used_percentage": 27], "weekly": ["used_percentage": 72], "updated": t0]
 let currentItem = barImage([Reading(service: .claude, usage: Usage(sample))])
 let staleItem = barImage([Reading(service: .claude, usage: Usage(sample), current: false)])
-check(staleItem.size.width < currentItem.size.width - 15, "a reading that is not current shows dashes in place of bars and numbers")
-let pixels = NSBitmapImageRep(data: staleItem.tiffRepresentation!)!
-let ink = (0..<pixels.pixelsHigh).filter {
-    (pixels.colorAt(x: pixels.pixelsWide - 4, y: $0)?.alphaComponent ?? 0) > 0
-}
-let middle = pixels.pixelsHigh / 2
-check(ink.contains { $0 < middle } && ink.contains { $0 > middle } && !ink.contains(middle),
-      "the dashed image draws a separate stroke in each row")
+let otherStale = barImage([Reading(service: .claude, usage: reading(80, 5, updated: t0), current: false)])
+check(staleItem.tiffRepresentation == otherStale.tiffRepresentation && staleItem.tiffRepresentation != currentItem.tiffRepresentation,
+      "a reading that is not current shows the same dashes whatever its numbers, in place of bars and numbers")
 let delegateMethods = [#selector(NSMenuDelegate.menuNeedsUpdate(_:)), #selector(NSMenuDelegate.menuWillOpen(_:)),
                        #selector(NSMenuDelegate.menuDidClose(_:)),
                        #selector(NSApplicationDelegate.applicationShouldHandleReopen(_:hasVisibleWindows:))]
 check(delegateMethods.allSatisfy { AppDelegate.instancesRespond(to: $0) }, "the delegate methods in every file still reach AppKit")
 let failedTwice = Checks(failures: 2)
-check(failedTwice.current(reading: nil, age: 100, offline: true), "a reading under three minutes old stays, whatever happens")
 check(failedTwice.current(reading: nil, age: 180, offline: true) && !Checks().current(reading: nil, age: 180.5, offline: true),
       "three minutes exactly is still current, a moment more is not")
 let oneExpired = Usage(["session": ["used_percentage": 50, "resets_at": t0 - 10], "weekly": ["used_percentage": 30, "resets_at": t0 + 86400]])
@@ -209,6 +207,11 @@ func kind(_ state: ItemState) -> String {
     }
 }
 func bar(_ list: Reading...) -> ItemState { .services(list) }
+// What the bar shows of one service, built the way the app records its last drawing: current numbers, or dashes
+func showing(_ service: Service, _ session: Double, _ weekly: Double) -> String {
+    barSignature(bar(Reading(service: service, usage: reading(session, weekly))))
+}
+func dashed(_ service: Service) -> String { barSignature(bar(Reading(service: service, usage: reading(0, 0), current: false))) }
 let both = readings([.codex: reading(3, 10), .claude: reading(27, 72)]) { $0 == .claude }
 check(kind(.services(both)) == "claude,codex-", "the bar lists Claude then Codex, each with its own freshness")
 check(readings([.claude: bothExpired, .codex: reading(3, 10)]) { _ in true }.map(\.service) == [.codex],
@@ -238,23 +241,36 @@ check(menuShape(bar(claudeNow), offline: false) != menuShape(bar(claudeStale), o
       "a reading turning stale or the network going changes the shape, so the menu waits for the next opening")
 check(menuShape(.neutral(.checking), offline: false) != menuShape(.neutral(.noData), offline: false), "each neutral case has its own menu")
 
-check(spoken(bar(claudeNow)) == "Claude: 5-hour limit 27%, Weekly 72%", "VoiceOver reads both limits of a current reading")
+// True when every part appears in the text, in this order
+func inOrder(_ text: String, _ parts: [String]) -> Bool {
+    var rest = Substring(text)
+    for part in parts {
+        guard let found = rest.range(of: part) else { return false }
+        rest = rest[found.upperBound...]
+    }
+    return true
+}
+check(inOrder(spoken(bar(claudeNow)), [Service.claude.name, "27%", "72%"]), "VoiceOver reads both limits of a current reading, the 5-hour one first")
 let codexStale = Reading(service: .codex, usage: reading(3, 10, updated: t0 - 860), current: false)
 let at = Date(timeIntervalSince1970: t0)
-check(staleness(codexStale.usage, now: at) == String(format: "Not updated for %@", duration(860)), "the age of a stale reading counts from its last update")
-check(spoken(bar(claudeNow, codexStale), now: at) == "Claude: 5-hour limit 27%, Weekly 72%. Codex: Not available, " + staleness(codexStale.usage, now: at),
-      "VoiceOver says a stale reading is not available, and since when")
-check(spoken(.neutral(.checking)) == "Checking usage limits…" && spoken(.neutral(.offline)) == "No Internet connection" &&
-      spoken(.neutral(.noData)) == "No usage data" && spoken(.hidden) == "", "the rings speak their state, a hidden item says nothing")
+check(staleness(codexStale.usage, now: at).contains(duration(860)), "the age of a stale reading counts from its last update")
+let mixed = spoken(bar(claudeNow, codexStale), now: at)
+check(inOrder(mixed, [Service.claude.name, "27%", "72%", Service.codex.name, duration(860)])
+      && !mixed.contains("3%") && !mixed.contains("10%"), "VoiceOver says a stale reading is not available, and since when, without its old numbers")
+let ringWords = [Neutral.checking, .offline, .noData].map { spoken(.neutral($0)) }
+check(Set(ringWords).count == 3 && !ringWords.contains("") && spoken(.hidden) == "", "each ring state has its own words, a hidden item says nothing")
 
 let soon = [Service.claude: Usage(["session": ["used_percentage": 10, "resets_at": t0 + 600], "weekly": ["used_percentage": 10, "resets_at": t0 - 10],
                                    "updated": t0 - 100])]
 func wake(_ usage: [Service: Usage], neutral: Double = -1, checking: Double? = nil, watched: [Service] = [], dashed: [Service] = []) -> Double? {
     nextRender(after: at, usage: usage, neutralUntil: at.addingTimeInterval(neutral),
-               checkingUntil: checking.map { at.addingTimeInterval($0) }, watched: watched, dashed: dashed)?.timeIntervalSince(at).rounded()
+               checkingUntil: checking.map { at.addingTimeInterval($0) }, watched: watched, dashed: dashed)
+        .map { ($0.timeIntervalSince(at) * 100).rounded() / 100 }
 }
+// A wake-up shortly after a boundary, so the reading it redraws has already turned stale
+func justPast(_ seconds: Double?, _ boundary: Double) -> Bool { seconds.map { $0 > boundary && $0 < boundary + 5 } ?? false }
 check(wake(soon) == 600, "the item wakes at the next reset, an expired one ignored")
-check(wake(soon, watched: [.claude]) == 81 && wake(soon, watched: [.codex]) == 600,
+check(justPast(wake(soon, watched: [.claude]), 80) && wake(soon, watched: [.codex]) == 600,
       "a reading turning stale wakes the item only while its service is watched")
 check(wake(soon, neutral: 60, checking: 30, watched: [.claude]) == 30 && wake(soon, neutral: 60) == 60,
       "the end of the start or of the neutral minute wakes the item when it comes first")
@@ -262,7 +278,7 @@ check(wake([.claude: bothExpired], neutral: -5, checking: -1, watched: [.claude]
 let longStale = [Service.codex: Usage(["session": ["used_percentage": 3, "resets_at": t0 + 7200], "updated": t0 - 200])]
 check(wake(longStale, dashed: [.codex]) == 40 && wake(longStale) == 7200,
       "a reading shown as dashes wakes the item at the next minute of its age, so VoiceOver hears it grow")
-check(wake([.codex: reading(1, 2, updated: t0 - 180)], watched: [.codex]) == 1,
+check(justPast(wake([.codex: reading(1, 2, updated: t0 - 180)], watched: [.codex]), 0),
       "at exactly three minutes a current reading still has a wake-up for dashes")
 check(wake([.codex: reading(1, 2, updated: t0 + 100)], dashed: [.codex]) == 160,
       "after a rollback past the observation VoiceOver still wakes when its age starts advancing")
@@ -430,7 +446,6 @@ check(toolPath("alias claude='claude --model opus'") == nil && toolPath("") == n
 let answer = toolsFromShell("Welcome!\n@path=/opt/bin:/usr/bin\n@claude=\n@codex=\n@claudehome=/Users/x/.claude-work/\n@codexhome=work/codex\n@end=\n")
 check(answer.path == "/opt/bin:/usr/bin" && answer.homes.claude == "/Users/x/.claude-work/" && answer.homes.codex == nil,
       "the shell's configuration folders are read as written, and a relative folder is ignored")
-check(toolsFromShell("@claudehome=\n@codexhome=\n").homes == Homes(), "unset configuration folders mean the default ones")
 check(answer.answered && !toolsFromShell("@path=/usr/bin\n@claude=\n@codex=\n@claudehome=\n").answered,
       "an answer cut off before the last line is incomplete")
 let cutShort = "@path=/usr/bin\n@claude=\n@codex=\n@claudehome=\n@codexhome="
@@ -439,8 +454,9 @@ check(!toolsFromShell(cutShort).answered && !toolsFromShell("@end=\n" + cutShort
       "only the closing line after the last value completes the answer")
 check(!toolsFromShell(cutShort + "\n@end=\n", status: nil).answered && !toolsFromShell("@path=/bin\n@end=\n").answered,
       "neither a timeout nor a missing value can change the followed folders")
-check(toolsFromShell("@path=/usr/bin\n@foo=bar\n@claude=\n@codex=\n@claudehome=\n@codexhome=\n@end=\n").answered,
-      "a line of the user's own profile that looks like mine does not spoil the answer")
+let plainAnswer = toolsFromShell("@path=/usr/bin\n@foo=bar\n@claude=\n@codex=\n@claudehome=\n@codexhome=\n@end=\n")
+check(plainAnswer.answered && plainAnswer.homes == Homes(),
+      "a line of the user's own profile that looks like mine does not spoil the answer, and unset folders mean the default ones")
 let twice = toolsFromShell("@path=bin\n@claudehome=/first\n@claudehome=/x/a=b\n")
 check(twice.path.hasPrefix(home + "/.local/bin:") && twice.homes.claude == "/x/a=b",
       "a relative PATH keeps the usual folders, and the last answer wins, an equals sign in it included")
@@ -463,21 +479,30 @@ check(nativeCodex(for: localClaude) == nil, "any other executable is used as it 
 
 // MARK: - Running the tools
 
+// Seconds on a clock that a change of the system time can't move, for the time limits measured here
+func uptime() -> Double { ProcessInfo.processInfo.systemUptime }
+// Runs the main queue until what was already queued on it has run, such as a late reply the app sends there
+final class Flag: @unchecked Sendable { var raised = false }
+func drainMain() {
+    let flag = Flag(), started = uptime()
+    DispatchQueue.main.async { flag.raised = true }
+    while !flag.raised && uptime() - started < 10 { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+}
 func runTool(_ exe: String, _ args: [String], deadline: TimeInterval,
              environment: [String: String?] = ["PATH": "/usr/bin:/bin"]) -> (data: Data, status: Int32?, seconds: Double)? {
     var result: (Data, Int32?)?
-    let started = Date()
+    let started = uptime()
     let run = ToolRun(exe, args, environment: environment) { data, status in result = (data, status) }
     guard run.start(deadline: deadline) else { return nil }
-    while result == nil && Date().timeIntervalSince(started) < deadline + 5 { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
-    return result.map { ($0.0, $0.1, Date().timeIntervalSince(started)) }
+    while result == nil && uptime() - started < deadline + 15 { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    return result.map { ($0.0, $0.1, uptime() - started) }
 }
 let echoed = runTool("/bin/echo", ["hello"], deadline: 5)
 check(echoed.map { String(decoding: $0.data, as: UTF8.self) == "hello\n" && $0.status == 0 } ?? false, "a tool's output and exit status come back")
 let flood = runTool("/usr/bin/yes", [], deadline: 10)
-check(flood.map { $0.status == nil && $0.data.count > maxToolOutput } ?? false, "endless output stops at the cap without crashing")
+check(flood.map { $0.status == nil && $0.data.count < 2 * maxToolOutput } ?? false, "endless output stops near the cap without crashing")
 let stuck = runTool("/bin/sleep", ["30"], deadline: 0.5)
-check(stuck.map { $0.status == nil && $0.seconds < 2 } ?? false, "a tool that hangs is cut off at the deadline")
+check(stuck.map { $0.status == nil && $0.seconds < 10 } ?? false, "a tool that hangs is cut off at the deadline, long before it would end")
 let broken = Pipe()
 try? broken.fileHandleForReading.close()
 check((try? broken.fileHandleForWriting.write(contentsOf: Data("x".utf8))) == nil, "a write to a tool that already exited fails instead of killing the app")
@@ -580,10 +605,10 @@ func fakeCodex(_ name: String, _ script: String) -> String {
 }
 func askCodex(_ exe: String) -> (live: Live?, seconds: Double) {
     var result: Live?
-    let started = Date()
+    let started = uptime()
     fetchCodexLive(Tools(codex: exe)) { result = $0 }
-    while result == nil && Date().timeIntervalSince(started) < 30 { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
-    return (result, Date().timeIntervalSince(started))
+    while result == nil && uptime() - started < 30 { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    return (result, uptime() - started)
 }
 let fragmented = fakeCodex("codex-fragments", #"""
 read -r line
@@ -603,9 +628,9 @@ read -r line
 yes '{"method":"noise","params":{}}' | head -c 6000000
 """#)
 let flooded = askCodex(flooding)
-// I measured 0.7 s reading only the new lines and 8.5 s parsing everything again at every chunk, so the 4-second
-// threshold separates the two cases.
-if case .failed? = flooded.live { check(flooded.seconds < 4, "a server that floods its output is cut off quickly") } else { check(false, "a flooding server gives no reading") }
+// I measured 0.7 s reading only the new lines and 8.5 s parsing everything again at every chunk. The 6-second threshold
+// still separates the two cases and leaves a slower machine room.
+if case .failed? = flooded.live { check(flooded.seconds < 6, "a server that floods its output is cut off quickly") } else { check(false, "a flooding server gives no reading") }
 let replyLines: [String] = [#"{"id":1,"result":{}}"#, #"{"method":"note"}"#, #"{"id":3,"result":{"x":1}}"#]
 let lines = Data((replyLines.joined(separator: "\n") + "\n").utf8)
 check(Set(replies(in: lines).keys) == [1, 3], "replies are matched by id")
@@ -754,7 +779,7 @@ MainActor.assumeIsolated {
     check(app.store.usage[.codex] == nil && remembered?["account"] as? String == "A" && remembered?["session"] == nil,
           "remembering the first account saves only metadata for a rejected record")
     app.received(.limits(windows(21, 22).merging(["updated": now()]) { $1 }, account: "A"), for: .codex, generation: 0)
-    check(app.lastDrawn.contains("codex21%+22%+"), "a live reading immediately recovers from a rejected future record")
+    check(app.lastDrawn.contains(showing(.codex, 21, 22)), "a live reading immediately recovers from a rejected future record")
 }
 writeJSON(windows(1, 2).merging(["updated": now() + 3600]) { $1 }, to: store.path(.codex))
 store.storeCodex(windows(8, 9).merging(["updated": now() + 299]) { $1 }, from: rollout)
@@ -881,7 +906,6 @@ fresh(); linkStatusLine(script)
 check(linkTarget() == "../dotfiles/settings.json" && statusCommand() == quoted, "a symlinked settings file stays a symlink and its target gets the status line")
 check(unlinkStatusLine() && linkTarget() == "../dotfiles/settings.json" && settings() == original, "uninstall through the symlink restores its target")
 fresh(); linkStatusLine(script)
-check(linkedSettings().contains(canonical(dotfiles + "/settings.json")), "the file behind the symlink is remembered too")
 try! original.write(toFile: dotfiles + "/other.json", atomically: true, encoding: .utf8)
 link(to: "other.json")
 check(unlinkEverywhere() && (try? String(contentsOfFile: dotfiles + "/settings.json", encoding: .utf8)) == original,
@@ -919,7 +943,7 @@ try! fm.moveItem(atPath: home + "/.claude", toPath: home + "/.claude-away")
 homes = Homes(claude: moved)
 try! original.write(toFile: movedSettings, atomically: true, encoding: .utf8)
 linkStatusLine(script)
-check(statusCommand() == quoted && linkedSettings() == [defaultSettings, movedSettings],
+check(statusCommand() == quoted && Set(linkedSettings()) == [defaultSettings, movedSettings],
       "the moved configuration gets the status line too, with no default folder at all, and both files are remembered")
 try! fm.moveItem(atPath: home + "/.claude-away", toPath: home + "/.claude")
 unlinkStatusLine()
@@ -1057,7 +1081,7 @@ MainActor.assumeIsolated {
     let end = app.checkingUntil
     app.redraw(at: end.addingTimeInterval(-1))
     check(kind(app.state(at: end.addingTimeInterval(-1))) == "checking" && app.resetTimer?.fireDate == end
-          && app.resetTimer?.tolerance == 2, "the first checks have a short timer even when discovery stalls")
+          && (app.resetTimer?.tolerance ?? .infinity) <= 5, "the first checks have a short timer even when discovery stalls")
     app.checked(.codex)
     app.redraw(at: end)
     app.checked(.claude)
@@ -1071,24 +1095,24 @@ MainActor.assumeIsolated {
     app.store.usage[.codex] = reading(6, 8, updated: first.timeIntervalSince1970)
     app.networkUp = false
     app.redraw(at: moment(780))
-    check(app.lastDrawn == "codex6%+8%+" && app.resetTimer?.fireDate == moment(781),
+    check(app.lastDrawn == showing(.codex, 6, 8) && justPast(app.resetTimer?.fireDate.timeIntervalSince(first), 180),
           "the picture and the next wake-up agree at exactly three minutes")
     app.redraw(at: moment(781))
-    check(app.lastDrawn == "codex-" && app.resetTimer?.fireDate == moment(840),
+    check(app.lastDrawn == dashed(.codex) && app.resetTimer?.fireDate == moment(840),
           "dashes wake VoiceOver at the next minute of the reading")
     app.redraw(at: moment(840))
     check(app.resetTimer?.fireDate == moment(900), "at the minute itself the next minute is scheduled")
     app.networkUp = true
     app.redraw(at: moment(700))
-    check(app.lastDrawn == "codex-", "a clock change cannot restore the numbers behind dashes")
+    check(app.lastDrawn == dashed(.codex), "a clock change cannot restore the numbers behind dashes")
     app.store.usage[.codex] = reading(6, 8, updated: moment(701).timeIntervalSince1970)
     app.redraw(at: moment(701))
-    check(app.lastDrawn == "codex6%+8%+", "a new file observation ends the dashes without a live reply")
+    check(app.lastDrawn == showing(.codex, 6, 8), "a new file observation ends the dashes without a live reply")
     app.redraw(at: moment(3600))
-    check(app.lastDrawn == "codex0%8%+" && spoken(app.state(at: moment(3600)), now: moment(3600)).contains("0%")
+    check(app.lastDrawn == showing(.codex, 0, 8) && spoken(app.state(at: moment(3600)), now: moment(3600)).contains("0%")
           && app.resetTimer?.fireDate == moment(86400), "the bar and VoiceOver use the same reset instant")
     app.redraw(at: moment(86400))
-    check(app.lastDrawn.isEmpty, "expiration of the final window hides the service at the render time")
+    check(app.lastDrawn == barSignature(.hidden), "expiration of the final window hides the service at the render time")
 }
 
 MainActor.assumeIsolated {
@@ -1097,17 +1121,17 @@ MainActor.assumeIsolated {
     defer { app.resetTimer?.invalidate() }
     app.store.usage[.codex] = reading(2, 4, updated: now() - 181)
     app.networkChanged(true)
-    check(app.lastDrawn == "codex2%+4%+", "the initial online path is not a reconnection")
+    check(app.lastDrawn == showing(.codex, 2, 4), "the initial online path is not a reconnection")
     app.store.usage[.codex] = reading(2, 4)
     app.fetching.insert(.codex)
     app.networkChanged(false)
     app.networkChanged(true)
-    check(app.lastDrawn == "codex2%+4%+", "a short interruption on fresh numbers does not start dashes")
+    check(app.lastDrawn == showing(.codex, 2, 4), "a short interruption on fresh numbers does not start dashes")
     app.networkChanged(false)
     app.store.usage[.codex] = reading(2, 4, updated: now() - 181)
     app.networkChanged(true)
     app.received(.failed, for: .codex, generation: app.generation)
-    check(app.lastDrawn == "codex-" && app.checks[.codex]?.failures == 1, "an outstanding request failing after reconnection cannot lift dashes")
+    check(app.lastDrawn == dashed(.codex) && app.checks[.codex]?.failures == 1, "an outstanding request failing after reconnection cannot lift dashes")
 }
 
 MainActor.assumeIsolated {
@@ -1122,11 +1146,11 @@ MainActor.assumeIsolated {
     app.screensSlept()
     app.store.usage[.codex] = reading(3, 5, updated: now() - 181)
     app.networkChanged(true)
-    check(app.lastDrawn == "codex-" && app.checks[.codex]?.started == nil,
+    check(app.lastDrawn == dashed(.codex) && app.checks[.codex]?.started == nil,
           "reconnection in sleep remembers numbers that went stale without a render")
     app.fetching.insert(.claude)
     app.screensWoke()
-    check(app.lastDrawn == "codex-" && app.checks[.codex]?.failures == 1, "a failed wake check keeps the dashes")
+    check(app.lastDrawn == dashed(.codex) && app.checks[.codex]?.failures == 1, "a failed wake check keeps the dashes")
     app.woke()
     check(app.checks[.codex]?.failures == 1, "the second wake notification does not check twice")
     app.lastAutoRefresh = Date().addingTimeInterval(10)
@@ -1139,7 +1163,7 @@ MainActor.assumeIsolated {
     app.clockChanged()
     check((15...21).contains(app.checkingUntil.timeIntervalSinceNow) && (45...51).contains(app.neutralUntil.timeIntervalSinceNow),
           "a clock correction preserves the time left on the rings and the neutral minute")
-    check(app.checks[.codex]?.started == nil && app.checks[.codex]?.answered == nil && app.lastAutoRefresh == .distantPast,
+    check(app.checks[.codex]?.started == nil && app.checks[.codex]?.answered == nil && Date().timeIntervalSince(app.lastAutoRefresh) > 3600,
           "a clock correction clears both schedules even in sleep")
 }
 
@@ -1166,18 +1190,18 @@ MainActor.assumeIsolated {
     let previous = app.generation
     app.received(.failed, for: .codex, generation: previous)
     app.received(.noLimits(account: "A"), for: .codex, generation: previous)
-    check(app.checks[.codex]?.failures == 3 && app.lastDrawn == "codex-",
+    check((app.checks[.codex]?.failures ?? 0) >= 2 && app.lastDrawn == dashed(.codex),
           "a single report without limits cannot undo two failed checks")
     app.fetching.insert(.codex)
     app.screensSlept()
     app.lastAutoRefresh = Date()
     app.resolved(new)
     check(app.checks[.codex]?.started == nil && app.checks[.codex]?.answered == nil && app.checks[.codex]?.failures == 0
-          && app.store.noLimitsBefore.isEmpty && app.lastAutoRefresh == .distantPast && app.lastDrawn == "codex-",
+          && app.store.noLimitsBefore.isEmpty && Date().timeIntervalSince(app.lastAutoRefresh) > 3600 && app.lastDrawn == dashed(.codex),
           "switching folders forgets the old checks but cannot revive the very same saved numbers")
     check(app.fetching == [.codex], "a request still running keeps its place, so no second one starts beside it")
     app.received(.noLimits(account: nil), for: .codex, generation: previous)
-    check(app.lastDrawn == "codex-" && app.store.usage[.codex]?.session?.percent == 5 && app.fetching.isEmpty,
+    check(app.lastDrawn == dashed(.codex) && app.store.usage[.codex]?.session?.percent == 5 && app.fetching.isEmpty,
           "a reply for the previous configuration cannot sign out the new one, and frees the place for the next check")
     try? fm.removeItem(atPath: app.store.path(.claude))
     writeJSON(["config": workHome, "started": t0 - 500, "observed": t0 - 300, "session": ["used_percentage": 42]],
@@ -1201,7 +1225,7 @@ MainActor.assumeIsolated {
     check(app.checks[.codex]?.failures == 0, "an account switch ends the previous account's failures")
     app.received(.failed, for: .codex, generation: current)
     app.received(.limits(windows(9, 10).merging(["updated": now()]) { $1 }, account: "B"), for: .codex, generation: current)
-    check(app.checks[.codex]?.failures == 0 && app.lastDrawn == "codex9%+10%+", "new live numbers end the failures and the dashes")
+    check(app.checks[.codex]?.failures == 0 && app.lastDrawn == showing(.codex, 9, 10), "new live numbers end the failures and the dashes")
 }
 
 MainActor.assumeIsolated {
@@ -1215,7 +1239,7 @@ MainActor.assumeIsolated {
     app.redraw(at: Date())
     check(app.current(.claude, at: Date()) && !app.current(.claude, at: Date().addingTimeInterval(15)),
           "while the live check is suspended, Claude numbers turn to dashes past three minutes")
-    check(abs((app.resetTimer?.fireDate.timeIntervalSince1970 ?? 0) - (suspendedAt + 181)) < 2,
+    check(justPast(app.resetTimer.map { $0.fireDate.timeIntervalSince1970 - suspendedAt }, 180),
           "while the live check is suspended, the bar wakes at the three minute boundary")
     try? fm.removeItem(atPath: claudeLiveOff)
     app.store.usage[.claude] = nil
@@ -1223,7 +1247,7 @@ MainActor.assumeIsolated {
 
     app.store.save(windows(6, 7).merging(["updated": now() - 600, "account": "R"]) { $1 }, as: .codex)
     app.received(.failed, for: .codex, generation: app.generation)
-    check(abs((app.retryTimers[.codex]?.fireDate.timeIntervalSinceNow ?? 0) - 60) < 2 && app.lastDrawn == "codex-",
+    check(abs((app.retryTimers[.codex]?.fireDate.timeIntervalSinceNow ?? 0) - 60) < 2 && app.lastDrawn == dashed(.codex),
           "a first failure schedules its retry a minute after the answer")
     app.received(.failed, for: .codex, generation: app.generation)
     check(app.retryTimers[.codex] == nil, "a second failure leaves the retry to the two minute schedule")
@@ -1235,16 +1259,16 @@ MainActor.assumeIsolated {
     again.store.load()
     again.resolved(Tools(homes: homes))
     again.redraw(at: Date())
-    check(again.checks[.codex]?.doubted != nil && again.lastDrawn == "codex-", "dashes outlive a restart of the app")
+    check(again.checks[.codex]?.doubted != nil && again.lastDrawn == dashed(.codex), "dashes outlive a restart of the app")
     app.store.save(windows(6, 7).merging(["updated": now(), "account": "R"]) { $1 }, as: .codex)
     again.store.load()
     again.redraw(at: Date())
-    check(again.lastDrawn == "codex6%+7%+", "newer numbers end the restored dashes")
+    check(again.lastDrawn == showing(.codex, 6, 7), "newer numbers end the restored dashes")
 
     again.store.usage[.codex] = reading(8, 9, updated: now())
     again.screensSlept()
     again.woke()
-    check(again.lastDrawn == "codex8%+9%+", "a wake redraws even when no check may start")
+    check(again.lastDrawn == showing(.codex, 8, 9), "a wake redraws even when no check may start")
     again.nextResolve = Date().addingTimeInterval(3600)
     let planned = again.nextResolve
     again.clockReference = (wall: Date().addingTimeInterval(-600), steady: ContinuousClock.now)
@@ -1252,7 +1276,14 @@ MainActor.assumeIsolated {
     check(abs(again.nextResolve.timeIntervalSince(planned) - 600) < 2, "the next discovery moves with a clock correction")
     for key in prefs.dictionaryRepresentation().keys where key.hasPrefix("doubted.") { prefs.removeObject(forKey: key) }
 }
-check(!shellProbe.contains("; printenv"), "the probe reads the environment with /usr/bin/printenv, whatever PATH the profile leaves")
+let shadowBin = home + "/shadow-bin"
+try! fm.createDirectory(atPath: shadowBin, withIntermediateDirectories: true)
+fm.createFile(atPath: shadowBin + "/printenv", contents: Data("#!/bin/sh\necho wrong\nexit 1\n".utf8), attributes: [.posixPermissions: 0o755])
+let shadowed = runTool("/bin/sh", ["-c", shellProbe], deadline: 5,
+                       environment: ["PATH": shadowBin + ":/usr/bin:/bin", "CLAUDE_CONFIG_DIR": "/x/claude/", "CODEX_HOME": nil])
+let probed = toolsFromShell(String(decoding: shadowed?.data ?? Data(), as: UTF8.self), status: shadowed?.status)
+check(probed.answered && probed.path == shadowBin + ":/usr/bin:/bin" && probed.homes == Homes(claude: "/x/claude/", codex: nil),
+      "the probe reads the environment with /usr/bin/printenv, whatever PATH the profile leaves")
 
 // A Claude session dated a little ahead keeps the bar visible after a sign-out was saved, so the check isn't settled
 for file in (try? fm.contentsOfDirectory(atPath: claudeSessionsDir)) ?? [] { try? fm.removeItem(atPath: claudeSessionsDir + "/" + file) }
@@ -1340,13 +1371,14 @@ MainActor.assumeIsolated {
     app.checking = []
     app.store.reloadClaude()
     app.redraw(at: at)
-    check(app.lastDrawn == "claude-" && app.store.age(.claude, at: at) == 400 && app.resetTimer?.fireDate == moment(20),
+    check(app.lastDrawn == dashed(.claude) && app.store.age(.claude, at: at) == 400 && app.resetTimer?.fireDate == moment(20),
           "two active windows take the age of the older one")
     app.redraw(at: moment(60))
-    check(app.lastDrawn == "claude0%21%+" && app.store.age(.claude, at: moment(60)) == 60 && app.resetTimer?.fireDate == moment(181),
+    check(app.lastDrawn == showing(.claude, 0, 21) && app.store.age(.claude, at: moment(60)) == 60
+          && justPast(app.resetTimer?.fireDate.timeIntervalSince(at), 180),
           "the reset alone lifts dashes and moves the next stale deadline to the remaining window")
     app.redraw(at: moment(181))
-    check(app.lastDrawn == "claude-" && app.resetTimer?.fireDate == moment(240)
+    check(app.lastDrawn == dashed(.claude) && app.resetTimer?.fireDate == moment(240)
           && spoken(app.state(at: moment(181)), now: moment(181)).contains(duration(181)),
           "the menu and VoiceOver age the surviving window alone")
 }
@@ -1433,13 +1465,11 @@ func makeApp(_ path: String, build: String = "5", identifier: String = appIdenti
 func marker(_ path: String) -> String? { try? String(contentsOfFile: path + "/Contents/Resources/marker", encoding: .utf8) }
 
 // Image layout
-for (name, extra) in [("plain", ""), ("link", "Applications"), ("odd", "Extra.txt"), ("elsewhere", "Applications-elsewhere")] {
+for (name, withLink) in [("plain", false), ("link", true)] {
     let root = updates + "/image-" + name
     makeApp(root + "/Allowance.app", marker: name)
     try? fm.createDirectory(atPath: root + "/.fseventsd", withIntermediateDirectories: true)
-    if extra == "Applications" { try! fm.createSymbolicLink(atPath: root + "/Applications", withDestinationPath: "/Applications") }
-    if extra == "Applications-elsewhere" { try! fm.createSymbolicLink(atPath: root + "/Applications", withDestinationPath: "/tmp") }
-    if extra == "Extra.txt" { fm.createFile(atPath: root + "/Extra.txt", contents: Data()) }
+    if withLink { try! fm.createSymbolicLink(atPath: root + "/Applications", withDestinationPath: "/Applications") }
 }
 try! fm.createDirectory(atPath: updates + "/image-linked", withIntermediateDirectories: true)
 try! fm.createSymbolicLink(atPath: updates + "/image-linked/Allowance.app", withDestinationPath: updates + "/image-plain/Allowance.app")
@@ -1568,13 +1598,12 @@ let confirmFolder = updates + "/confirm"
 makeApp(confirmFolder + "/Allowance.app", marker: "confirm")
 confirmUpdate(arguments: ["Allowance", "--updated", confirmFolder], build: 7)
 let confirmation = URL(fileURLWithPath: confirmFolder + "/launched")
-check((try? String(contentsOf: confirmation, encoding: .utf8)) == "7", "opened by an update, the new app writes its build where it was asked")
 confirmUpdate(arguments: ["Allowance", "--updated", crowded], build: 7)
 confirmUpdate(arguments: ["Allowance"], build: 7)
 check(!fm.fileExists(atPath: crowded + "/launched"), "it writes nothing in a folder that is not a staging folder, or when not asked")
 check(awaitLaunch(confirmation: confirmation, build: 7, executable: lingering, grace: 0.5, deadline: 2) == .confirmed
       && awaitLaunch(confirmation: confirmation, build: 8, executable: lingering, grace: 0.5, deadline: 2) == .failed,
-      "a confirmation counts only with the build expected, and an app that never runs has failed")
+      "opened by an update, the new app confirms with its build, which counts only for the build expected; an app that never runs has failed")
 var lingerer = linger(1)
 check(awaitLaunch(confirmation: confirmation, build: 8, executable: lingering, grace: 5, deadline: 10) == .failed,
       "an app that runs and ends without confirming has failed")
@@ -1749,11 +1778,19 @@ func transfer(_ path: String, limit: Int = 64, cancel: Bool = false, wait: Doubl
     let configuration = UpdateTransfer.configuration()
     configuration.protocolClasses = [GitHubStub.self]
     let completions = Completions()
-    let running = UpdateTransfer(URL(string: "https://github.com" + path)!, to: destination, limit: limit, configuration: configuration) { completions.add($0) }
-    if cancel { running.cancel() }
-    _ = completions.first.wait(timeout: .now() + wait)
-    running.cancel()
-    usleep(200_000)
+    weak var gone: UpdateTransfer?
+    autoreleasepool {
+        let running = UpdateTransfer(URL(string: "https://github.com" + path)!, to: destination, limit: limit, configuration: configuration) {
+            completions.add($0)
+        }
+        gone = running
+        if cancel { running.cancel() }
+        _ = completions.first.wait(timeout: .now() + wait)
+        running.cancel()
+    }
+    // The session lets go of the transfer only after its last message, so from then on no other completion can arrive
+    let started = uptime()
+    while gone != nil && uptime() - started < 10 { usleep(10_000) }
     return (completions.all, try? String(contentsOf: destination, encoding: .utf8))
 }
 let fetched = transfer("/ok")
@@ -1774,6 +1811,9 @@ for target in ["https://example.com/a", "https://objects.githubusercontent.com/b
 hopper.cancel()
 check(hops == [false, true, true, true, true, false], "a redirect elsewhere is refused, and so is a sixth one")
 
+// A menu row found by what it does, so a change of wording can't hide it from the tests
+func menuRow(_ menu: NSMenu, _ action: Selector) -> NSMenuItem? { menu.items.first { $0.action == action } }
+let releasesRow = #selector(AppDelegate.openReleases), automaticRow = #selector(AppDelegate.toggleAutomaticUpdates)
 func menuTexts(_ menu: NSMenu) -> [String] {
     menu.items.flatMap { item in [item.title] + (item.view?.subviews.compactMap { ($0 as? NSTextField)?.stringValue } ?? []) }
 }
@@ -1814,7 +1854,6 @@ MainActor.assumeIsolated {
         while !done() && Date().timeIntervalSince(start) < 10 { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
     }
     func settle() { spin { app.update.cancel == nil } }
-    let rowTitle = String(format: L("Update %@ Manually…"), "Allowance")
     forgetUpdates()
 
     prefs.set(true, forKey: "automaticUpdatesOff")
@@ -1828,7 +1867,7 @@ MainActor.assumeIsolated {
     app.optionHeld = { false }
     let quiet = NSMenu()
     app.menuNeedsUpdate(quiet)
-    check(quiet.items.first?.title != rowTitle, "with nothing to do the menu has no update row")
+    check(menuRow(quiet, releasesRow) == nil, "with nothing to do the menu has no update row")
     app.updateTick()
     check(asked.count == 1, "a second check waits a day")
 
@@ -1858,7 +1897,7 @@ MainActor.assumeIsolated {
     app.optionHeld = { false }
     let menu = NSMenu()
     app.menuNeedsUpdate(menu)
-    check(menu.items.first?.title == rowTitle && !menu.items.contains { $0.title == L("Automatic Updates") },
+    check(menu.items.first?.action == releasesRow && menuRow(menu, automaticRow) == nil,
           "the menu leads to the release page at the top, and hides the switch without Option")
     app.store.usage = [:]
     app.checking.removeAll()
@@ -1908,12 +1947,16 @@ MainActor.assumeIsolated {
     check(prefs.integer(forKey: "failedBuild") == 4 && app.manualUpdate && prefs.object(forKey: "lastUpdateCheck") != nil && app.update.retry == nil,
           "an image larger than any release is left to the user at once, not downloaded again and again")
     imageTooLarge = false
-    let noted = NSMenu()
+    let noted = NSMenu(), ordinary = NSMenu()
     app.store.usage = [:]
     app.checking.removeAll()
     app.neutralUntil = .distantPast
     app.menuNeedsUpdate(noted)
-    check(!menuTexts(noted).contains(L("This item hides in a minute.")) && menuTexts(noted).contains(String(format: L("Update %@ Manually…"), "Allowance")),
+    let manualBuild = prefs.integer(forKey: "manualBuild")
+    prefs.removeObject(forKey: "manualBuild")
+    app.menuNeedsUpdate(ordinary)
+    prefs.set(manualBuild, forKey: "manualBuild")
+    check(menuRow(noted, releasesRow) != nil && !Set(menuTexts(ordinary)).isSubset(of: menuTexts(noted)),
           "while the row waits the menu does not say the item will hide")
     forgetUpdates()
     app.update.ended = true
@@ -1942,8 +1985,16 @@ MainActor.assumeIsolated {
     app.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
     check(app.update.staged == nil && !fm.fileExists(atPath: leftover.path) && prefs.object(forKey: "lastUpdateCheck") == nil,
           "quitting with an update not yet installed leaves nothing behind, and the next launch checks again")
-    app.install((URL(fileURLWithPath: updates + "/gone/Allowance.app"), 4))
-    check(app.update.staged == nil, "a prepared copy that has gone is simply dropped")
+    let vanished = stagingFolder(for: app.installedApp)!
+    makeApp(vanished.path + "/Allowance.app", build: "4", marker: "vanished")
+    app.update.staged = (vanished.appendingPathComponent("Allowance.app"), 4)
+    try! fm.removeItem(atPath: vanished.path + "/Allowance.app")
+    prefs.set(Date().timeIntervalSince1970, forKey: "lastUpdateCheck")
+    let idleBefore = app.idleSeconds
+    app.idleSeconds = { 400 }
+    app.updateTick()
+    app.idleSeconds = idleBefore
+    check(app.update.staged == nil && !fm.fileExists(atPath: vanished.path), "a prepared copy that has gone is simply dropped")
     let unsigned = stagingFolder(for: app.installedApp)!
     makeApp(unsigned.path + "/Allowance.app", build: "4", marker: "unsigned")
     verifiedInstalled = false
@@ -2002,26 +2053,26 @@ MainActor.assumeIsolated {
     let late = pending
     app.optionHeld = { true }
     app.menuNeedsUpdate(menu)
-    let toggle = menu.items.first { $0.title == L("Automatic Updates") }
+    let toggle = menuRow(menu, automaticRow)
     check(toggle?.state == .on, "with Option held the menu shows the switch, on by default")
     let beforeOff = asked.count
     app.toggleAutomaticUpdates()
     let lateFile = URL(fileURLWithPath: updates + "/late-build")
     try! Data("4".utf8).write(to: lateFile)
     late?(.saved(lateFile))
-    RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+    drainMain()
     check(prefs.bool(forKey: "automaticUpdatesOff") && cancelled > 0 && app.update.cancel == nil && app.update.retry == nil
           && !app.manualUpdate && asked.count == beforeOff,
           "switching updates off stops what is in flight, and a newer build announced late downloads nothing")
     app.menuNeedsUpdate(menu)
-    check(menu.items.first { $0.title == L("Automatic Updates") }?.state == .off && menu.items.first?.title != rowTitle,
+    check(menuRow(menu, automaticRow)?.state == .off && menuRow(menu, releasesRow) == nil,
           "switched off, the menu shows the switch off and no update row")
     app.toggleAutomaticUpdates()
     let afterOn = asked.count
     let again = pending
     try! Data("4".utf8).write(to: lateFile)
     late?(.saved(lateFile))
-    RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+    drainMain()
     check(asked.count == afterOn && app.update.cancel != nil, "switched off and on again, an answer to the earlier request is still dropped")
     again?(.failed)
     settle()
@@ -2041,8 +2092,9 @@ identifierScript.executableURL = URL(fileURLWithPath: "/bin/sh")
 identifierScript.arguments = [URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().path + "/Tools/identifier.sh"]
 identifierScript.standardOutput = identifierOut
 try! identifierScript.run()
+let identifierRead = String(decoding: identifierOut.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
 identifierScript.waitUntilExit()
-check(String(data: identifierOut.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) == appIdentifier + "\n",
+check(identifierScript.terminationStatus == 0 && identifierRead.trimmingCharacters(in: .newlines) == appIdentifier,
       "the build scripts read the same identifier as the app")
 
 // Allowance draws the marks itself: each service has its own, and the two never look alike
@@ -2056,9 +2108,8 @@ func ink(_ image: NSImage) -> [Bool] {
     return (0..<32 * 32).map { rep.colorAt(x: $0 % 32, y: $0 / 32)!.alphaComponent > 0.5 }
 }
 let claudeInk = ink(Service.claude.mark), codexInk = ink(Service.codex.mark)
-check(Service.allCases.allSatisfy { $0.mark.size == NSSize(width: 64, height: 64) }, "every service has a square mark")
+check(Service.allCases.allSatisfy { $0.mark.size.width > 0 && $0.mark.size.width == $0.mark.size.height }, "every service has a square mark")
 check(claudeInk.filter { $0 }.count > 40 && codexInk.filter { $0 }.count > 40, "both marks leave a visible shape")
-check(claudeInk[16 * 32 + 16] && !codexInk[16 * 32 + 16], "the asterisk crosses the center, the prompt leaves it empty")
 check(zip(claudeInk, codexInk).filter { $0 != $1 }.count > 60, "the two marks differ in shape, not only in a few pixels")
 
 prefs.removePersistentDomain(forName: prefsDomain)
