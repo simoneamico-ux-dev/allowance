@@ -41,8 +41,28 @@ guard let testHome = ProcessInfo.processInfo.environment["ALLOWANCE_HOME"], allo
 }
 
 var passed = 0, failed = 0
-func check(_ ok: Bool, _ name: String) {
-    if ok { passed += 1 } else { failed += 1; print("FAILED: \(name)") }
+// A failure names the line of its check, so it can be found without running the suite again
+func check(_ ok: Bool, _ name: String, line: UInt = #line) {
+    if ok { passed += 1 } else { failed += 1; print("FAILED line \(line): \(name)") }
+}
+// One value against the one expected: a failure prints both
+func expect<T: Equatable>(_ actual: T, _ expected: T, _ name: String, line: UInt = #line) {
+    check(actual == expected, actual == expected ? name : "\(name): expected \(expected), got \(actual)", line: line)
+}
+// Seconds on a clock that a change of the system time can't move, for the time limits measured here
+func uptime() -> Double { ProcessInfo.processInfo.systemUptime }
+// Runs the run loop until a condition holds; when time runs out it fails out loud, naming what it waited for
+@discardableResult
+func waitFor(_ what: String, within seconds: Double = 10, line: UInt = #line, until done: () -> Bool) -> Bool {
+    let started = uptime()
+    while !done() {
+        guard uptime() - started < seconds else {
+            check(false, "timed out after \(Int(seconds)) seconds waiting for \(what)", line: line)
+            return false
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    }
+    return true
 }
 
 let t0 = now()
@@ -414,8 +434,7 @@ printf '{"type":"result","is_error":false,"num_turns":0,"result":"Current sessio
 func askClaude() -> Live? {
     var asked: Live?
     fetchClaudeLive(Tools(claude: fakeClaude)) { asked = $0 }
-    let askedAt = Date()
-    while asked == nil && Date().timeIntervalSince(askedAt) < 10 { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    waitFor("the live check of Claude to answer") { asked != nil }
     return asked
 }
 fm.createFile(atPath: claudeLiveOff, contents: nil)
@@ -479,14 +498,12 @@ check(nativeCodex(for: localClaude) == nil, "any other executable is used as it 
 
 // MARK: - Running the tools
 
-// Seconds on a clock that a change of the system time can't move, for the time limits measured here
-func uptime() -> Double { ProcessInfo.processInfo.systemUptime }
 // Runs the main queue until what was already queued on it has run, such as a late reply the app sends there
 final class Flag: @unchecked Sendable { var raised = false }
-func drainMain() {
-    let flag = Flag(), started = uptime()
+func drainMain(line: UInt = #line) {
+    let flag = Flag()
     DispatchQueue.main.async { flag.raised = true }
-    while !flag.raised && uptime() - started < 10 { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+    waitFor("the main queue to run what was queued on it", line: line) { flag.raised }
 }
 func runTool(_ exe: String, _ args: [String], deadline: TimeInterval,
              environment: [String: String?] = ["PATH": "/usr/bin:/bin"]) -> (data: Data, status: Int32?, seconds: Double)? {
@@ -494,7 +511,7 @@ func runTool(_ exe: String, _ args: [String], deadline: TimeInterval,
     let started = uptime()
     let run = ToolRun(exe, args, environment: environment) { data, status in result = (data, status) }
     guard run.start(deadline: deadline) else { return nil }
-    while result == nil && uptime() - started < deadline + 15 { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    waitFor("\(exe) to end or be cut off", within: deadline + 15) { result != nil }
     return result.map { ($0.0, $0.1, uptime() - started) }
 }
 let echoed = runTool("/bin/echo", ["hello"], deadline: 5)
@@ -607,7 +624,7 @@ func askCodex(_ exe: String) -> (live: Live?, seconds: Double) {
     var result: Live?
     let started = uptime()
     fetchCodexLive(Tools(codex: exe)) { result = $0 }
-    while result == nil && uptime() - started < 30 { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    waitFor("the live check of Codex to answer", within: 30) { result != nil }
     return (result, uptime() - started)
 }
 let fragmented = fakeCodex("codex-fragments", #"""
@@ -814,9 +831,11 @@ let locked = Store()
 for service in Service.allCases { locked.save(windows(40, 50).merging(["updated": now(), "account": "P"]) { $1 }, as: service) }
 try! fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: cacheDir)
 for service in Service.allCases { locked.apply(.accountOnly("Q"), to: service) }
-check(Service.allCases.allSatisfy { locked.usage[$0]?.visible(at: Date()) == false }, "an account switch the cache cannot save still drops the old numbers")
+for service in Service.allCases {
+    check(locked.usage[service]?.visible(at: Date()) == false, "an account switch the cache cannot save still drops the old numbers of \(service.name)")
+}
 locked.load()
-check(Service.allCases.allSatisfy { locked.usage[$0]?.visible(at: Date()) == false }, "reading the cache again cannot bring them back")
+for service in Service.allCases { check(locked.usage[service]?.visible(at: Date()) == false, "reading the cache again cannot bring back \(service.name)") }
 try! fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cacheDir)
 for (service, json) in zip(Service.allCases, lockedBefore) {
     if let json { writeJSON(json, to: store.path(service)) } else { try? fm.removeItem(atPath: store.path(service)) }
@@ -893,7 +912,9 @@ for separator in [";", "|", "&&", ">", "\n", "$HOME", "`pwd`", "\\", "*", "?", "
 }
 let compoundEntry = #"{"statusLine":{"command":"/bin/x;\#(script)"}}"#
 write(compoundEntry); fresh(); linkStatusLine(script)
-check(settings() == compoundEntry && unlinkStatusLine() && settings() == compoundEntry, "a compound command survives linking and removal")
+expect(settings(), compoundEntry, "a compound command survives linking")
+let compoundRemoved = unlinkStatusLine()
+check(compoundRemoved && settings() == compoundEntry, "a compound command survives removal")
 let escaped = "{\"hooks\":{\"x\":\"'/Old/Allowance.app/Contents/Resources/statusline.sh'\"},"
     + "\"statusLine\":{\"type\":\"command\",\"command\":\"'\\/Old\\/Allowance.app\\/Contents\\/Resources\\/statusline.sh'\"}}"
 write(escaped); fresh(); linkStatusLine(script)
@@ -1041,8 +1062,9 @@ writeJSON(["observed": 0, "weekly": ["used_percentage": 3]], to: claudeSessionsD
 try! fm.createDirectory(atPath: claudeSessionsDir + "/folder.json", withIntermediateDirectories: true)
 fm.createFile(atPath: claudeSessionsDir + "/unreadable.json", contents: Data("not json".utf8))
 store.pruneSessions()
-check(foreign.indices.allSatisfy { fm.fileExists(atPath: claudeSessionsDir + "/foreign\($0).json") },
-      "pruning requires a numeric observation and a readable window")
+for i in foreign.indices {
+    check(fm.fileExists(atPath: claudeSessionsDir + "/foreign\(i).json"), "pruning requires a numeric observation and a readable window (foreign\(i))")
+}
 check(!fm.fileExists(atPath: claudeSessionsDir + "/week-only.json"), "a weekly window alone identifies an old snapshot")
 for i in foreign.indices { try? fm.removeItem(atPath: claudeSessionsDir + "/foreign\(i).json") }
 check(["settings.json", "other.json", "folder.json", "unreadable.json"].allSatisfy { fm.fileExists(atPath: claudeSessionsDir + "/" + $0) }
@@ -1311,8 +1333,8 @@ homes = Homes()
 writeJSON(windows(10, 20).merging(["account": "Z", "updated": now() - 10, "observed": now() - 10]) { $1 }, to: store.path(.claude))
 writeJSON(["session": ["used_percentage": 12.0, "resets_at": t0 + 3600], "updated": now() + 100, "observed": now() + 100,
            "started": now() + 50, "config": canonical(home + "/.claude")], to: claudeSessionsDir + "/ahead.json")
-check(!store.apply(.noLimits(account: nil), to: .claude) && store.usage[.claude]?.visible(at: Date()) == true,
-      "a sign out saved while a session still shows numbers does not settle the check")
+let signOutSettled = store.apply(.noLimits(account: nil), to: .claude)
+check(!signOutSettled && store.usage[.claude]?.visible(at: Date()) == true, "a sign out saved while a session still shows numbers does not settle the check")
 try? fm.removeItem(atPath: claudeSessionsDir + "/ahead.json")
 try? fm.removeItem(atPath: store.path(.claude))
 
@@ -1352,10 +1374,10 @@ check(store.usage[.claude]?.session?.percent == 85, "another window in between d
 try! fm.removeItem(atPath: middleShot)
 for other in [nil, home + "/elsewhere"] {
     observation("live", 85, t0 - 50, config: other)
-    check(store.usage[.claude]?.session?.percent == 84, "an unknown or different live configuration cannot raise a snapshot")
+    check(store.usage[.claude]?.session?.percent == 84, "an unknown or different live configuration cannot raise a snapshot (\(other ?? "none"))")
     observation("shot", 85, t0 - 50)
     observation("live", 84, t0 - 10, config: other)
-    check(store.usage[.claude]?.session?.percent == 84, "a live reading of uncertain origin cannot be raised either")
+    check(store.usage[.claude]?.session?.percent == 84, "a live reading of uncertain origin cannot be raised either (\(other ?? "none"))")
     observation("shot", 84, t0 - 10)
 }
 observation("live", 84, t0 - 10)
@@ -1363,7 +1385,7 @@ observation("shot", 85, t0 - 50, config: home + "/elsewhere")
 check(store.usage[.claude]?.session?.percent == 84, "a snapshot from another configuration cannot supply the extra point")
 for time: Any? in [nil, true, "yesterday", t0 + 3600] {
     observation("shot", 85, time)
-    check(store.usage[.claude]?.session?.percent == 84, "a comparison needs a valid observation on the snapshot")
+    check(store.usage[.claude]?.session?.percent == 84, "a comparison needs a valid observation on the snapshot (\(String(describing: time)))")
 }
 observation("shot", 85, t0 - 50, reset: t0 - 10)
 observation("live", 84, t0 - 10, reset: t0 + 250)
@@ -1607,8 +1629,7 @@ sleeper.terminate()
 sleeper.waitUntilExit()
 let sessionFile = updates + "/session"
 check(spawnDetached(CommandLine.arguments[0], ["--report-session", sessionFile]), "the helper starts")
-let spawnStart = Date()
-while !fm.fileExists(atPath: sessionFile) && Date().timeIntervalSince(spawnStart) < 10 { usleep(50_000) }
+waitFor("the detached helper to report its session") { fm.fileExists(atPath: sessionFile) }
 let session = ((try? String(contentsOfFile: sessionFile, encoding: .utf8)) ?? "").split(separator: " ").map(String.init)
 check(session.count == 2 && session[0] == session[1] && session[0] != String(getsid(0)),
       "the helper leads a session of its own, so ending the app does not end it")
@@ -1674,36 +1695,44 @@ check(Handoff(folder: URL(fileURLWithPath: updates + "/finish-record/Application
 forgetUpdates()
 events = []
 var scene = finishScene("ok")
-check(finish(scene) && marker(scene.installed.path) == "new" && events == ["launch new"] && !fm.fileExists(atPath: scene.folder.path)
+var finished = finish(scene)
+expect(events, ["launch new"], "an update launches the new app once")
+check(finished && marker(scene.installed.path) == "new" && !fm.fileExists(atPath: scene.folder.path)
       && prefs.object(forKey: "manualBuild") == nil,
       "an update swaps the apps, the new one confirms, and the old one is removed")
 events = []
 scene = finishScene("refused")
-check(!finish(scene, launch: { _ in .failed }) && marker(scene.installed.path) == "old" && events == ["launch new", "open old"]
+finished = finish(scene, launch: { _ in .failed })
+expect(events, ["launch new", "open old"], "a new app that does not confirm is launched, then the old one opens")
+check(!finished && marker(scene.installed.path) == "old"
       && prefs.integer(forKey: "failedBuild") == 9 && prefs.integer(forKey: "manualBuild") == 9 && !fm.fileExists(atPath: scene.folder.path),
       "a new app that does not confirm is swapped back, the old one opens and that build is left to the user")
 forgetUpdates()
 events = []
 scene = finishScene("slow")
-check(!finish(scene, launch: { _ in .inconclusive }) && marker(scene.installed.path) == "new" && marker(scene.staged.path) == "old"
-      && events == ["launch new"] && prefs.object(forKey: "manualBuild") == nil,
+finished = finish(scene, launch: { _ in .inconclusive })
+expect(events, ["launch new"], "a new app still starting is launched once")
+check(!finished && marker(scene.installed.path) == "new" && marker(scene.staged.path) == "old"
+      && prefs.object(forKey: "manualBuild") == nil,
       "a new app still starting is left running, and nothing is swapped back or removed")
 events = []
 scene = finishScene("replaced")
 let replacedScene = scene
-check(!finish(scene, launch: { app in
-        try? fm.removeItem(at: replacedScene.installed)
-        makeApp(replacedScene.installed.path, build: "12", marker: "user")
-        return .failed
-      })
-      && marker(scene.installed.path) == "user" && marker(scene.installed.deletingLastPathComponent().path + "/Allowance (previous).app") == "old"
-      && events == ["launch new", "reveal Allowance (previous).app"],
+finished = finish(scene, launch: { app in
+    try? fm.removeItem(at: replacedScene.installed)
+    makeApp(replacedScene.installed.path, build: "12", marker: "user")
+    return .failed
+})
+expect(events, ["launch new", "reveal Allowance (previous).app"], "if another app took the place during the launch, the previous one is shown")
+check(!finished && marker(scene.installed.path) == "user"
+      && marker(scene.installed.deletingLastPathComponent().path + "/Allowance (previous).app") == "old",
       "if another app took the place during the launch, it stays, and the previous one is kept beside it and shown")
 forgetUpdates()
 events = []
 scene = finishScene("unverified")
-check(!finish(scene, check: { url, build in url.path != scene.staged.path && bundleMatches(url, build: build) })
-      && marker(scene.installed.path) == "old" && events == ["open old"] && prefs.integer(forKey: "manualBuild") == 9
+finished = finish(scene, check: { url, build in url.path != scene.staged.path && bundleMatches(url, build: build) })
+expect(events, ["open old"], "a copy that fails its last check is never launched, and the old app opens again")
+check(!finished && marker(scene.installed.path) == "old" && prefs.integer(forKey: "manualBuild") == 9
       && !fm.fileExists(atPath: scene.folder.path),
       "a copy that fails its last check is never put in place, the old app opens again and the menu leads to the page")
 forgetUpdates()
@@ -1712,7 +1741,9 @@ scene = finishScene("substituted")
 makeApp(scene.folder.path + "/stranger.app", build: "9", marker: "stranger")
 try! fm.removeItem(at: scene.staged)
 try! fm.moveItem(atPath: scene.folder.path + "/stranger.app", toPath: scene.staged.path)
-check(!finish(scene) && marker(scene.installed.path) == "old" && marker(scene.staged.path) == "stranger" && events == ["open old"],
+finished = finish(scene)
+expect(events, ["open old"], "a copy replaced inside the prepared folder is never launched, and the old app opens again")
+check(!finished && marker(scene.installed.path) == "old" && marker(scene.staged.path) == "stranger",
       "a copy replaced inside the prepared folder, even with the right build, is never put in place nor removed")
 forgetUpdates()
 events = []
@@ -1813,21 +1844,25 @@ func transfer(_ path: String, limit: Int = 64, cancel: Bool = false, wait: Doubl
         }
         gone = running
         if cancel { running.cancel() }
-        _ = completions.first.wait(timeout: .now() + wait)
+        if completions.first.wait(timeout: .now() + wait) == .timedOut { check(false, "timed out waiting for the download of \(path) to end") }
         running.cancel()
     }
     // The session lets go of the transfer only after its last message, so from then on no other completion can arrive
-    let started = uptime()
-    while gone != nil && uptime() - started < 10 { usleep(10_000) }
+    waitFor("the session to let go of the download of \(path)") { gone == nil }
     return (completions.all, try? String(contentsOf: destination, encoding: .utf8))
 }
 let fetched = transfer("/ok")
 check(fetched.results.count == 1 && fetched.results[0] != .failed && fetched.file == "42\n", "a download lands where it was asked, and ends once")
-let failedTransfers = [transfer("/missing"), transfer("/hang", cancel: true)]
-check(failedTransfers.allSatisfy { $0.results == [.failed] && $0.file == nil }, "an error page and a cancelled download end once, saving nothing")
-let oversized = [transfer("/announced", limit: 100_000, wait: 3), transfer("/big")]
-check(oversized.allSatisfy { $0.results == [.oversized] && $0.file == nil },
-      "a download above the limit, announced or written, stops as too large and saves nothing")
+for (path, cancel) in [("/missing", false), ("/hang", true)] {
+    let ended = transfer(path, cancel: cancel)
+    expect(ended.results, [.failed], "an error page and a cancelled download end once (\(path))")
+    check(ended.file == nil, "an error page and a cancelled download save nothing (\(path))")
+}
+for (path, limit, wait) in [("/announced", 100_000, 3.0), ("/big", 64, 10)] {
+    let stopped = transfer(path, limit: limit, wait: wait)
+    expect(stopped.results, [.oversized], "a download above the limit, announced or written, stops as too large (\(path))")
+    check(stopped.file == nil, "a download above the limit saves nothing (\(path))")
+}
 let hopper = UpdateTransfer(URL(string: "https://github.com/hang")!, to: URL(fileURLWithPath: updates + "/hops"), limit: 64,
                             configuration: { let c = UpdateTransfer.configuration(); c.protocolClasses = [GitHubStub.self]; return c }()) { _ in }
 let hopTask = URLSession.shared.dataTask(with: URL(string: "https://github.com/hang")!)
@@ -1877,11 +1912,8 @@ MainActor.assumeIsolated {
         }
         return { cancelled += 1 }
     }
-    func spin(until done: () -> Bool) {
-        let start = Date()
-        while !done() && Date().timeIntervalSince(start) < 10 { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
-    }
-    func settle() { spin { app.update.cancel == nil } }
+    func spin(_ what: String = "the update step to settle", line: UInt = #line, until done: () -> Bool) { waitFor(what, line: line, until: done) }
+    func settle(line: UInt = #line) { spin("the update request to end", line: line) { app.update.cancel == nil } }
     forgetUpdates()
 
     prefs.set(true, forKey: "automaticUpdatesOff")
@@ -1940,10 +1972,15 @@ MainActor.assumeIsolated {
     imageFails = true
     for attempt in 1...3 {
         app.update.retry = nil
+        pending = nil
+        let askedBefore = asked.count
         app.updateTick()
-        spin { asked.last == Release.image && app.update.cancel != nil }
+        spin("attempt \(attempt) to ask for a new image") {
+            asked.count > askedBefore && asked.last == Release.image && app.update.cancel != nil && pending != nil
+        }
         pending?(.failed)
-        spin { app.update.cancel == nil }
+        pending = nil
+        settle()
         if attempt == 1 {
             check(asked.suffix(2) == [Release.build, Release.image] && abs((app.update.retry?.timeIntervalSinceNow ?? 0) - 3600) < 5
                   && prefs.integer(forKey: "failedBuild") == 0 && prefs.object(forKey: "lastUpdateCheck") == nil && !app.manualUpdate,
