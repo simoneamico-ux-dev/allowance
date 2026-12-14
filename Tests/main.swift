@@ -1500,8 +1500,19 @@ check(store.usage[.codex] == nil, "a cached event needs a numeric time")
 
 // MARK: Updates of the published copies
 
-check(secRequirement(requirement(appIdentifier)) != nil && secRequirement(requirement(appIdentifier + ".dmg")) != nil,
-      "the signing requirements are valid, exactly as the app and the image are checked")
+// A rule read back as macOS compiled it, nil when macOS cannot compile it
+func compiledRule(_ text: String) -> String? {
+    var out: CFString?
+    guard let rule = secRequirement(text), SecRequirementCopyString(rule, [], &out) == errSecSuccess else { return nil }
+    return out as String?
+}
+for (what, rule) in [("app", compiledRule(appRequirement)), ("image", compiledRule(imageRequirement))] {
+    check(rule != nil, "the rule for the \(what) compiles")
+    check(rule?.contains("notarized") == true, "the \(what) is installed only once notarized")
+    // macOS writes a plain value back without its quotes
+    check(rule?.replacingOccurrences(of: "\"", with: "").contains("leaf[subject.OU] = \(Release.team)") == true,
+          "the \(what) is installed only when signed by the same developer")
+}
 check(!Release.built && !publishedCopy(), "a copy built without the release flag never checks for updates")
 check(buildNumber("12\n") == 12 && buildNumber(" 7 ") == 7 && buildNumber("0") == nil && buildNumber("-3") == nil
       && buildNumber("12a") == nil && buildNumber("") == nil && buildNumber("99999999999999999999999") == nil && buildNumber(nil) == nil,
@@ -1728,6 +1739,16 @@ expect(events, ["launch new"], "an update launches the new app once")
 check(finished && marker(scene.installed.path) == "new" && !fm.fileExists(atPath: scene.folder.path)
       && prefs.object(forKey: "manualBuild") == nil,
       "an update swaps the apps, the new one confirms, and the old one is removed")
+events = []
+scene = finishScene("kept")
+let keptScene = scene
+finished = finish(scene, launch: { _ in
+    try? fm.removeItem(at: keptScene.staged)
+    makeApp(keptScene.staged.path, build: "12", marker: "user")
+    return .confirmed
+})
+check(finished && marker(scene.installed.path) == "new", "an update confirmed while the old app was replaced still counts")
+expect(marker(scene.staged.path), "user", "an app put in place of the old one during the launch is not removed")
 events = []
 scene = finishScene("refused")
 finished = finish(scene, launch: { _ in .failed })

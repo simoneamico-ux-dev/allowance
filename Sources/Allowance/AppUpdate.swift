@@ -57,6 +57,9 @@ func requirement(_ identifier: String, notarized: Bool = true) -> String {
         + " and certificate leaf[subject.OU] = \"\(Release.team)\"" + (notarized ? " and notarized" : "")
 }
 
+// The rules for what gets installed: the app, and the image it arrives in
+let appRequirement = requirement(appIdentifier), imageRequirement = requirement(appIdentifier + ".dmg")
+
 func secRequirement(_ text: String) -> SecRequirement? {
     var requirement: SecRequirement?
     return SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess ? requirement : nil
@@ -114,7 +117,7 @@ func bundleMatches(_ app: URL, build: Int) -> Bool {
 }
 
 // ...plus my signature, notarized
-func appMatches(_ app: URL, build: Int) -> Bool { bundleMatches(app, build: build) && verified(app, satisfying: requirement(appIdentifier)) }
+func appMatches(_ app: URL, build: Int) -> Bool { bundleMatches(app, build: build) && verified(app, satisfying: appRequirement) }
 
 // Once a day from the last check; a clock moved back by more than 5 minutes is no reason to wait, and after an error the wait is an hour
 func updateDue(now: Date, last: Date?, retry: Date?) -> Bool {
@@ -287,7 +290,7 @@ func attached(_ image: URL, at mount: URL, going: () -> Bool = { true }, _ body:
 // `going` turns false when updates are turned off
 func prepare(image: URL, build: Int, in folder: URL, going: () -> Bool = { true }) -> Preparation {
     let mount = folder.appendingPathComponent("image"), copy = folder.appendingPathComponent("Allowance.app")
-    switch verdict(image, satisfying: requirement(appIdentifier + ".dmg")) {
+    switch verdict(image, satisfying: imageRequirement) {
     case .invalid: return .rejected
     case .unknown: return .failed
     case .valid: break
@@ -296,7 +299,7 @@ func prepare(image: URL, build: Int, in folder: URL, going: () -> Bool = { true 
     return attached(image, at: mount, going: going) { root in
         guard let app = imageApp(in: root) else { return .failed }
         guard bundleInfo(app)["CFBundleIdentifier"] as? String == appIdentifier else { return .rejected }
-        switch verdict(app, satisfying: requirement(appIdentifier)) {
+        switch verdict(app, satisfying: appRequirement) {
         case .invalid: return .rejected
         case .unknown: return .failed
         case .valid: break
