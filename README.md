@@ -7,7 +7,7 @@
 <p align="center">
   <img src="docs/bar.webp" alt="Menu bar item with Claude and Codex usage, session on top and week below" width="368"><br><br>
   <a href="https://github.com/simoneamico-ux-dev/allowance/releases/latest/download/Allowance.dmg"><strong>Download</strong></a><br>
-  <sub>Requires macOS 14 or later</sub>
+  <sub>For macOS 15 or later</sub>
 </p>
 
 ## At a glance
@@ -91,7 +91,7 @@ The menu follows the language of your Mac: English, Italian, French, German, Spa
 
 ## Install
 
-It installs the way you're used to on macOS: open the downloaded image and drag Allowance to the Applications folder. The image and the app are signed with a Developer ID, which identifies who publishes them and lets macOS notice any later change. They're also notarized, which means Apple scanned them for malicious software before they were published, and they could be revoked if a problem came up later. On first launch macOS checks the signature and the notarization and only asks for the confirmation it asks for every app downloaded from the Internet. You need macOS 14 or later and Claude Code, Codex or both, with an account signed in. To save the status line snapshots Allowance uses `jq`, included in macOS since version 15; without it, Allowance still checks the limits live.
+It installs the way you're used to on macOS: open the downloaded image and drag Allowance to the Applications folder. The image and the app are signed with a Developer ID, which identifies who publishes them and lets macOS notice any later change. They're also notarized, which means Apple scanned them for malicious software before they were published, and they could be revoked if a problem came up later. On first launch macOS checks the signature and the notarization and only asks for the confirmation it asks for every app downloaded from the Internet. You need macOS 15 or later and Claude Code, Codex or both, with an account signed in. To save the status line snapshots Allowance uses `jq`, included in macOS.
 
 To uninstall it, open the menu while holding Option and choose Uninstall Allowance. This removes the login item, the status line and the cached data, then the app moves to the Trash on its own.
 
@@ -107,11 +107,11 @@ The command creates `~/Applications/Allowance.app` and opens it. A copy built on
 
 ```
 git config core.hooksPath .githooks    # commit message checks and checks before every commit
-Tests/run.sh                           # logic, status line and translation tests (needs jq, in /usr/bin since macOS 15)
+Tests/run.sh                           # logic, status line and translation tests (needs jq, included in macOS)
 Tests/run.sh view snapshots            # only the groups of logic tests named, for a quick check while working on them
 ```
 
-Before every commit the hook runs the tests, which cover the logic, the status line and the translations: every language must translate the same sentences as English, with the same placeholders. The tests run in a temporary folder and never touch the real files. The logic tests come in groups, and each group runs in a process of its own, with a new home and a clean environment, so no group depends on what another left behind and the shell settings of whoever runs them can't change the result. Each group's name appears next to its results. The same tests also run on GitHub, on macOS 15 and macOS 26, each on Apple silicon and on Intel, and a release is signed only from a commit that passed them there.
+Before every commit the hook runs the tests, which cover the logic, the status line and the translations: every language must translate the same sentences as English, with the same placeholders. The tests run in a temporary folder and never touch the real files. The logic tests come in groups, and each group runs in a process of its own, with a new home and a clean environment, so no group depends on what another left behind and the shell settings of whoever runs them can't change the result. Each group's name appears next to its results. The same tests also run on GitHub, on Apple silicon and Intel, with every macOS version in the [test workflow](.github/workflows/tests.yml), and a release is signed only from a commit that passed them all there.
 
 ---
 
