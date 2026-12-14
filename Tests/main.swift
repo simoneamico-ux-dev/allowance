@@ -976,6 +976,14 @@ let movedFirst = [movedSettings, defaultSettings]
 check(!unlink([defaultSettings, movedSettings]) && settings() == ours && (try? String(contentsOfFile: movedSettings, encoding: .utf8)) == ours,
       "a write that fails puts back the files already cleaned")
 check(!unlink(movedFirst) && settings() == ours, "whatever the order")
+let editedMeanwhile = "{\n  \"theme\": \"dark\"\n}\n"
+let failedWithEdit = unlink([defaultSettings, movedSettings], write: { new, old, target in
+    // The user edits the file already cleaned just before the write that fails
+    if target != settingsTarget(defaultSettings) { write(editedMeanwhile) }
+    return writeSettings(new, replacing: old, in: target)
+})
+check(!failedWithEdit && settings() == editedMeanwhile, "putting the files back never overwrites a change the user made in the meantime")
+write(ours)
 try! fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: moved)
 check(unlinkEverywhere() && statusCommand() == nil, "once the folder can be written again, the uninstall completes")
 
@@ -1698,6 +1706,14 @@ check(!finish(scene, check: { url, build in url.path != scene.staged.path && bun
       && marker(scene.installed.path) == "old" && events == ["open old"] && prefs.integer(forKey: "manualBuild") == 9
       && !fm.fileExists(atPath: scene.folder.path),
       "a copy that fails its last check is never put in place, the old app opens again and the menu leads to the page")
+forgetUpdates()
+events = []
+scene = finishScene("substituted")
+makeApp(scene.folder.path + "/stranger.app", build: "9", marker: "stranger")
+try! fm.removeItem(at: scene.staged)
+try! fm.moveItem(atPath: scene.folder.path + "/stranger.app", toPath: scene.staged.path)
+check(!finish(scene) && marker(scene.installed.path) == "old" && marker(scene.staged.path) == "stranger" && events == ["open old"],
+      "a copy replaced inside the prepared folder, even with the right build, is never put in place nor removed")
 forgetUpdates()
 events = []
 scene = finishScene("newer")

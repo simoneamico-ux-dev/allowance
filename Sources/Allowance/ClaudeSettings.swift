@@ -145,7 +145,7 @@ func unlinkPlan(_ path: String) -> Unlink {
  * puts back the ones already made, so the settings are never left half cleaned
  * and the uninstall error message ("nothing was removed") stays true.
  */
-func unlink(_ files: [String]) -> Bool {
+func unlink(_ files: [String], write: (String, String, String) -> Bool = { writeSettings($0, replacing: $1, in: $2) }) -> Bool {
     var edits: [(target: String, original: String, new: String)] = []
     for file in files {
         switch unlinkPlan(file) {
@@ -156,8 +156,8 @@ func unlink(_ files: [String]) -> Bool {
         }
     }
     for (i, edit) in edits.enumerated() {
-        guard writeSettings(edit.new, replacing: edit.original, in: edit.target) else {
-            for done in edits[..<i].reversed() { writeSettings(done.original, replacing: done.new, in: done.target) }
+        guard write(edit.new, edit.original, edit.target) else {
+            for done in edits[..<i].reversed() { _ = write(done.original, done.new, done.target) }
             return false
         }
     }
