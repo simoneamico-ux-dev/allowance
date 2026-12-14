@@ -13,12 +13,15 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 out="$1"; version="$2"; build="$3"
 shift 3
 id=$(sh "$root/Tools/identifier.sh")
+# The oldest macOS the app opens on, written once, because the compiler checks every system call against it and
+# release.sh announces it to the installed copies from the Info.plist.
+minimum=14.0
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 echo "Building for Apple Silicon and Intel…"
 for arch in arm64 x86_64; do
-  swiftc -O -target "$arch-apple-macos14" "$@" "$root"/Sources/Allowance/*.swift "$root/Sources/main.swift" -o "$tmp/$arch"
+  swiftc -O -target "$arch-apple-macos$minimum" "$@" "$root"/Sources/Allowance/*.swift "$root/Sources/main.swift" -o "$tmp/$arch"
 done
 
 mkdir -p "$out/Contents/MacOS" "$out/Contents/Resources"
@@ -47,7 +50,7 @@ cat > "$out/Contents/Info.plist" <<P
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$build</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
-  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSMinimumSystemVersion</key><string>$minimum</string>
   <key>LSUIElement</key><true/>
 </dict></plist>
 P

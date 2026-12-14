@@ -2,8 +2,9 @@
 # DESIGN ---------------------------------------------------------------------
 # This script prepares a release for GitHub: the app signed with the Developer
 # ID and notarized, inside a disk image that's also signed and notarized,
-# + `build.txt` with the number the installed copies compare. The finished
-# image is then checked by the app itself, with the same code it uses to update.
+# + `build.txt` with the number the installed copies compare and the oldest
+# macOS the app opens on, read from the app itself. The finished image and
+# `build.txt` are then checked by the app, with the same code it uses to update.
 #
 # I chose not to publish anything from here so I can try the image by hand first
 # (on this Mac, on the Intel Mac and with an update from the previous version),
@@ -59,9 +60,10 @@ if ! $dry; then
     $first || { echo "GitHub has no published build.txt: for the first release add --first."; exit 1; }
   elif [ "$code" = "200" ]; then
     ! $first || { echo "A release is already published: --first is only for the first one."; exit 1; }
-    # A single integer with its final newline, nothing else
+    # The build comes first, before a space and the oldest macOS it opens on
     published=$(cat "$work/published")
-    case "$published" in ''|0*|*[!0-9]*) echo "The published build.txt is not a build number."; exit 1 ;; esac
+    published=${published%% *}
+    case "$published" in ''|0*|*[!0-9]*) echo "The published build.txt does not start with a build number."; exit 1 ;; esac
     [ "$build" -gt "$published" ] || { echo "Build $build is not higher than the published $published."; exit 1; }
   else
     echo "GitHub answered $code for the published build."; exit 1
@@ -113,7 +115,10 @@ ditto "$app" "$out/image/Allowance.app"
 ln -s /Applications "$out/image/Applications"
 hdiutil create -quiet -volname Allowance -srcfolder "$out/image" -format UDZO "$image"
 rm -rf "$out/image"
-echo "$build" > "$out/build.txt"
+# The installed copies take a build only on the macOS it opens on, read from the app so the two always agree
+minimum=$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")
+printf '%s\n' "$minimum" | grep -Eqx '[0-9]+(\.[0-9]+){0,2}' || { echo "The app's minimum macOS is not a version: $minimum"; exit 1; }
+echo "$build $minimum" > "$out/build.txt"
 
 # An image larger than the installed copies accept would be downloaded and discarded every time
 size_ok() {
@@ -135,8 +140,8 @@ codesign --verify --strict --deep --all-architectures "$app"
 xcrun stapler validate "$app"
 xcrun stapler validate "$image"
 syspolicy_check distribution "$app"
-# The app checks the image exactly as it will during an update: signature, image, copy and build
-"$app/Contents/MacOS/Allowance" --check-release "$image" "$build" || { echo "The app rejected its own release."; exit 1; }
+# The app checks the image exactly as it will during an update: announcement, signature, image, copy, build and macOS
+"$app/Contents/MacOS/Allowance" --check-release "$image" "$out/build.txt" || { echo "The app rejected its own release."; exit 1; }
 
 echo "Ready in $out: Allowance.dmg and build.txt."
 echo "Before publishing, open the image on this Mac and on the Intel Mac, and update a copy of the previous version."

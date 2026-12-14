@@ -1629,11 +1629,12 @@ func updatesFolder() -> String {
     return physical(home + "/updates")!
 }
 // A real executable, so the fake apps can carry a real signature; the marker tells the copies apart
-func makeApp(_ path: String, build: String = "5", identifier: String = appIdentifier, marker: String) {
+func makeApp(_ path: String, build: String = "5", identifier: String = appIdentifier, marker: String, minimum: String? = nil) {
     try! fm.createDirectory(atPath: path + "/Contents/MacOS", withIntermediateDirectories: true)
     try! fm.createDirectory(atPath: path + "/Contents/Resources", withIntermediateDirectories: true)
-    let info: NSDictionary = ["CFBundleIdentifier": identifier, "CFBundleVersion": build, "CFBundleExecutable": "Allowance", "CFBundlePackageType": "APPL"]
-    info.write(toFile: path + "/Contents/Info.plist", atomically: true)
+    var info = ["CFBundleIdentifier": identifier, "CFBundleVersion": build, "CFBundleExecutable": "Allowance", "CFBundlePackageType": "APPL"]
+    if let minimum { info["LSMinimumSystemVersion"] = minimum }
+    (info as NSDictionary).write(toFile: path + "/Contents/Info.plist", atomically: true)
     try! fm.copyItem(atPath: "/usr/bin/true", toPath: path + "/Contents/MacOS/Allowance")
     fm.createFile(atPath: path + "/Contents/Resources/marker", contents: Data(marker.utf8))
 }
@@ -1645,7 +1646,9 @@ func makeImageSource(in updates: String) -> String {
     try! fm.createSymbolicLink(atPath: source + "/Applications", withDestinationPath: "/Applications")
     return source
 }
-func forgetUpdates() { for key in ["lastUpdateCheck", "automaticUpdatesOff", "manualBuild", "failedBuild", "handoff"] { prefs.removeObject(forKey: key) } }
+func forgetUpdates() {
+    for key in ["lastUpdateCheck", "automaticUpdatesOff", "manualBuild", "failedBuild", "unsupportedRelease", "handoff"] { prefs.removeObject(forKey: key) }
+}
 func updatesGroup() {
     // A rule read back as macOS compiled it, nil when macOS cannot compile it
     func compiledRule(_ text: String) -> String? {
@@ -1664,6 +1667,27 @@ func updatesGroup() {
     check(buildNumber("12\n") == 12 && buildNumber(" 7 ") == 7 && buildNumber("0") == nil && buildNumber("-3") == nil
           && buildNumber("12a") == nil && buildNumber("") == nil && buildNumber("99999999999999999999999") == nil && buildNumber(nil) == nil,
           "a build number is a positive integer and nothing else")
+    func version(_ text: String?) -> [Int]? { systemVersion(text).map { [$0.majorVersion, $0.minorVersion, $0.patchVersion] } }
+    expect(version("14.0"), [14, 0, 0], "a version of macOS is read with its minor number")
+    expect(version("15.4.1"), [15, 4, 1], "and with its patch number")
+    expect(version("15"), [15, 0, 0], "a version with the major number alone has the others at 0")
+    for malformed in ["", "15.", ".4", "15..1", "15.4.1.2", "15.a", "+15.0", "-15.0", " 15.0", "15.0\n", "١٥.0", "99999999999999999999.0"] {
+        check(version(malformed) == nil, "\(malformed.debugDescription) is not a version of macOS")
+    }
+    check(version(nil) == nil, "no text is no version")
+    func os(_ v: (Int, Int, Int)) -> OperatingSystemVersion { OperatingSystemVersion(majorVersion: v.0, minorVersion: v.1, patchVersion: v.2) }
+    for (running, needed, opens) in [((15, 0, 0), (15, 0, 0), true), ((15, 1, 0), (15, 0, 0), true), ((16, 0, 0), (15, 9, 0), true),
+                                     ((15, 0, 1), (15, 0, 0), true), ((14, 9, 0), (15, 0, 0), false), ((14, 9, 0), (14, 10, 0), false),
+                                     ((15, 0, 0), (15, 0, 1), false), ((15, 9, 9), (16, 0, 0), false)] {
+        expect(atLeast(os(running), os(needed)), opens, "macOS \(running) is at least \(needed)")
+    }
+    let announced = announcement("42 14.0\n")
+    check(announced?.build == 42 && announced.map { version("\($0.macOS.majorVersion).\($0.macOS.minorVersion)") } == [14, 0, 0],
+          "the announcement is the build and the macOS it needs")
+    for malformed in ["42", "42 ", "14.0", "42  14.0", "42 14.0 x", "0 14.0", "42 fourteen", "42 14.0x", "42\t14.0", ""] {
+        check(announcement(malformed) == nil, "\(malformed.debugDescription) is not an announcement")
+    }
+    check(announcement(nil) == nil, "no text is no announcement")
     let dayStart = Date(timeIntervalSince1970: 1_800_000_000)
     check(updateDue(now: dayStart, last: nil, retry: nil) && !updateDue(now: dayStart, last: dayStart.addingTimeInterval(-86_000), retry: nil)
           && updateDue(now: dayStart, last: dayStart.addingTimeInterval(-86_400), retry: nil),
@@ -2109,7 +2133,7 @@ func scheduleGroup() {
         app.launchID = FileID(app.installedApp)
         var verifiedInstalled = true
         app.verifyApp = { url, build in url == app.installedApp && build == 3 && verifiedInstalled }
-        var asked: [URL] = [], cancelled = 0, answer: String? = "3", pending: ((Download) -> Void)?, imageFails = false, imageTooLarge = false
+        var asked: [URL] = [], cancelled = 0, answer: String? = "3 14.0", pending: ((Download) -> Void)?, imageFails = false, imageTooLarge = false
         app.download = { url, destination, _, done in
             asked.append(url)
             if url == Release.build, let answer {
@@ -2160,7 +2184,7 @@ func scheduleGroup() {
         check(abs((app.update.retry?.timeIntervalSinceNow ?? 0) - 3600) < 5, "a clock set back days does not stretch the hour before the retry")
 
         app.update.retry = nil
-        answer = "4"
+        answer = "4 14.0"
         try! fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: updates + "/installed")
         app.updateTick()
         settle()
@@ -2243,6 +2267,56 @@ func scheduleGroup() {
         app.updateTick()
         check(asked.count == beforeEnd, "once uninstall has begun, nothing is asked any more")
         app.update.ended = false
+
+        // A build for a newer macOS than this Mac has, announced as such
+        let thisMac = app.macOS
+        func macOS(_ major: Int) -> OperatingSystemVersion { OperatingSystemVersion(majorVersion: major, minorVersion: 0, patchVersion: 0) }
+        app.macOS = macOS(14)
+        answer = "4 15.0"
+        prefs.set(4, forKey: "manualBuild")
+        let beforeNewer = asked.count
+        app.updateTick()
+        settle()
+        check(asked.count == beforeNewer + 1 && asked.last == Release.build, "a build announced for a newer macOS is not downloaded")
+        check(!app.manualUpdate && prefs.object(forKey: "lastUpdateCheck") != nil && prefs.integer(forKey: "failedBuild") == 0,
+              "it ends the day's check like an installed build, with no row and without counting as failed")
+        app.macOS = macOS(15)
+        prefs.removeObject(forKey: "lastUpdateCheck")
+        app.updateTick()
+        spin { app.update.cancel == nil && prefs.integer(forKey: "failedBuild") == 4 }
+        check(asked.suffix(2) == [Release.build, Release.image], "once the Mac has that macOS, the same build is downloaded")
+
+        // A build whose own app asks for a newer macOS than its announcement
+        forgetUpdates()
+        func prepared(minimum: String?) -> URL {
+            let folder = stagingFolder(for: app.installedApp)!
+            makeApp(folder.path + "/Allowance.app", build: "4", marker: "prepared", minimum: minimum)
+            app.prepared(.ready(folder.appendingPathComponent("Allowance.app")), build: 4, folder: folder, run: app.update.run.current)
+            return folder
+        }
+        let asking = prepared(minimum: "16.0")
+        check(app.update.staged == nil && !fm.fileExists(atPath: asking.path), "a build whose app asks for a newer macOS than announced is not installed")
+        check(!app.manualUpdate && prefs.integer(forKey: "failedBuild") == 0, "and it leaves no row")
+        prefs.removeObject(forKey: "lastUpdateCheck")
+        let beforeAsking = asked.count
+        app.updateTick()
+        settle()
+        check(asked.count == beforeAsking + 1 && !app.manualUpdate,
+              "it is not downloaded again while the Mac has an older macOS than its app asked for")
+        app.macOS = macOS(16)
+        prefs.removeObject(forKey: "lastUpdateCheck")
+        app.updateTick()
+        spin { app.update.cancel == nil && prefs.integer(forKey: "failedBuild") == 4 }
+        check(asked.suffix(2) == [Release.build, Release.image], "once the Mac has the macOS its app asked for, the build is downloaded again")
+        forgetUpdates()
+        for minimum in ["16.0", nil] {
+            _ = prepared(minimum: minimum)
+            check(app.update.staged?.build == 4, "on macOS 16 a build whose app asks for \(minimum ?? "no macOS in particular") is prepared")
+            app.dropStaged()
+        }
+        forgetUpdates()
+        app.macOS = thisMac
+        answer = "4 14.0"
 
         // A prepared candidate
         let candidate = stagingFolder(for: app.installedApp)!

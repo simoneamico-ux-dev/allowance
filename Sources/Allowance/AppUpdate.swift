@@ -2,12 +2,18 @@
  * This is where the updates of the copies published on GitHub live, and I chose
  * to build them with Apple's own frameworks only, with no dependencies. Once a
  * day, counting from the last check, Allowance reads the number of the latest
- * build from a fixed address. If it's higher, Allowance downloads the disk
- * image and checks its Developer ID signature (the certificate Apple uses to
- * know who distributes apps outside the App Store) before opening it, then
- * copies the app out and checks that too: my team, my identifier, the
- * notarization (Apple's automatic check that lets macOS open the app without
- * warnings) and exactly the announced build.
+ * build and the oldest macOS it opens on from a fixed address. If the build is
+ * higher and opens on this Mac, Allowance downloads the disk image and checks
+ * its Developer ID signature (the certificate Apple uses to know who
+ * distributes apps outside the App Store) before opening it, then copies the
+ * app out and checks that too: my team, my identifier, the notarization
+ * (Apple's automatic check that lets macOS open the app without warnings) and
+ * exactly the announced build.
+ *
+ * A build for a newer macOS is treated as installed until the Mac has that
+ * macOS, so it installs by itself once macOS is updated. The copied app has
+ * the last word, so if it asks for a newer macOS than was announced, the build
+ * waits in the same way.
  *
  * With the menu closed and the Mac idle for 5 minutes, Allowance writes the
  * handoff (the folder, the builds and the identity on disk of the folder and of
@@ -102,6 +108,27 @@ func publishedCopy() -> Bool {
 func buildNumber(_ text: String?) -> Int? {
     guard let text, let n = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)), n > 0 else { return nil }
     return n
+}
+
+// A version of macOS as an app's Info.plist and the announcement write it, that is 1 to 3 whole numbers joined by dots
+func systemVersion(_ text: String?) -> OperatingSystemVersion? {
+    guard let parts = text?.split(separator: ".", omittingEmptySubsequences: false), (1...3).contains(parts.count) else { return nil }
+    let numbers = parts.compactMap { part in part.allSatisfy { ("0"..."9").contains($0) } ? Int(part) : nil }
+    guard numbers.count == parts.count else { return nil }
+    return OperatingSystemVersion(majorVersion: numbers[0], minorVersion: numbers.count > 1 ? numbers[1] : 0,
+                                  patchVersion: numbers.count > 2 ? numbers[2] : 0)
+}
+
+// Compared number by number, so 14.10 comes after 14.9
+func atLeast(_ running: OperatingSystemVersion, _ needed: OperatingSystemVersion) -> Bool {
+    (running.majorVersion, running.minorVersion, running.patchVersion) >= (needed.majorVersion, needed.minorVersion, needed.patchVersion)
+}
+
+// The announcement release.sh writes in build.txt, that is the build, a space and the oldest macOS it opens on, as in "42 14.0"
+func announcement(_ text: String?) -> (build: Int, macOS: OperatingSystemVersion)? {
+    guard let fields = text?.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: " ", omittingEmptySubsequences: false),
+          fields.count == 2, let build = buildNumber(String(fields[0])), let macOS = systemVersion(String(fields[1])) else { return nil }
+    return (build, macOS)
 }
 
 func bundleInfo(_ app: URL) -> [String: Any] {
@@ -607,9 +634,9 @@ extension AppDelegate {
             guard case let .saved(saved) = result else {
                 return DispatchQueue.main.async { MainActor.assumeIsolated { self.announced(nil, run: run) } }
             }
-            let build = buildNumber(try? String(contentsOf: saved, encoding: .utf8))
+            let release = announcement(try? String(contentsOf: saved, encoding: .utf8))
             try? FileManager.default.removeItem(at: file)
-            DispatchQueue.main.async { MainActor.assumeIsolated { self.announced(build, run: run) } }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.announced(release, run: run) } }
         }
     }
 
@@ -618,13 +645,15 @@ extension AppDelegate {
         !menuOpen && NSApp?.modalWindow == nil && fetching.isEmpty && !resolving && idleSeconds() >= 300
     }
 
-    func announced(_ build: Int?, run: Int) {
+    func announced(_ release: (build: Int, macOS: OperatingSystemVersion)?, run: Int) {
         guard run == update.run.current else { return }
         update.cancel = nil
-        guard let build else { return retryLater() }
+        guard let release else { return retryLater() }
         update.retry = nil
-        let app = installedApp
-        guard build > installedBuild else { return checkedUpdates(manual: nil) }
+        let app = installedApp, build = release.build
+        // The macOS the app of this build asked for, when it asked for more than its announcement
+        let asked = announcement(prefs.string(forKey: "unsupportedRelease")).flatMap { $0.build == build ? $0.macOS : nil }
+        guard build > installedBuild, atLeast(macOS, asked ?? release.macOS) else { return checkedUpdates(manual: nil) }
         guard build != prefs.integer(forKey: "failedBuild"), replaceable(app), let folder = stagingFolder(for: app)
         else { return checkedUpdates(manual: build) }
         let image = folder.appendingPathComponent("Allowance.dmg"), generation = update.run
@@ -649,6 +678,13 @@ extension AppDelegate {
         update.cancel = nil
         switch result {
         case let .ready(app):
+            // A minimum missing from the app is no limit, as for macOS itself
+            if let needed = bundleInfo(app)["LSMinimumSystemVersion"] as? String, let version = systemVersion(needed),
+               !atLeast(macOS, version) {
+                clearStaging(folder)
+                prefs.set("\(build) \(needed)", forKey: "unsupportedRelease")
+                return checkedUpdates(manual: nil)
+            }
             update.staged = (app, build)
             update.attempts = nil
             checkedUpdates(manual: nil)

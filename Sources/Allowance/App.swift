@@ -41,6 +41,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     lazy var isPublished = publishedCopy()
     var installedApp = Bundle.main.bundleURL
     var installedBuild = currentBuild
+    // The macOS of this Mac, which a new build has to be for
+    var macOS = ProcessInfo.processInfo.operatingSystemVersion
     var download: (URL, URL, Int, @escaping (Download) -> Void) -> () -> Void = { url, destination, limit, done in
         let transfer = UpdateTransfer(url, to: destination, limit: limit, done: done)
         return { transfer.cancel() }

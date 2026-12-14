@@ -24,16 +24,20 @@ case "--finish-update":
     }
     exit(finishUpdate(handoff, installed: Bundle.main.bundleURL, pid: pid) ? 0 : 1)
 
-// `Allowance --check-release <image> <build>`: release.sh has the finished image checked by the same code that updates
+// `Allowance --check-release <image> <build.txt>`: release.sh has the finished image and its announcement checked by the
+// same code that updates.
 case "--check-release":
-    guard arguments.count == 3, let build = buildNumber(arguments[2]) else { exit(2) }
+    guard arguments.count == 3, let release = announcement(try? String(contentsOfFile: arguments[2], encoding: .utf8)) else { exit(2) }
     let image = URL(fileURLWithPath: arguments[1])
     // The image is checked like a download, that is copied into a staging folder of its own
     guard let folder = stagingFolder(for: image),
           (try? FileManager.default.copyItem(at: image, to: folder.appendingPathComponent("Allowance.dmg"))) != nil else { exit(2) }
-    let result = prepare(image: folder.appendingPathComponent("Allowance.dmg"), build: build, in: folder)
+    let result = prepare(image: folder.appendingPathComponent("Allowance.dmg"), build: release.build, in: folder)
+    // The announcement asks for exactly the macOS the app asks for
+    var needed: OperatingSystemVersion?
+    if case let .ready(copy) = result { needed = systemVersion(bundleInfo(copy)["LSMinimumSystemVersion"] as? String) }
     clearStaging(folder)
-    guard case .ready = result else { exit(1) }
+    guard let needed, atLeast(needed, release.macOS), atLeast(release.macOS, needed) else { exit(1) }
     exit(0)
 
 default:
