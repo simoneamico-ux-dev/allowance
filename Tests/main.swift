@@ -717,10 +717,19 @@ func codexGroup() {
     read -r line
     yes '{"method":"noise","params":{}}' | head -c 6000000
     """#)
+    // I measured a flood at 2 to 3 times one parse of its 4 MB, here and on GitHub's Intel Macs, and at 32 times when
+    // everything is parsed again at every chunk. The limit follows the speed of the machine, measured before and after.
+    let noise = Data(String(repeating: #"{"method":"noise","params":{}}"# + "\n", count: maxToolOutput / 31).utf8)
+    func parseOnce() -> Double { let start = uptime(); _ = replies(in: noise); return uptime() - start }
+    let parsedBefore = parseOnce()
     let flooded = askCodex(flooding)
-    // I measured 0.7 s reading only the new lines and 8.5 s parsing everything again at every chunk. The 6-second
-    // threshold still separates the two cases and leaves a slower machine room.
-    if case .failed? = flooded.live { check(flooded.seconds < 6, "a server that floods its output is cut off quickly") } else { check(false, "a flooding server gives no reading") }
+    let parse = max(parsedBefore, parseOnce())
+    if case .failed? = flooded.live {
+        check(flooded.seconds < 10 * parse, "a server that floods its output is cut off within a few parses of it"
+              + " (\(String(format: "%.2f", flooded.seconds)) s, one parse \(String(format: "%.2f", parse)) s)")
+    } else {
+        check(false, "a flooding server gives no reading")
+    }
     let replyLines: [String] = [#"{"id":1,"result":{}}"#, #"{"method":"note"}"#, #"{"id":3,"result":{"x":1}}"#]
     let lines = Data((replyLines.joined(separator: "\n") + "\n").utf8)
     check(Set(replies(in: lines).keys) == [1, 3], "replies are matched by id")
@@ -730,6 +739,12 @@ func codexGroup() {
         replyReader.read(grown)
         expect(Set(replyReader.found.keys), Set(ids), "a reply is read once its line is complete, and not before (\(grown.count) bytes)")
     }
+    // A line already read is never parsed again: here it changes after the first read, so a second parse would show
+    var readOnce = ReplyReader()
+    readOnce.read(Data((#"{"id":1,"result":{"n":1}}"# + "\n").utf8))
+    readOnce.read(Data((#"{"id":1,"result":{"n":2}}"# + "\n" + #"{"id":2,"result":{}}"# + "\n").utf8))
+    check(readOnce.found[2] != nil, "the line after one already read is read")
+    expect((readOnce.found[1]?["result"] as? [String: Any])?["n"] as? Int, 1, "a line already read is not parsed again")
 }
 
 // MARK: - Codex session files
