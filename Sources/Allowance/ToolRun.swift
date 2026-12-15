@@ -82,7 +82,11 @@ final class ToolRun: @unchecked Sendable {
         onOutput?(self, buffer)
     }
 
-    private func check() { if eof && status != nil { end() } }
+    // A program the tool leaves running in the background can keep the output open after the tool has quit, so once the
+    // exit status is in, the output still on its way has 1 second to arrive.
+    private func check() {
+        if eof && status != nil { end() } else if status != nil { queue.asyncAfter(deadline: .now() + 1) { self.end() } }
+    }
 
     private func end() {
         guard !over else { return }

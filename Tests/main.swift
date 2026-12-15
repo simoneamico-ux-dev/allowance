@@ -591,6 +591,12 @@ func runningGroup() {
     check(flood.map { $0.status == nil && $0.data.count < 2 * maxToolOutput } ?? false, "endless output stops near the cap without crashing")
     let stuck = runTool("/bin/sleep", ["30"], deadline: 0.5)
     check(stuck.map { $0.status == nil && $0.seconds < 10 } ?? false, "a tool that hangs is cut off at the deadline, long before it would end")
+    // A shell profile can leave a program in the background that keeps the output open after the shell has quit
+    let background = runTool("/bin/sh", ["-c", "sleep 30 & echo $!"], deadline: 10)
+    let leftover = background.flatMap { Int32(String(decoding: $0.data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)) }
+    check(background?.status == 0 && leftover != nil,
+          "a tool that quits while a program it left in the background keeps the output open still gives its exit status and output")
+    if let leftover { kill(leftover, SIGTERM) }
     let broken = Pipe()
     try? broken.fileHandleForReading.close()
     check((try? broken.fileHandleForWriting.write(contentsOf: Data("x".utf8))) == nil, "a write to a tool that already exited fails instead of killing the app")
