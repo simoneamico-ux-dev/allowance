@@ -1,8 +1,8 @@
 # DESIGN ---------------------------------------------------------------------
 # This workflow runs `Tests/run.sh` on GitHub's Macs: macOS 15 and macOS 26,
 # each on Apple silicon and on Intel, so the tests also run on systems and
-# processors other than the Mac they're written on. macOS 14, the oldest system
-# Allowance supports, has no runner on GitHub any more.
+# processors other than the Mac they're written on. macOS 15, the oldest system
+# GitHub still offers, is also the oldest one the README promises.
 #
 # I chose to start it by hand while the repository is private, because every
 # minute of a Mac runner is paid, and `release.sh` asks GitHub whether it passed

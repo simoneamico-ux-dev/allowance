@@ -14,7 +14,7 @@
 
 - **The same numbers as the website.** Allowance asks Claude Code and Codex directly, so it also counts your usage from your other devices.
 - **When it can't check, it tells you.** Without a connection, numbers that grow old turn into dashes instead of passing for current ones.
-- **Your credentials stay where they are.** Allowance never touches them or sees them, and the only request it makes on its own is one check a day on GitHub to find out whether a new version is out.
+- **Your credentials stay where they are.** Allowance never touches them or sees them, and the only requests it makes on its own go to GitHub, to check for a new version, normally once a day, and to download it.
 - **A quiet cue near the limit.** In the last tenth of a limit, its bar takes the color of the service.
 - **Almost no weight.** Less than 0.05 seconds of CPU per minute and about 20 MB of memory.¹
 - **It speaks your language.** It follows the language of your Mac, in 11 languages, with the words you already know from Claude and macOS.
@@ -73,7 +73,7 @@ Uninstalling cleans up every file Allowance has touched. If a step fails, Allowa
 
 ### Updates
 
-Once a day Allowance checks whether a newer version exists. It's the only request it makes on its own, to GitHub, and it carries nothing about you or your usage. A new version is installed only after macOS has confirmed that it's signed and notarized by the same developer, with the menu closed and the Mac idle, and if it doesn't start, the previous version comes back. A new version that needs a newer macOS than the Mac has waits, with no row in the menu, until macOS is updated. When an update can't install itself, a row appears in the menu that leads to the download page, where you install it the same way as the first time. This happens when the app belongs to another user of the Mac or sits in a folder you can't write to, when the new version fails verification or doesn't download after three attempts, and when a new version didn't start and the previous one came back. To turn updates off, open the menu while holding Option, the key that shows hidden menu items in macOS, and uncheck Automatic Updates. Copies built from source, instead, never look for updates and are updated with `git pull` followed by `./install.sh`.
+Once a day Allowance checks whether a newer version exists, and when a check or a download doesn't succeed it tries again an hour later. With the download of a new version, these are the only requests it makes on its own, to GitHub, and they carry nothing about you or your usage. A new version is installed only after macOS has confirmed that it's signed and notarized by the same developer, with the menu closed and the Mac idle, and if it doesn't start, the previous version comes back. A new version that needs a newer macOS than the Mac has waits, with no row in the menu, until macOS is updated. When an update can't install itself, a row appears in the menu that leads to the download page, where you install it the same way as the first time. This happens when the app belongs to another user of the Mac or sits in a folder you can't write to, when the new version fails verification or doesn't download after three attempts, and when a new version didn't start and the previous one came back. To turn updates off, open the menu while holding Option, the key that shows hidden menu items in macOS, and uncheck Automatic Updates. Copies built from source, instead, never look for updates and are updated with `git pull` followed by `./install.sh`.
 
 ### Built to last
 
@@ -91,7 +91,7 @@ The menu follows the language of your Mac: English, Italian, French, German, Spa
 
 ## Install
 
-It installs the way you're used to on macOS: open the downloaded image and drag Allowance to the Applications folder. The image and the app are signed with a Developer ID, which identifies who publishes them and lets macOS notice any later change. They're also notarized, which means Apple scanned them for malicious software before they were published, and they could be revoked if a problem came up later. On first launch macOS checks the signature and the notarization and only asks for the confirmation it asks for every app downloaded from the Internet. You need macOS 15 or later and Claude Code, Codex or both, with an account signed in. To save the status line snapshots Allowance uses `jq`, included in macOS.
+It installs the way you're used to on macOS: open the downloaded image and drag Allowance to the Applications folder. The image and the app are signed with a Developer ID, which identifies who publishes them and lets macOS notice any later change. They're also notarized, which means Apple scanned them for malicious software before they were published, and they could be revoked if a problem came up later. On first launch macOS checks the signature and the notarization and only asks for the confirmation it asks for every app downloaded from the Internet. Allowance supports macOS 15 or later and needs Claude Code, Codex or both, with an account signed in. To save the status line snapshots it uses `jq`, included in macOS.
 
 To uninstall it, open the menu while holding Option and choose Uninstall Allowance. This removes the login item, the status line and the cached data, then the app moves to the Trash on its own.
 
