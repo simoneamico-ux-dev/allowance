@@ -1787,6 +1787,25 @@ func checksGroup() {
               "the uninstall stops watching the files and drops a reading on its way, so the cache it removed stays gone")
     }
     try! fm.createDirectory(atPath: claudeSessionsDir, withIntermediateDirectories: true)
+
+    // FSEvents reports physical paths, and the test home is under /var, a symbolic link to /private/var, so this
+    // snapshot arrives like one in a cache folder reached through a link.
+    MainActor.assumeIsolated {
+        let app = AppDelegate()
+        defer { tearDown(app) }
+        app.watch()
+        let staged = home + "/staged.json", watched = claudeSessionsDir + "/watched.json"
+        writeJSON(["session": ["used_percentage": 41, "resets_at": now() + 3600], "observed": now() - 5, "started": now() - 600,
+                   "config": canonical(claudeHome)], to: staged)
+        check(app.stream != nil && app.store.usage[.claude] == nil, "the files are watched and no snapshot has been read yet")
+        // Another process writes it, since the watch ignores what Allowance writes itself
+        _ = runTool("/bin/cp", [staged, watched], deadline: 5)
+        if waitFor("the snapshot written by another process to reach the numbers", within: 20, until: {
+            app.store.usage[.claude]?.session?.percent == 41
+        }) { check(true, "a snapshot written while the files are watched reaches the numbers, through the physical path") }
+        try? fm.removeItem(atPath: staged)
+        try? fm.removeItem(atPath: watched)
+    }
 }
 
 // MARK: - Updates of the published copies

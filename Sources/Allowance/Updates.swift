@@ -265,11 +265,13 @@ extension AppDelegate {
     }
 
     func changed(_ paths: [String], rescan: Bool) {
+        // FSEvents reports physical paths, so a snapshots folder reached through a symbolic link is compared by its physical path
+        let sessions = canonical(claudeSessionsDir)
         // Some events were lost or a folder was replaced, so everything is read again
         if rescan {
             store.load()
             rescanCodex()
-        } else if paths.contains(where: { $0.hasPrefix(claudeSessionsDir) || $0.hasSuffix("/claude.json") }) {
+        } else if paths.contains(where: { $0.hasPrefix(sessions) || $0.hasSuffix("/claude.json") }) {
             store.reloadClaude()
         }
         // Of the two watched folders, only the Codex one holds `.jsonl` files, wherever `CODEX_HOME` puts it
