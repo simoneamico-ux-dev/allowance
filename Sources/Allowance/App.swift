@@ -31,6 +31,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var tools: Tools?
     var resolving = false
     var nextResolve = Date.distantFuture
+    // The launch removes the old snapshots, and the clock removes them again every day, since the app can stay open for weeks
+    var pruned = Date()
     var stream: FSEventStreamRef?
     var following: Homes?
     // Goes up when the followed folders change, so a reading started before is dropped when it arrives

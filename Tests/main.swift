@@ -1878,6 +1878,24 @@ func checksGroup() {
         try? fm.removeItem(atPath: staged)
         try? fm.removeItem(atPath: watched)
     }
+
+    // An app open for weeks, on an idle Mac, so the clock does nothing else
+    MainActor.assumeIsolated {
+        let app = AppDelegate()
+        defer { tearDown(app) }
+        app.idleSeconds = { 700 }
+        let old = claudeSessionsDir + "/old.json"
+        func tick(lastRemoval hours: Double) -> Bool {
+            session("old", 10, 20, observed: now() - 9 * 86400, started: now() - 9 * 86400 - 600)
+            if hours > 0 { app.pruned = Date().addingTimeInterval(-hours * 3600) }
+            app.liveTick()
+            return fm.fileExists(atPath: old)
+        }
+        check(tick(lastRemoval: 24 - 1.0 / 60), "less than a day after the last removal, the old snapshots stay")
+        check(!tick(lastRemoval: 24 + 1.0 / 60), "a day after the last removal the clock removes the old snapshots, with the app still open")
+        check(tick(lastRemoval: 0), "the clock removes them at most once a day")
+        try? fm.removeItem(atPath: old)
+    }
 }
 
 // MARK: - Updates of the published copies

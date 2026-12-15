@@ -159,6 +159,10 @@ extension AppDelegate {
     @objc func liveTick() {
         // Updates install precisely while the Mac is idle, so they come before the check that skips an idle Mac
         updateTick()
+        if Date().timeIntervalSince(pruned) >= 86400 {
+            store.pruneSessions()
+            pruned = Date()
+        }
         guard eligible() else { return }
         if Date() >= nextResolve { resolve() }
         let now = Date()
