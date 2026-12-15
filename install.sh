@@ -34,8 +34,8 @@ if [ -d "$app" ]; then
     exit 1
   fi
 fi
-# Only the app itself: a process that only quotes its path is left alone
-pkill -f "^$app/Contents/MacOS/Allowance\$" 2>/dev/null || true
+# The new app would hand over to a copy already open and quit, so every copy closes first, from this folder or another
+sh "$root/Tools/stop.sh" "$expected" "$app"
 sleep 1
 mkdir -p "$HOME/Applications"
 # The old app waits in a folder made only for this run, and goes back to its place if the swap fails

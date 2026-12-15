@@ -626,6 +626,68 @@ func runningGroup() {
     let probed = toolsFromShell(String(decoding: shadowed?.data ?? Data(), as: UTF8.self), status: shadowed?.status)
     check(probed.answered && probed.path == shadowBin + ":/usr/bin:/bin" && probed.homes == Homes(claude: "/x/claude/", codex: nil),
           "the probe reads the environment with /usr/bin/printenv, whatever PATH the profile leaves")
+
+    /*
+     * Both scripts close the running copies of the app with `Tools/stop.sh`.
+     * The fake copies here carry an identifier of their own, so the app really
+     * running on this Mac can't be touched, and take half a second to quit, so
+     * the script is seen waiting for them. Each one says it's ready with a
+     * file, so the script never reaches one that is still starting.
+     */
+    let stop = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().path + "/Tools/stop.sh"
+    let waiting = home + "/waiting", testID = "com.example.allowance-stop-test", script = home + "/Applications/Allowance.app"
+    try! """
+    #include <fcntl.h>
+    #include <signal.h>
+    #include <stdlib.h>
+    #include <unistd.h>
+    static void quit(int number) { (void)number; }
+    int main(void) {
+        signal(SIGTERM, quit);
+        close(open(getenv("READY"), O_CREAT | O_WRONLY, 0644));
+        pause();
+        usleep(500000);
+        return 0;
+    }
+    """.write(toFile: waiting + ".c", atomically: true, encoding: .utf8)
+    check(runTool("/usr/bin/cc", ["-o", waiting, waiting + ".c"], deadline: 120)?.status == 0,
+          "the fake copies have a program that waits without using the processor")
+    func started(_ executable: String, _ arguments: [String]) -> Process {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        process.environment = ["READY": executable + ".ready"]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try! process.run()
+        waitFor("\(executable) to be ready") { fm.fileExists(atPath: executable + ".ready") }
+        return process
+    }
+    // A copy opened with arguments, as an update opens it
+    func copy(in folder: String, id: String) -> Process {
+        let bundle = home + "/" + folder + "/Allowance.app"
+        try! fm.createDirectory(atPath: bundle + "/Contents/MacOS", withIntermediateDirectories: true)
+        (["CFBundleIdentifier": id] as NSDictionary).write(toFile: bundle + "/Contents/Info.plist", atomically: true)
+        try! fm.copyItem(atPath: waiting, toPath: bundle + "/Contents/MacOS/Allowance")
+        return started(bundle + "/Contents/MacOS/Allowance", ["--updated", home + "/update"])
+    }
+    let own = copy(in: "Applications", id: testID), elsewhere = copy(in: "Elsewhere", id: testID)
+    let other = copy(in: "Other", id: testID + ".other"), blank = copy(in: "Blank", id: "")
+    let quoting = started(waiting, [script + "/Contents/MacOS/Allowance"])
+    _ = runTool("/bin/sh", [stop, "", script], deadline: 20)
+    let said = runTool("/bin/sh", [stop, testID, script], deadline: 20)
+    check(!own.isRunning && !elsewhere.isRunning, "when the script ends, the copies it closed have already quit")
+    waitFor("the copies with the identifier to close") { !own.isRunning && !elsewhere.isRunning }
+    check(!own.isRunning, "the copy in the folder of the script closes, even opened with arguments as after an update")
+    check(!elsewhere.isRunning, "a copy opened from another folder closes too, since the new app would hand over to it and quit")
+    check(other.isRunning, "an app with the same name and another identifier stays open")
+    check(quoting.isRunning, "a process that only quotes the path of the app stays open")
+    check(blank.isRunning, "without an identifier nothing closes, not even an app that has none")
+    let named = String(decoding: said?.data ?? Data(), as: UTF8.self).split(separator: "\n")
+    check(named.count == 1 && named[0].contains(home + "/Elsewhere/Allowance.app"), "only the copy from another folder is named, since it stays installed")
+    let left = [own, elsewhere, other, quoting, blank].filter(\.isRunning)
+    left.forEach { $0.terminate() }
+    left.forEach { $0.waitUntilExit() }
 }
 
 // MARK: - Codex answers

@@ -16,7 +16,8 @@ if [ -z "$expected" ] || [ -z "$id" ] || [ "$id" != "$expected" ]; then
   echo "Allowance.app is not in ~/Applications, nothing to remove."
   exit 1
 fi
-pkill -f "^$app/Contents/MacOS/Allowance\$" 2>/dev/null
+# The removal takes settings and cache that every copy shares, so a copy left open would make them again
+sh "$(dirname "$0")/Tools/stop.sh" "$expected" "$app"
 if ! "$app/Contents/MacOS/Allowance" --uninstall; then
   echo "Uninstall failed, the app was left in place."
   exit 1
