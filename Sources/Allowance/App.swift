@@ -36,7 +36,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // Goes up when the followed folders change, so a reading started before is dropped when it arrives
     var generation = 0
     var resetTimer: Timer?
-    var retryTimers: [Service: Timer] = [:]
+    // The timer only looks at the clock, every 15 seconds, so a check starts within 20 seconds of being due
+    lazy var clock: Timer = {
+        let t = Timer(timeInterval: 15, target: self, selector: #selector(liveTick), userInfo: nil, repeats: true)
+        t.tolerance = 5
+        return t
+    }()
     var update = UpdateState()
     lazy var isPublished = publishedCopy()
     var installedApp = Bundle.main.bundleURL
@@ -130,10 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         render()
         resolve()
 
-        // Every half minute the timer only looks at the clock, and a check starts when the numbers turn 2 minutes old
-        let live = Timer(timeInterval: 30, target: self, selector: #selector(liveTick), userInfo: nil, repeats: true)
-        live.tolerance = 10
-        RunLoop.main.add(live, forMode: .common)
+        RunLoop.main.add(clock, forMode: .common)
         let nc = NSWorkspace.shared.notificationCenter
         nc.addObserver(self, selector: #selector(woke), name: NSWorkspace.didWakeNotification, object: nil)
         nc.addObserver(self, selector: #selector(screensSlept), name: NSWorkspace.screensDidSleepNotification, object: nil)

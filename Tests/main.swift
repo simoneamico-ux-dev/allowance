@@ -107,11 +107,10 @@ func writeJSON(_ object: Any, to path: String) {
 func windows(_ s: Double, _ w: Double) -> [String: Any] {
     ["session": ["used_percentage": s, "resets_at": t0 + 3600], "weekly": ["used_percentage": w, "resets_at": t0 + 86400]]
 }
-// Stops what a test app may leave running: its timers, its retries, its watch on the files, and a reading of the logs
+// Stops what a test app may leave running: its timers, its watch on the files, and a reading of the logs
 // still under way, which would otherwise draw and save its doubts in the middle of a later scenario.
 @MainActor func tearDown(_ app: AppDelegate) {
     app.resetTimer?.invalidate()
-    app.retryTimers.values.forEach { $0.invalidate() }
     app.stopWatching()
     app.generation += 1
     app.work.sync {}
@@ -236,8 +235,8 @@ func numbersGroup() {
                            #selector(NSApplicationDelegate.applicationShouldHandleReopen(_:hasVisibleWindows:))]
     check(delegateMethods.allSatisfy { AppDelegate.instancesRespond(to: $0) }, "the delegate methods in every file still reach AppKit")
     let failedTwice = Checks(failures: 2)
-    check(failedTwice.current(reading: nil, age: 180, offline: true) && !Checks().current(reading: nil, age: 180.5, offline: true),
-          "three minutes exactly is still current, a moment more is not")
+    check(failedTwice.current(reading: nil, age: 120, offline: true) && !Checks().current(reading: nil, age: 120.5, offline: true),
+          "two minutes exactly is still current, a moment more is not")
     let oneExpired = Usage(["session": ["used_percentage": 50, "resets_at": t0 - 10], "weekly": ["used_percentage": 30, "resets_at": t0 + 86400]])
     check(oneExpired.visible(at: Date()) && pct(oneExpired.session) == "0%" && pct(oneExpired.weekly) == "30%",
           "an expired window reads 0% while the other keeps its value")
@@ -335,7 +334,7 @@ func viewGroup() {
     check(Set(ringWords).count == 3 && !ringWords.contains("") && spoken(.hidden) == "", "each ring state has its own words, a hidden item says nothing")
 
     let soon = [Service.claude: Usage(["session": ["used_percentage": 10, "resets_at": t0 + 600], "weekly": ["used_percentage": 10, "resets_at": t0 - 10],
-                                       "updated": t0 - 100])]
+                                       "updated": t0 - 40])]
     func wake(_ usage: [Service: Usage], neutral: Double = -1, checking: Double? = nil, watched: [Service] = [], dashed: [Service] = []) -> Double? {
         nextRender(after: at, usage: usage, neutralUntil: at.addingTimeInterval(neutral),
                    checkingUntil: checking.map { at.addingTimeInterval($0) }, watched: watched, dashed: dashed)
@@ -350,8 +349,8 @@ func viewGroup() {
     let longStale = [Service.codex: Usage(["session": ["used_percentage": 3, "resets_at": t0 + 7200], "updated": t0 - 200])]
     check(wake(longStale, dashed: [.codex]) == 40 && wake(longStale) == 7200,
           "a reading shown as dashes wakes the item at the next minute of its age, so VoiceOver hears it grow")
-    check(justPast(wake([.codex: reading(1, 2, updated: t0 - 180)], watched: [.codex]), 0),
-          "at exactly three minutes a current reading still has a wake-up for dashes")
+    check(justPast(wake([.codex: reading(1, 2, updated: t0 - 120)], watched: [.codex]), 0),
+          "at exactly two minutes a current reading still has a wake-up for dashes")
     check(wake([.codex: reading(1, 2, updated: t0 + 100)], dashed: [.codex]) == 160,
           "after a rollback past the observation VoiceOver still wakes when its age starts advancing")
 
@@ -360,33 +359,33 @@ func viewGroup() {
     check(c.due(age: 30, at: moment(30)), "a service never checked is asked at once")
     c.start(at: moment(-1))
     c.finish(settled: true, reading: moment(0), age: 0, at: moment(0))
-    check(!c.due(age: 119, at: moment(119)) && c.due(age: 120, at: moment(120)), "a service is asked again when its numbers turn two minutes old")
+    check(!c.due(age: 59, at: moment(59)) && c.due(age: 60, at: moment(60)), "a service is asked again when its numbers turn a minute old")
     var files = Checks()
     files.start(at: moment(-400))
     files.finish(settled: true, reading: moment(-400), age: 0, at: moment(-399))
-    check(!files.due(age: 110, at: moment(110)) && files.due(age: 120, at: moment(120)),
-          "numbers from the files are checked when they turn two minutes old, however long ago the last check answered")
+    check(!files.due(age: 50, at: moment(50)) && files.due(age: 60, at: moment(60)),
+          "numbers from the files are checked when they turn a minute old, however long ago the last check answered")
     check(!c.due(age: 30, at: moment(598)) && c.due(age: 30, at: moment(599)),
           "fresh numbers from the files skip the check, but every ten minutes it runs anyway, for an account switch")
-    c.start(at: moment(120))
-    c.finish(settled: false, reading: moment(0), age: 121.5, at: moment(121.5))
-    check(c.current(reading: moment(0), age: 121.5, offline: false) && c.current(reading: moment(0), age: 181, offline: false),
-          "one failed check on fresh numbers shows no dashes, even once they pass three minutes")
-    check(!c.due(age: 181, at: moment(181)) && c.due(age: 181.5, at: moment(181.5)), "a minute after the answer of a first failed check it is asked again")
-    c.start(at: moment(181.5))
-    c.finish(settled: false, reading: moment(0), age: 183, at: moment(183))
-    check(!c.current(reading: moment(0), age: 183, offline: false), "the second failure in a row turns numbers over three minutes old to dashes")
-    check(!c.due(age: 302, at: moment(302)) && c.due(age: 303, at: moment(303)),
-          "after a second failure the checks go back to every two minutes, so a lasting breakage never doubles them")
-    c.start(at: moment(303))
-    c.finish(settled: true, reading: moment(304), age: 0, at: moment(304))
-    check(c.current(reading: moment(304), age: 0, offline: false) && c.failures == 0, "new numbers end the dashes and the count")
+    c.start(at: moment(60))
+    c.finish(settled: false, reading: moment(0), age: 61.5, at: moment(61.5))
+    check(c.current(reading: moment(0), age: 61.5, offline: false) && c.current(reading: moment(0), age: 121, offline: false),
+          "one failed check on fresh numbers shows no dashes, even once they pass two minutes")
+    check(!c.due(age: 121, at: moment(121)) && c.due(age: 121.5, at: moment(121.5)), "a minute after the answer of a first failed check it is asked again")
+    c.start(at: moment(121.5))
+    c.finish(settled: false, reading: moment(0), age: 123, at: moment(123))
+    check(!c.current(reading: moment(0), age: 123, offline: false), "the second failure in a row turns numbers over two minutes old to dashes")
+    check(!c.due(age: 182, at: moment(182)) && c.due(age: 183, at: moment(183)),
+          "after a second failure the checks stay at one a minute, so a lasting breakage never adds requests")
+    c.start(at: moment(183))
+    c.finish(settled: true, reading: moment(184), age: 0, at: moment(184))
+    check(c.current(reading: moment(184), age: 0, offline: false) && c.failures == 0, "new numbers end the dashes and the count")
 
     var n = Checks()
     n.start(at: moment(-1))
     n.finish(settled: true, reading: moment(0), age: 0, at: moment(0))
-    check(n.current(reading: moment(0), age: 180, offline: true) && !n.current(reading: moment(0), age: 181, offline: true),
-          "offline, numbers turn to dashes once past three minutes")
+    check(n.current(reading: moment(0), age: 120, offline: true) && !n.current(reading: moment(0), age: 121, offline: true),
+          "offline, numbers turn to dashes once past two minutes")
     n.doubt(moment(0))
     check(!n.current(reading: moment(0), age: 400, offline: false), "the network coming back is not enough: the dashes wait for new numbers")
     check(n.current(reading: moment(401.5), age: 0, offline: false), "the first new numbers end the dashes")
@@ -403,12 +402,12 @@ func viewGroup() {
     w.start(at: moment(0))
     w.finish(settled: false, reading: moment(-3600), age: 3601.5, at: moment(1.5))
     check(!w.current(reading: moment(-3600), age: 3601.5, offline: false) && w.failures == 1,
-          "a failed check on numbers over three minutes old shows dashes at once")
+          "a failed check on numbers over two minutes old shows dashes at once")
     var exact = Checks(), past = Checks()
-    exact.finish(settled: false, reading: at, age: 180, at: moment(180))
-    past.finish(settled: false, reading: at, age: 180.1, at: moment(180.1))
-    check(exact.current(reading: at, age: 181, offline: false) && !past.current(reading: at, age: 181, offline: false),
-          "the first failure gets a grace period at exactly three minutes and none a moment later")
+    exact.finish(settled: false, reading: at, age: 120, at: moment(120))
+    past.finish(settled: false, reading: at, age: 120.1, at: moment(120.1))
+    check(exact.current(reading: at, age: 121, offline: false) && !past.current(reading: at, age: 121, offline: false),
+          "the first failure gets a grace period at exactly two minutes and none a moment later")
 
     var ahead = Checks()
     ahead.start(at: moment(3600))
@@ -439,8 +438,8 @@ func viewGroup() {
     var early = Checks()
     early.start(at: moment(20))
     early.finish(settled: false, reading: at, age: 22, at: moment(22))
-    check(!early.due(age: 82, at: moment(82)) && early.due(age: 120, at: moment(120)),
-          "even after a menu failure a retry waits for the numbers to turn two minutes old")
+    check(!early.due(age: 81, at: moment(81)) && early.due(age: 82, at: moment(82)),
+          "even after a menu failure the next check waits a minute from its answer")
     early.start(at: moment(120))
     early.clockChanged(at: moment(123))
     early.finish(settled: true, reading: moment(125), age: 0, at: moment(125))
@@ -1292,14 +1291,17 @@ func checksGroup() {
         let first = moment(600)
         app.store.usage[.codex] = reading(6, 8, updated: first.timeIntervalSince1970)
         app.networkUp = false
-        app.redraw(at: moment(780))
-        check(app.lastDrawn == showing(.codex, 6, 8) && justPast(app.resetTimer?.fireDate.timeIntervalSince(first), 180),
-              "the picture and the next wake-up agree at exactly three minutes")
-        app.redraw(at: moment(781))
-        check(app.lastDrawn == dashed(.codex) && app.resetTimer?.fireDate == moment(840),
+        app.redraw(at: moment(720))
+        check(app.lastDrawn == showing(.codex, 6, 8) && justPast(app.resetTimer?.fireDate.timeIntervalSince(first), 120),
+              "the picture and the next wake-up agree at exactly two minutes")
+        app.redraw(at: moment(721))
+        check(app.lastDrawn == dashed(.codex) && app.resetTimer?.fireDate == moment(780),
               "dashes wake VoiceOver at the next minute of the reading")
-        app.redraw(at: moment(840))
-        check(app.resetTimer?.fireDate == moment(900), "at the minute itself the next minute is scheduled")
+        app.redraw(at: moment(780))
+        check(app.resetTimer?.fireDate == moment(840), "at the minute itself the next minute is scheduled")
+        let clock = app.clock
+        check(clock.timeInterval + clock.tolerance <= 20, "the clock starts a check within 20 seconds of the numbers turning a minute old")
+        clock.invalidate()
         app.networkUp = true
         app.redraw(at: moment(700))
         check(app.lastDrawn == dashed(.codex), "a clock change cannot restore the numbers behind dashes")
@@ -1583,23 +1585,20 @@ func checksGroup() {
         defer { tearDown(app) }
         app.networkChanged(true)
         fm.createFile(atPath: claudeLiveOff, contents: nil)
-        let suspendedAt = now() - 170
+        let suspendedAt = now() - 110
         app.store.usage[.claude] = reading(2, 4, updated: suspendedAt)
         app.redraw(at: Date())
         check(app.current(.claude, at: Date()) && !app.current(.claude, at: Date().addingTimeInterval(15)),
-              "while the live check is suspended, Claude numbers turn to dashes past three minutes")
-        check(justPast(app.resetTimer.map { $0.fireDate.timeIntervalSince1970 - suspendedAt }, 180),
-              "while the live check is suspended, the bar wakes at the three minute boundary")
+              "while the live check is suspended, Claude numbers turn to dashes past two minutes")
+        check(justPast(app.resetTimer.map { $0.fireDate.timeIntervalSince1970 - suspendedAt }, 120),
+              "while the live check is suspended, the bar wakes at the two minute boundary")
         try? fm.removeItem(atPath: claudeLiveOff)
         app.store.usage[.claude] = nil
         app.checks[.claude] = nil
 
         app.store.save(windows(6, 7).merging(["updated": now() - 600, "account": "R"]) { $1 }, as: .codex)
         app.received(.failed, for: .codex, generation: app.generation)
-        check(abs((app.retryTimers[.codex]?.fireDate.timeIntervalSinceNow ?? 0) - 60) < 2 && app.lastDrawn == dashed(.codex),
-              "a first failure schedules its retry a minute after the answer")
-        app.received(.failed, for: .codex, generation: app.generation)
-        check(app.retryTimers[.codex] == nil, "a second failure leaves the retry to the two minute schedule")
+        check(app.lastDrawn == dashed(.codex), "a first failed check on numbers 10 minutes old turns them to dashes at once")
 
         // A new `AppDelegate` restores the doubt for the same configuration
         let again = AppDelegate()
@@ -1716,11 +1715,11 @@ func checksGroup() {
               "two active windows take the age of the older one")
         app.redraw(at: moment(60))
         check(app.lastDrawn == showing(.claude, 0, 21) && app.store.age(.claude, at: moment(60)) == 60
-              && justPast(app.resetTimer?.fireDate.timeIntervalSince(at), 180),
+              && justPast(app.resetTimer?.fireDate.timeIntervalSince(at), 120),
               "the reset alone lifts dashes and moves the next stale deadline to the remaining window")
-        app.redraw(at: moment(181))
-        check(app.lastDrawn == dashed(.claude) && app.resetTimer?.fireDate == moment(240)
-              && spoken(app.state(at: moment(181)), now: moment(181)).contains(duration(181)),
+        app.redraw(at: moment(121))
+        check(app.lastDrawn == dashed(.claude) && app.resetTimer?.fireDate == moment(180)
+              && spoken(app.state(at: moment(121)), now: moment(121)).contains(duration(121)),
               "the menu and VoiceOver age the surviving window alone")
     }
     observation("shot", 45, t0 - 400, reset: t0 - 60)

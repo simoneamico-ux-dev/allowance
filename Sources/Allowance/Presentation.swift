@@ -108,7 +108,7 @@ func nextRender(after now: Date, usage: [Service: Usage], neutralUntil: Date, ch
     var next = usage.values.flatMap(\.limits).compactMap(\.resets).filter { $0 > now }
     if neutralUntil > now { next.append(neutralUntil) }
     if let checkingUntil, checkingUntil > now { next.append(checkingUntil) }
-    // At exactly 3 minutes the reading is still current, so the wake-up falls just past that boundary
+    // At exactly `staleAfter` the reading is still current, so the wake-up falls just past that boundary
     for s in watched {
         if let stale = usage[s]?.updated(at: now)?.addingTimeInterval(staleAfter), stale >= now { next.append(stale.addingTimeInterval(1)) }
     }

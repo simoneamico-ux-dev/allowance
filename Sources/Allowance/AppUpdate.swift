@@ -621,7 +621,7 @@ extension AppDelegate {
     // A newer build the user has to install by hand
     var manualUpdate: Bool { updatesOn && prefs.integer(forKey: "manualBuild") > installedBuild }
 
-    // The half-minute timer, the Mac waking up and the network coming back all arrive here
+    // The clock timer, the Mac waking up and the network coming back all arrive here
     func updateTick(at now: Date = Date()) {
         guard updatesOn, !update.ended else { return }
         let last = (prefs.object(forKey: "lastUpdateCheck") as? Double).map { Date(timeIntervalSince1970: $0) }

@@ -124,7 +124,7 @@ func claudeLive(from data: Data, status: Int32?, account: String) -> Live {
     return .limits(limits, account: account)
 }
 
-// Used only when the switch couldn't be written to disk, so a full or locked disk doesn't turn it into a new attempt every 2 minutes
+// Used only when the switch couldn't be written to disk, so a full or locked disk doesn't turn it into a new attempt at every check
 var claudeLiveOffInMemory: Date?
 
 // A fixed Claude Code gets the live check back at the cost of at most one attempt a week, and a clock moved back ends the wait

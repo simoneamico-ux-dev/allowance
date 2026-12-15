@@ -16,7 +16,7 @@
 - **When it can't check, it tells you.** Without a connection, numbers that grow old turn into dashes instead of passing for current ones.
 - **Your credentials stay where they are.** Allowance never touches them or sees them, and the only requests it makes on its own go to GitHub, to check for a new version, normally once a day, and to download it.
 - **A quiet cue near the limit.** In the last tenth of a limit, its bar takes the color of the service.
-- **Almost no weight.** Less than 0.05 seconds of CPU per minute and about 20 MB of memory.¹
+- **Almost no weight.** At most about 16 minutes of battery over 8 hours of use, and about 20 MB of memory.¹
 - **It speaks your language.** It follows the language of your Mac, in 11 languages, with the words you already know from Claude and macOS.
 - **It updates itself quietly.** New versions install while you're not using your Mac, and if one doesn't start, the previous one comes back.
 
@@ -24,7 +24,7 @@
 
 ### Where the numbers come from
 
-Each limit applies to a window of time, five hours or one week, and resets when the window ends. About every two minutes, while you use your Mac, Allowance asks Claude Code (`claude -p "/usage"`) and Codex (`codex app-server`) for the limits, and they answer with the same values as the websites, including usage from other devices and resets granted by the provider. Signing in stays with these tools, so Allowance never extracts or handles credentials.
+Each limit applies to a window of time, five hours or one week, and resets when the window ends. About once a minute, while you use your Mac, Allowance asks Claude Code (`claude -p "/usage"`) and Codex (`codex app-server`) for the limits, and they answer with the same values as the websites, including usage from other devices and resets granted by the provider. Signing in stays with these tools, so Allowance never extracts or handles credentials.
 
 While you work in Claude Code, its status line also saves a snapshot of the limits with every reply, so Allowance gets fresh numbers without making any extra request. Each open session saves its own, dated by its last real reply and not by the moment it's written, because Claude Code also runs the status line in sessions nobody is using, and it's exactly this date that stops a session idle for hours from passing old numbers off as new. A reply with an API error doesn't count, and when the numbers don't change, the snapshot is written again at most every 15 seconds.
 
@@ -40,8 +40,8 @@ If you sign out, that service leaves the bar at the next check. With an expired 
 
 Allowance checks only when the screen is on, the Mac is in use and the network is available:
 
-- within half a minute of the numbers turning two minutes old;
-- after an error, exactly one minute after the answer, then the usual two-minute cycle again;
+- within 20 seconds of the numbers turning a minute old;
+- after an error, a minute after the answer, so an outage never adds requests;
 - right away when the connection comes back;
 - when you open the menu (for numbers older than 15 seconds), at most once every 15 seconds per service.
 
@@ -53,13 +53,13 @@ When a window resets, its percentage drops to zero right away, without waiting f
 
 Allowance prefers a dash to a number it can't confirm:
 
-- once the numbers are more than three minutes old, a missing connection or a failed check turns them into dashes;
-- if only the first check fails while the numbers are still recent, the numbers stay until the second error and the same three minutes;
+- once the numbers are more than two minutes old, a missing connection or a failed check turns them into dashes;
+- if only the first check fails while the numbers are still recent, the numbers stay until the second error and the same two minutes;
 - the dashes stay until a newer reading arrives, even if the connection comes back or Allowance restarts.
 
 Meanwhile the menu keeps the last values and shows their age next to the name of the service. While the menu is open, its numbers, ages and countdowns update in place, and a service that leaves the bar shows Not Available with dashes instead of its old numbers. A service that appears in the meantime, the first numbers included, joins the menu the next time you open it, and an item with nothing left to show takes the app icon in place of its old numbers and hides once the menu closes.
 
-Claude has one more safeguard. `/usage` is a command that Claude Code handles by itself, without going through the model; if a reply shows that it reached the model, which would use up your limits, Allowance pauses live requests for a week. It keeps following the account and reading the snapshots, but since nothing can confirm Claude's numbers in the meantime, after three minutes they turn into dashes, as when offline.
+Claude has one more safeguard. `/usage` is a command that Claude Code handles by itself, without going through the model; if a reply shows that it reached the model, which would use up your limits, Allowance pauses live requests for a week. It keeps following the account and reading the snapshots, but since nothing can confirm Claude's numbers in the meantime, after two minutes they turn into dashes, as when offline.
 
 ### Near the limit
 
@@ -115,6 +115,6 @@ Before every commit the hook runs the tests, which cover the logic, the status l
 
 ---
 
-<p align="center"><sub>¹ Measured with Allowance idle on a MacBook Air with Apple silicon.</sub></p>
+<p align="center"><sub>¹ Measured on a MacBook Air with M1 in the most demanding case, with Claude Code and Codex not in use, so Allowance asks them for the numbers every minute. While you use them, the numbers arrive from their files and most checks are skipped.</sub></p>
 
 <p align="center"><sub>MIT License. Allowance is an independent app, not affiliated with or endorsed by Anthropic or OpenAI. Claude and Codex are trademarks of their respective owners.</sub></p>

@@ -7,8 +7,11 @@
 
 import Foundation
 
-// Past this age, that is 3 minutes, the numbers give way to dashes as soon as something says they may be wrong
-let staleAfter: TimeInterval = 180
+// While the Mac is in use, the numbers of each service are asked for again when they turn this old
+let checkEvery: TimeInterval = 60
+// Past this age, 1 minute after the check that should have confirmed them, the numbers give way to dashes as soon as
+// something says they may be wrong.
+let staleAfter: TimeInterval = checkEvery + 60
 
 struct Checks {
     // A clock correction voids both the start time and the time of the answer
@@ -23,15 +26,15 @@ struct Checks {
 
     /*
      * When numbers arrive fresh from the files, the service can wait up to 10
-     * minutes between one account check and the next. Only the first failure
-     * shortens the wait, so a lasting outage never doubles the requests. The
-     * wait starts from the answer, which may take 30 seconds to arrive.
+     * minutes between one account check and the next. After a failure the next
+     * try waits from the answer like any other check, so a lasting outage never
+     * adds requests. The answer may take 30 seconds to arrive.
      */
     func due(age: TimeInterval, at now: Date) -> Bool {
         let sinceStart = now.timeIntervalSince(started ?? .distantPast)
         let sinceAnswer = now.timeIntervalSince(answered ?? .distantPast)
         if sinceStart < 0 || sinceAnswer < 0 || sinceStart >= 600 { return true }
-        return age >= 120 && sinceAnswer >= (failures == 1 ? 60 : 120)
+        return age >= checkEvery && sinceAnswer >= checkEvery
     }
 
     // When the menu opens, numbers older than 15 seconds are asked for, at most once every 15 seconds

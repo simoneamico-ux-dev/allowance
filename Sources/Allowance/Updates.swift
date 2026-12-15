@@ -2,9 +2,8 @@
  * This file decides when to ask for the numbers. I chose that Allowance listens
  * with FSEvents (the service macOS uses to report that a file changed) to the
  * files the tools write, and makes a live check at these moments:
- * - when the numbers turn 2 minutes old while the Mac is in use and the network
- *   is there
- * - a minute after the answer to a first failure
+ * - when the numbers turn 1 minute old and 1 minute has passed since the last
+ *   answer, while the Mac is in use and the network is there
  * - right away when the network comes back
  *
  * A reading started for folders Allowance no longer follows is dropped when it
@@ -193,15 +192,6 @@ extension AppDelegate {
         let settled = store.apply(live, to: service)
         let usage = store.usage[service], now = Date()
         checks[service, default: Checks()].finish(settled: settled, reading: usage?.updated(at: now), age: store.age(service, at: now), at: now)
-        // A first failure gets its second try a minute after the answer, not at the next half-minute round
-        retryTimers[service]?.invalidate()
-        retryTimers[service] = nil
-        if checks[service]?.failures == 1 {
-            let t = Timer(fireAt: now.addingTimeInterval(60), interval: 0, target: self, selector: #selector(liveTick), userInfo: nil, repeats: false)
-            t.tolerance = 1
-            RunLoop.main.add(t, forMode: .common)
-            retryTimers[service] = t
-        }
         checked(service)
         render()
     }
