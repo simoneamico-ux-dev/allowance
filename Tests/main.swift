@@ -300,13 +300,6 @@ func viewGroup() {
     check(barSignature(.neutral(.checking)) == barSignature(.neutral(.noData)) && barSignature(.neutral(.checking)) != barSignature(.hidden),
           "the rings are one picture whatever they say, and hiding is a change of its own")
 
-    check(menuShape(bar(claudeNow), offline: false) == menuShape(bar(Reading(service: .claude, usage: reading(60, 80))), offline: false),
-          "new numbers keep the open menu's shape, so its rows update in place")
-    check(menuShape(bar(claudeNow), offline: false) != menuShape(bar(claudeStale), offline: false) &&
-          menuShape(bar(claudeStale), offline: false) != menuShape(bar(claudeStale), offline: true),
-          "a reading turning stale or the network going changes the shape, so the menu waits for the next opening")
-    check(menuShape(.neutral(.checking), offline: false) != menuShape(.neutral(.noData), offline: false), "each neutral case has its own menu")
-
     // True when every part appears in the text, in this order
     func inOrder(_ text: String, _ parts: [String]) -> Bool {
         var rest = Substring(text)
@@ -322,6 +315,22 @@ func viewGroup() {
     let mixed = spoken(bar(claudeNow, codexStale), now: at)
     check(inOrder(mixed, [Service.claude.name, "27%", "72%", Service.codex.name, duration(860)])
           && !mixed.contains("3%") && !mixed.contains("10%"), "VoiceOver says a stale reading is not available, and since when, without its old numbers")
+    // Countdowns and ages under 100 days, from their parts, in every language and in both sizes of the menu's digits
+    let languages = ["de", "en", "es-419", "es", "fr", "hi", "id", "it", "ja", "ko", "pt-BR"]
+    check(languages.allSatisfy { id in
+        let locale = Locale(identifier: id), formatter = durationFormatter(locale: locale)
+        var spans: [String] = []
+        for d in [0, 1, 2, 9, 10, 99] { for h in [0, 1, 2, 9, 10, 23] { for m in [0, 1, 2, 9, 10, 59] {
+            spans.append(formatter.string(from: DateComponents(day: d, hour: h, minute: m)) ?? "")
+        } } }
+        return longestDurations(locale: locale).count == 3 && [11, 13].allSatisfy { size in
+            let digits = NSFont.monospacedDigitSystemFont(ofSize: CGFloat(size), weight: .regular)
+            let room = longestDurations(locale: locale).map { str($0, digits).size().width }.max()!
+            return spans.allSatisfy { str($0, digits).size().width <= room }
+        }
+    }, "the menu reserves room for the widest countdowns and ages under 100 days, in every language")
+    check(duration(99 * 86_400 + 82_800) == durationFormatter().string(from: DateComponents(day: 99, hour: 23)),
+          "a span of 99 days and 23 hours reads as such, with no hour added or taken by daylight saving time")
     let ringWords = [Neutral.checking, .offline, .noData].map { spoken(.neutral($0)) }
     check(Set(ringWords).count == 3 && !ringWords.contains("") && spoken(.hidden) == "", "each ring state has its own words, a hidden item says nothing")
 
@@ -1321,6 +1330,135 @@ func checksGroup() {
         app.networkChanged(true)
         app.received(.failed, for: .codex, generation: app.generation)
         check(app.lastDrawn == dashed(.codex) && app.checks[.codex]?.failures == 1, "an outstanding request failing after reconnection cannot lift dashes")
+    }
+
+    // The open menu, through the morning a Mac came back online with the menu open
+    MainActor.assumeIsolated {
+        let app = AppDelegate()
+        app.idleSeconds = { 0 }
+        defer { tearDown(app) }
+        app.checking.removeAll()
+        app.optionHeld = { false }
+        let menu = NSMenu()
+        func open() {
+            app.menuNeedsUpdate(menu)
+            app.menuWillOpen(menu)
+        }
+        func date(_ t: Double) -> Date { Date(timeIntervalSince1970: t) }
+        func views() -> [NSView] { menu.items.compactMap(\.view) }
+        func fields(_ view: NSView) -> [NSTextField] { view.subviews.compactMap { $0 as? NSTextField } }
+        func frames() -> [NSRect] { views().flatMap { [$0.frame] + fields($0).map(\.frame) } }
+        // The visible texts of the row that starts with the name of the service, that is the name and then the age
+        func heading(_ service: Service) -> [String]? {
+            views().map { fields($0).filter { !$0.isHidden }.map(\.stringValue) }.first { $0.first == service.name }
+        }
+        // The size a text needs, measured on a label of its own with the same font
+        func needed(_ field: NSTextField) -> NSSize {
+            let probe = NSTextField(labelWithString: field.stringValue)
+            probe.font = field.font
+            probe.sizeToFit()
+            return probe.frame.size
+        }
+        // Where the ink of a label ends, in points from its left edge
+        func inkEnd(_ label: NSTextField) -> CGFloat {
+            let rep = label.bitmapImageRepForCachingDisplay(in: label.bounds)!
+            label.cacheDisplay(in: label.bounds, to: rep)
+            let columns = (0..<rep.pixelsWide).filter { x in (0..<rep.pixelsHigh).contains { (rep.colorAt(x: x, y: $0)?.alphaComponent ?? 0) > 0.3 } }
+            return CGFloat((columns.last ?? 0) + 1) * label.bounds.width / CGFloat(rep.pixelsWide)
+        }
+        // Every text fits its label, and an age sits on the baseline of the name, aligned to the right
+        func fits() -> Bool {
+            views().allSatisfy { view in
+                let f = fields(view)
+                return f.allSatisfy { needed($0).width <= $0.frame.width && needed($0).height <= $0.frame.height }
+                    && (f.count < 2 || f[0].frame.maxX <= f[1].frame.minX && f[1].alignment == .right
+                        && abs((f[0].frame.maxY - f[0].firstBaselineOffsetFromTop) - (f[1].frame.maxY - f[1].firstBaselineOffsetFromTop)) < 0.5)
+            }
+        }
+        let start = now(), later = start + 30
+        // Both limits at 100%, with long countdowns, close to 23h 59m and 99d 59m, and numbers from the given moment
+        func full(updated: Double) -> Usage {
+            Usage(["session": ["used_percentage": 100, "resets_at": later + 86_340], "weekly": ["used_percentage": 100, "resets_at": later + 99 * 86_400 + 3540],
+                   "updated": updated])
+        }
+        app.networkUp = false
+        app.store.usage = [.claude: Usage(["session": ["used_percentage": 0], "weekly": ["used_percentage": 95], "updated": start - 600])]
+        open()
+        let items = menu.items.map(ObjectIdentifier.init), opened = frames(), timer = app.menuTimer
+        check(heading(.claude)?.count == 2 && heading(.claude)?.last?.hasPrefix(String(format: L("Not updated for %@"), "")) == true && views().count == 3,
+              "offline with numbers to show, the age stands next to the name of the service, and no other row repeats it")
+
+        let fresh = full(updated: later)
+        app.networkUp = true
+        app.store.usage = [.claude: fresh, .codex: reading(6, 8)]
+        app.redraw(at: date(later))
+        let texts = menuTexts(menu)
+        check(menu.items.map(ObjectIdentifier.init) == items && frames() == opened && heading(.claude) == [Service.claude.name] && heading(.codex) == nil
+              && texts.contains("\(L("5-hour limit")): 100% (\(resetPhrase(until: date(later + 86_340), from: date(later))))")
+              && texts.contains("\(L("Weekly")): 100% (\(resetPhrase(until: date(later + 99 * 86_400 + 3540), from: date(later))))"),
+              "when the connection comes back with the menu open, the new numbers take the old ones' place in the same rows, the age goes, and a new service waits")
+        app.updateOpenMenu(at: date(later + 60))
+        check(menuTexts(menu).contains("\(L("5-hour limit")): 100% (\(resetPhrase(until: date(later + 86_340), from: date(later + 60))))")
+              && menuTexts(menu).contains("\(L("Weekly")): 100% (\(resetPhrase(until: date(later + 99 * 86_400 + 3540), from: date(later + 60))))"),
+              "while the menu stays open, both countdowns follow the clock")
+        let fitsFresh = fits()
+
+        // An age close to 99d 23h
+        let old = full(updated: later - 99 * 86_400 - 82_800)
+        app.networkUp = false
+        app.store.usage[.claude] = old
+        app.redraw(at: date(later))
+        check(menu.items.map(ObjectIdentifier.init) == items && frames() == opened && heading(.claude)?.last == staleness(old, now: date(later)),
+              "when the network goes with the menu open, the age appears next to the name, in the row it already had")
+        check(fitsFresh && fits(), "every text fits the row it was given at opening, the longest countdown and age included, the age on the right")
+        let row = views().first { fields($0).first?.stringValue == Service.claude.name } ?? NSView()
+        let before = fields(row).map(\.frame), ink = fields(row).last.map(inkEnd) ?? 0
+        row.setFrameSize(NSSize(width: row.frame.width + 100, height: row.frame.height))
+        let after = fields(row)
+        check(before.count == 2 && after[1].frame.width == before[1].width + 100 && after[1].frame.maxX == row.frame.width - app.rowInset
+              && after[0].frame == before[0] && abs(inkEnd(after[1]) - ink - 100) < 1,
+              "in a menu wider than the row, the age gains the room and its text still ends at the right edge, where the shortcuts end")
+        row.setFrameSize(NSSize(width: row.frame.width - 100, height: row.frame.height))
+
+        // What a sign-out leaves behind, that is a record with no limits
+        app.store.usage[.claude] = Usage([:])
+        app.redraw(at: date(later))
+        check(heading(.claude) == [Service.claude.name, L("Not available")] && menuTexts(menu).contains("\(L("5-hour limit")): –")
+              && menuTexts(menu).contains("\(L("Weekly")): –") && !menuTexts(menu).contains { $0.contains("100%") },
+              "a service that leaves the bar with the menu open stays there as not available, with dashes instead of its old numbers")
+        let running = timer?.isValid == true
+        app.menuDidClose(menu)
+        check(running && timer?.isValid == false && app.menuTimer == nil, "the menu has a timer that updates it while open, stopped when it closes")
+
+        open()
+        check(heading(.claude) == nil && heading(.codex) == [Service.codex.name], "at the next opening the menu has the services of the bar, a new one included")
+        app.store.usage[.codex] = full(updated: later - 3600)
+        app.redraw(at: date(later))
+        check(heading(.codex)?.count == 2 && fits(), "an age that appears after a menu opened with current numbers fits the room kept for it")
+
+        app.store.usage = [:]
+        app.neutralUntil = .distantPast
+        app.redraw(at: Date())
+        let rings = app.lastDrawn == barSignature(.neutral(.offline))
+        app.store.usage[.codex] = reading(6, 8)
+        app.redraw(at: Date())
+        let back = app.lastDrawn == showing(.codex, 6, 8)
+        app.store.usage = [:]
+        app.redraw(at: Date())
+        app.menuDidClose(menu)
+        check(rings && back && app.lastDrawn == barSignature(.hidden),
+              "with the menu open, an item with nothing left to show keeps the rings instead of old numbers, and hides once the menu closes")
+
+        app.networkUp = true
+        app.checking = Set(Service.allCases)
+        app.checkingUntil = Date().addingTimeInterval(30)
+        open()
+        let checking = menuTexts(menu).contains(spoken(Neutral.checking))
+        app.networkUp = false
+        app.redraw(at: Date())
+        check(checking && menuTexts(menu).contains(spoken(Neutral.offline)) && !menuTexts(menu).contains(spoken(Neutral.checking)) && fits(),
+              "with no numbers, the heading of the open menu follows the state, from a check to no connection")
+        app.menuDidClose(menu)
     }
 
     MainActor.assumeIsolated {

@@ -57,7 +57,7 @@ Allowance prefers a dash to a number it can't confirm:
 - if only the first check fails while the numbers are still recent, the numbers stay until the second error and the same three minutes;
 - the dashes stay until a newer reading arrives, even if the connection comes back or Allowance restarts.
 
-Meanwhile the menu keeps the last values, so when you open it you see them together with their age.
+Meanwhile the menu keeps the last values and shows their age next to the name of the service. While the menu is open, its numbers, ages and countdowns update in place, and a service that leaves the bar shows Not Available with dashes instead of its old numbers. A service that appears in the meantime, the first numbers included, joins the menu the next time you open it, and an item with nothing left to show takes the app icon in place of its old numbers and hides once the menu closes.
 
 Claude has one more safeguard. `/usage` is a command that Claude Code handles by itself, without going through the model; if a reply shows that it reached the model, which would use up your limits, Allowance pauses live requests for a week. It keeps following the account and reading the snapshots, but since nothing can confirm Claude's numbers in the meantime, after three minutes they turn into dashes, as when offline.
 

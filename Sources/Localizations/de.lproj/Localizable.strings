@@ -19,8 +19,6 @@
 "Checking usage limits…" = "Nutzungslimits werden geprüft …";
 "No Internet connection" = "Keine Internetverbindung";
 "Not updated for %@" = "Seit %@ nicht aktualisiert";
-"Usage on other devices may be higher." = "Die Nutzung auf anderen Geräten kann höher sein.";
-"Limits will appear when the connection is back." = "Die Limits erscheinen, sobald die Verbindung wieder da ist.";
 "Not available" = "Nicht verfügbar";
 "Automatic Updates" = "Automatische Updates";
 "Update %@ Manually…" = "%@ manuell aktualisieren …";

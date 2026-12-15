@@ -72,9 +72,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var clockReference = (wall: Date(), steady: ContinuousClock.now)
     var menuOpen = false
     var menuTimer: Timer?
-    var menuComposition = ""
-    var rows: [Service: (session: NSTextField, weekly: NSTextField)] = [:]
-    var notes: [Service: NSTextField] = [:]
+    // The labels of the open menu whose texts change while it stays open
+    var rows: [Service: ServiceLabels] = [:]
+    var neutralHeading: NSTextField?
     // Measured inside the menu on macOS 27, it's where the text of "Quit Allowance" starts
     let rowInset: CGFloat = 14
 
@@ -207,7 +207,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             checking.removeAll()
             if store.visibleServices(at: now).isEmpty { neutralUntil = now.addingTimeInterval(60) }
         }
-        let state = state(at: now)
+        // An open menu keeps the neutral minute, as the menu itself does, so old numbers give way to the rings and the
+        // item hides once the menu closes.
+        let state = state(at: now, neutralShown: menuOpen ? true : nil)
         // The status line rewrites its files often, so the item is redrawn only when what you see changes
         let signature = barSignature(state, at: now)
         if signature != lastDrawn {

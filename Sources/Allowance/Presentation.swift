@@ -13,21 +13,26 @@ import Foundation
 func L(_ key: String) -> String { Bundle.main.localizedString(forKey: key, value: key, table: nil) }
 let uiLocale = Locale(identifier: Bundle.main.preferredLocalizations.first ?? "en")
 
-func duration(_ seconds: TimeInterval, locale: Locale = uiLocale) -> String {
+// A span is laid on the calendar from 1 January 2001, so in UTC, where no daylight saving time adds or removes an hour
+func durationFormatter(locale: Locale = uiLocale) -> DateComponentsFormatter {
     var cal = Calendar(identifier: .gregorian)
     cal.locale = locale
+    cal.timeZone = TimeZone(identifier: "UTC")!
     let f = DateComponentsFormatter()
     f.calendar = cal
     f.unitsStyle = .abbreviated
     f.allowedUnits = [.day, .hour, .minute]
     f.maximumUnitCount = 2
-    return f.string(from: max(60, seconds)) ?? ""
+    return f
 }
+
+func duration(_ seconds: TimeInterval, locale: Locale = uiLocale) -> String { durationFormatter(locale: locale).string(from: max(60, seconds)) ?? "" }
 
 // Claude and ChatGPT both say how long until a reset, not at what time it happens, and Allowance does the same
 func resetPhrase(until date: Date, from start: Date = Date(), locale: Locale = uiLocale) -> String {
-    String(format: L("resets in %@"), duration(date.timeIntervalSince(start), locale: locale))
+    resetPhrase(duration(date.timeIntervalSince(start), locale: locale))
 }
+func resetPhrase(_ duration: String) -> String { String(format: L("resets in %@"), duration) }
 
 // What the rings say when no service has numbers to show
 enum Neutral { case checking, offline, noData }
@@ -64,16 +69,6 @@ func barSignature(_ state: ItemState, at now: Date = Date()) -> String {
         return readings.map { r in
             r.service.rawValue + (r.current ? [r.usage.session, r.usage.weekly].map { pct($0, at: now) + (($0?.used(at: now) ?? 0) > 0 ? "+" : "") }.joined() : "-")
         }.joined()
-    }
-}
-
-// An open menu can't be rebuilt, so when its shape changes, the new one waits for the next opening
-func menuShape(_ state: ItemState, offline: Bool) -> String {
-    switch state {
-    case .hidden: return ""
-    case let .neutral(kind): return "\(kind)"
-    case let .services(readings):
-        return readings.map { $0.service.rawValue + ($0.current ? "" : "-") }.joined(separator: ",") + (offline ? " offline" : "")
     }
 }
 

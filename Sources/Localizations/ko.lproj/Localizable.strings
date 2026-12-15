@@ -19,8 +19,6 @@
 "Checking usage limits…" = "사용량 한도 확인 중…";
 "No Internet connection" = "인터넷 연결 없음";
 "Not updated for %@" = "%@ 동안 업데이트되지 않음";
-"Usage on other devices may be higher." = "다른 기기에서의 사용량은 더 많을 수 있습니다.";
-"Limits will appear when the connection is back." = "연결이 복구되면 여기에 한도가 표시됩니다.";
 "Not available" = "사용할 수 없음";
 "Automatic Updates" = "자동 업데이트";
 "Update %@ Manually…" = "%@ 수동 업데이트…";

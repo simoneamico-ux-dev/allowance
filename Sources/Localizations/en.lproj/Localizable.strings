@@ -19,8 +19,6 @@
 "Checking usage limits…" = "Checking Usage Limits…";
 "No Internet connection" = "No Internet Connection";
 "Not updated for %@" = "Not Updated for %@";
-"Usage on other devices may be higher." = "Usage on other devices may be higher.";
-"Limits will appear when the connection is back." = "Limits will appear when you’re back online.";
-"Not available" = "Not available";
+"Not available" = "Not Available";
 "Automatic Updates" = "Automatic Updates";
 "Update %@ Manually…" = "Update %@ Manually…";
