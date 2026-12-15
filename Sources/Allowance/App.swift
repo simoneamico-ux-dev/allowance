@@ -175,8 +175,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard message(String(format: L("Uninstall %@?"), "Allowance"),
                       String(format: L("This removes the login item, the Claude Code status line linked by %@ and the cached data, then moves the app to the Trash."), "Allowance"),
                       confirm: L("Uninstall")) else { return }
-        update.ended = true
-        stopUpdates()
         guard removeEverything() else {
             message(L("Uninstall failed"), L("The Claude Code settings could not be updated, so nothing was removed."))
             return
@@ -193,14 +191,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /*
      * The watch on the files would create the cache again as soon as it
-     * noticed it was gone, and a reading still under way would save it, so
-     * both stop in the same turn of the main thread as the removal, before
-     * any of their events can arrive.
+     * noticed it was gone, a reading still under way would save it, and an
+     * update could put the app back, so all three stop in the same turn of the
+     * main thread as the removal, before any of their events can arrive. When
+     * nothing was removed, all three keep going.
      */
     func removeEverything(_ remove: () -> Bool = uninstallEverything) -> Bool {
         guard remove() else { return false }
         stopWatching()
         generation += 1
+        update.ended = true
+        stopUpdates()
         return true
     }
 

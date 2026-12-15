@@ -1837,6 +1837,15 @@ func checksGroup() {
     store.load()
     check(store.usage[.codex] == nil, "a cached event needs a numeric time")
 
+    // An uninstall that removes nothing, because the Claude Code settings couldn't be updated
+    MainActor.assumeIsolated {
+        let app = AppDelegate()
+        defer { tearDown(app) }
+        app.watch()
+        check(!app.removeEverything { false } && !app.update.ended && app.stream != nil,
+              "a failed uninstall leaves the updates and the watch on the files as they were")
+    }
+
     // The uninstall from the menu, with the files still watched and a reading on its way
     MainActor.assumeIsolated {
         let app = AppDelegate()
@@ -1847,6 +1856,7 @@ func checksGroup() {
         app.received(.limits(windows(6, 8), account: "R"), for: .codex, generation: before)
         check(removed && app.stream == nil && !fm.fileExists(atPath: cacheDir),
               "the uninstall stops watching the files and drops a reading on its way, so the cache it removed stays gone")
+        check(app.update.ended, "after the uninstall no update can start, so none can put the app back")
     }
     try! fm.createDirectory(atPath: claudeSessionsDir, withIntermediateDirectories: true)
 
