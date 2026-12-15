@@ -22,7 +22,7 @@
 # ----------------------------------------------------------------------------
 
 # `jq` (the command line tool that reads JSON) is in `/usr/bin` since macOS 15; without it, the script does nothing and
-# Allowance keeps asking for the numbers every 2 minutes.
+# Allowance keeps asking for the numbers every minute.
 JQ=/usr/bin/jq
 [ -x "$JQ" ] || JQ=$(command -v jq) || exit 0
 input=$("$JQ" -r '
