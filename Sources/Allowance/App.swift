@@ -177,7 +177,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                       confirm: L("Uninstall")) else { return }
         update.ended = true
         stopUpdates()
-        guard uninstallEverything() else {
+        guard removeEverything() else {
             message(L("Uninstall failed"), L("The Claude Code settings could not be updated, so nothing was removed."))
             return
         }
@@ -189,6 +189,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 NSApp.terminate(nil)
             }
         }
+    }
+
+    /*
+     * The watch on the files would create the cache again as soon as it
+     * noticed it was gone, and a reading still under way would save it, so
+     * both stop in the same turn of the main thread as the removal, before
+     * any of their events can arrive.
+     */
+    func removeEverything(_ remove: () -> Bool = uninstallEverything) -> Bool {
+        guard remove() else { return false }
+        stopWatching()
+        generation += 1
+        return true
     }
 
     // MARK: Menu bar item

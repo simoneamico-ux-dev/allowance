@@ -1768,6 +1768,19 @@ func checksGroup() {
     writeJSON(windows(45, 50).merging(["updated": true]) { $1 }, to: store.path(.codex))
     store.load()
     check(store.usage[.codex] == nil, "a cached event needs a numeric time")
+
+    // The uninstall from the menu, with the files still watched and a reading on its way
+    MainActor.assumeIsolated {
+        let app = AppDelegate()
+        defer { tearDown(app) }
+        app.watch()
+        let before = app.generation
+        let removed = app.removeEverything { (try? fm.removeItem(atPath: cacheDir)) != nil }
+        app.received(.limits(windows(6, 8), account: "R"), for: .codex, generation: before)
+        check(removed && app.stream == nil && !fm.fileExists(atPath: cacheDir),
+              "the uninstall stops watching the files and drops a reading on its way, so the cache it removed stays gone")
+    }
+    try! fm.createDirectory(atPath: claudeSessionsDir, withIntermediateDirectories: true)
 }
 
 // MARK: - Updates of the published copies
