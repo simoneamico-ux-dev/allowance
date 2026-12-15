@@ -716,23 +716,26 @@ func codexGroup() {
     let flooding = fakeCodex("codex-flood", #"""
     read -r line
     yes '{"method":"noise","params":{}}' | head -c 6000000
+    printf '\n{"id":1,"result":{}}\n{"id":2,"result":{"account":null}}\n{"id":3,"result":{}}\n'
     """#)
     /*
      * I measured a flood at 2 to 3 times one parse of its 4 MB, here and on
      * GitHub's Intel Macs, and at 32 times when everything is parsed again at
-     * every chunk. The limit follows the speed of the machine, measured before
-     * and after, and a flood over it is measured once more, because a busy
-     * moment of this Mac once made a correct one 12 times slower.
+     * every chunk. The limit follows the speed of the machine, that is the
+     * faster of the parses measured just before and just after the flood, and
+     * a flood that's cut off but over the limit is measured once more, because
+     * a busy moment of this Mac once made a correct one 12 times slower. After
+     * the 6 MB the server gives a valid answer, so a reader that went past the
+     * 4 MB limit would find a reading.
      */
     let noise = Data(String(repeating: #"{"method":"noise","params":{}}"# + "\n", count: maxToolOutput / 31).utf8)
     func parseOnce() -> Double { let start = uptime(); _ = replies(in: noise); return uptime() - start }
-    var parsedBefore = parseOnce()
-    var flooded = askCodex(flooding)
-    var parse = max(parsedBefore, parseOnce())
-    if flooded.seconds >= 10 * parse {
-        parsedBefore = parseOnce()
+    var before = parseOnce(), flooded = askCodex(flooding), after = parseOnce(), parse = min(before, after)
+    if case .failed? = flooded.live, flooded.seconds >= 10 * parse {
+        before = after
         flooded = askCodex(flooding)
-        parse = max(parsedBefore, parseOnce())
+        after = parseOnce()
+        parse = min(before, after)
     }
     if case .failed? = flooded.live {
         check(flooded.seconds < 10 * parse, "a server that floods its output is cut off within a few parses of it"
@@ -1681,6 +1684,7 @@ func updatesGroup() {
     expect(version("14.0"), [14, 0, 0], "a version of macOS is read with its minor number")
     expect(version("15.4.1"), [15, 4, 1], "and with its patch number")
     expect(version("15"), [15, 0, 0], "a version with the major number alone has the others at 0")
+    expect(version("14.10"), [14, 10, 0], "a version of two numbers keeps its minor number")
     for malformed in ["", "15.", ".4", "15..1", "15.4.1.2", "15.a", "+15.0", "-15.0", " 15.0", "15.0\n", "١٥.0", "99999999999999999999.0"] {
         check(version(malformed) == nil, "\(malformed.debugDescription) is not a version of macOS")
     }
@@ -1691,13 +1695,27 @@ func updatesGroup() {
                                      ((15, 0, 0), (15, 0, 1), false), ((15, 9, 9), (16, 0, 0), false)] {
         expect(atLeast(os(running), os(needed)), opens, "macOS \(running) is at least \(needed)")
     }
-    let announced = announcement("42 14.0\n")
-    check(announced?.build == 42 && announced.map { version("\($0.macOS.majorVersion).\($0.macOS.minorVersion)") } == [14, 0, 0],
-          "the announcement is the build and the macOS it needs")
-    for malformed in ["42", "42 ", "14.0", "42  14.0", "42 14.0 x", "0 14.0", "42 fourteen", "42 14.0x", "42\t14.0", ""] {
+    let written = announcement("42 14.0\n")
+    expect(written.map { [$0.build, $0.macOS.majorVersion, $0.macOS.minorVersion, $0.macOS.patchVersion] }, [42, 14, 0, 0],
+           "the announcement as release.sh writes it is read")
+    let announced = announcement("42 14.10.2\r\n")
+    expect(announced?.build, 42, "the announcement starts with the build")
+    expect(announced.map { [$0.macOS.majorVersion, $0.macOS.minorVersion, $0.macOS.patchVersion] }, [14, 10, 2],
+           "and ends with the macOS it needs, all three numbers")
+    for malformed in ["42", "42 ", "14.0", "42  14.0", "42 14.0 x", "0 14.0", "42 fourteen", "42 14.0x", "42\t14.0", "",
+                      "+42 14.0", "042 14.0", "42\n 14.0"] {
         check(announcement(malformed) == nil, "\(malformed.debugDescription) is not an announcement")
     }
     check(announcement(nil) == nil, "no text is no announcement")
+    let releases = updatesFolder()
+    for (i, (announced, minimum, matches)) in [((14, 0, 0), "14.0", true), ((14, 0, 0), "14", true), ((14, 0, 0), "13.6", false),
+                                               ((14, 0, 0), "14.1", false), ((14, 0, 0), "14.0.1", false), ((14, 0, 0), "fourteen", false),
+                                               ((14, 0, 0), nil, false), ((14, 0, 1), "14.0.1", true), ((14, 0, 1), "14.0", false)].enumerated() {
+        let app = releases + "/release-\(i)/Allowance.app"
+        makeApp(app, marker: "release", minimum: minimum)
+        expect(announcesMinimum(of: URL(fileURLWithPath: app), os(announced)), matches,
+               "a release announced for macOS \(announced) matches an app that asks for \(minimum ?? "no macOS")")
+    }
     let dayStart = Date(timeIntervalSince1970: 1_800_000_000)
     check(updateDue(now: dayStart, last: nil, retry: nil) && !updateDue(now: dayStart, last: dayStart.addingTimeInterval(-86_000), retry: nil)
           && updateDue(now: dayStart, last: dayStart.addingTimeInterval(-86_400), retry: nil),
@@ -2280,17 +2298,18 @@ func scheduleGroup() {
 
         // A build for a newer macOS than this Mac has, announced as such
         let thisMac = app.macOS
-        func macOS(_ major: Int) -> OperatingSystemVersion { OperatingSystemVersion(majorVersion: major, minorVersion: 0, patchVersion: 0) }
-        app.macOS = macOS(14)
-        answer = "4 15.0"
+        func macOS(_ major: Int, _ minor: Int) -> OperatingSystemVersion { OperatingSystemVersion(majorVersion: major, minorVersion: minor, patchVersion: 0) }
+        app.macOS = macOS(15, 0)
+        answer = "4 15.1"
         prefs.set(4, forKey: "manualBuild")
+        prefs.set(2, forKey: "failedBuild")
         let beforeNewer = asked.count
         app.updateTick()
         settle()
         check(asked.count == beforeNewer + 1 && asked.last == Release.build, "a build announced for a newer macOS is not downloaded")
-        check(!app.manualUpdate && prefs.object(forKey: "lastUpdateCheck") != nil && prefs.integer(forKey: "failedBuild") == 0,
-              "it ends the day's check like an installed build, with no row and without counting as failed")
-        app.macOS = macOS(15)
+        check(!app.manualUpdate && prefs.object(forKey: "lastUpdateCheck") != nil && prefs.integer(forKey: "failedBuild") == 2,
+              "it ends the day's check like an installed build, with no row and without being marked as failed")
+        app.macOS = macOS(15, 1)
         prefs.removeObject(forKey: "lastUpdateCheck")
         app.updateTick()
         spin { app.update.cancel == nil && prefs.integer(forKey: "failedBuild") == 4 }
@@ -2304,24 +2323,38 @@ func scheduleGroup() {
             app.prepared(.ready(folder.appendingPathComponent("Allowance.app")), build: 4, folder: folder, run: app.update.run.current)
             return folder
         }
-        let asking = prepared(minimum: "16.0")
+        prefs.set(4, forKey: "manualBuild")
+        prefs.set(2, forKey: "failedBuild")
+        let asking = prepared(minimum: "15.2")
         check(app.update.staged == nil && !fm.fileExists(atPath: asking.path), "a build whose app asks for a newer macOS than announced is not installed")
-        check(!app.manualUpdate && prefs.integer(forKey: "failedBuild") == 0, "and it leaves no row")
+        check(!app.manualUpdate && prefs.integer(forKey: "failedBuild") == 2, "and it leaves no row, without being marked as failed")
+        expect(prefs.string(forKey: "unsupportedRelease"), "4 15.2", "the build and the macOS its app asked for are kept for the next checks")
+        let beforeTick = asked.count
+        app.updateTick()
+        check(prefs.object(forKey: "lastUpdateCheck") != nil && asked.count == beforeTick, "and the day's check is over")
         prefs.removeObject(forKey: "lastUpdateCheck")
         let beforeAsking = asked.count
         app.updateTick()
         settle()
         check(asked.count == beforeAsking + 1 && !app.manualUpdate,
               "it is not downloaded again while the Mac has an older macOS than its app asked for")
-        app.macOS = macOS(16)
+        expect(prefs.string(forKey: "unsupportedRelease"), "4 15.2", "and the macOS its app asked for is still kept after that check")
+        answer = "5 15.0"
+        prefs.removeObject(forKey: "lastUpdateCheck")
+        app.updateTick()
+        spin { app.update.cancel == nil && prefs.integer(forKey: "failedBuild") == 5 }
+        check(asked.suffix(2) == [Release.build, Release.image], "a later build is not held back by the macOS an earlier one asked for")
+        expect(prefs.string(forKey: "unsupportedRelease"), "4 15.2", "and the macOS asked for by the earlier one is still kept")
+        answer = "4 15.0"
+        app.macOS = macOS(15, 2)
         prefs.removeObject(forKey: "lastUpdateCheck")
         app.updateTick()
         spin { app.update.cancel == nil && prefs.integer(forKey: "failedBuild") == 4 }
         check(asked.suffix(2) == [Release.build, Release.image], "once the Mac has the macOS its app asked for, the build is downloaded again")
         forgetUpdates()
-        for minimum in ["16.0", nil] {
+        for minimum in ["15.2", "14.0", "15.x", nil] {
             _ = prepared(minimum: minimum)
-            check(app.update.staged?.build == 4, "on macOS 16 a build whose app asks for \(minimum ?? "no macOS in particular") is prepared")
+            check(app.update.staged?.build == 4, "on macOS 15.2 a build whose app asks for \(minimum ?? "no macOS in particular") is prepared")
             app.dropStaged()
         }
         forgetUpdates()
@@ -2423,7 +2456,7 @@ func scheduleGroup() {
         let beforeOff = asked.count
         app.toggleAutomaticUpdates()
         let lateFile = URL(fileURLWithPath: updates + "/late-build")
-        try! Data("4".utf8).write(to: lateFile)
+        try! Data("4 14.0\n".utf8).write(to: lateFile)
         late?(.saved(lateFile))
         drainMain()
         check(prefs.bool(forKey: "automaticUpdatesOff") && cancelled > 0 && app.update.cancel == nil && app.update.retry == nil
@@ -2435,7 +2468,7 @@ func scheduleGroup() {
         app.toggleAutomaticUpdates()
         let afterOn = asked.count
         let again = pending
-        try! Data("4".utf8).write(to: lateFile)
+        try! Data("4 14.0\n".utf8).write(to: lateFile)
         late?(.saved(lateFile))
         drainMain()
         check(asked.count == afterOn && app.update.cancel != nil, "switched off and on again, an answer to the earlier request is still dropped")

@@ -115,9 +115,10 @@ ditto "$app" "$out/image/Allowance.app"
 ln -s /Applications "$out/image/Applications"
 hdiutil create -quiet -volname Allowance -srcfolder "$out/image" -format UDZO "$image"
 rm -rf "$out/image"
-# The installed copies take a build only on the macOS it opens on, read from the app so the two always agree
-minimum=$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")
-printf '%s\n' "$minimum" | grep -Eqx '[0-9]+(\.[0-9]+){0,2}' || { echo "The app's minimum macOS is not a version: $minimum"; exit 1; }
+# The installed copies take a build only on the macOS it opens on, read from the app so the two always agree, and written
+# as the app reads it: 1 to 3 whole numbers joined by dots.
+minimum=$(plutil -extract LSMinimumSystemVersion raw -expect string "$app/Contents/Info.plist")
+case "$minimum" in ''|*[!0-9.]*|.*|*.|*..*|*.*.*.*) echo "The app's minimum macOS is not a version: $minimum"; exit 1 ;; esac
 echo "$build $minimum" > "$out/build.txt"
 
 # An image larger than the installed copies accept would be downloaded and discarded every time

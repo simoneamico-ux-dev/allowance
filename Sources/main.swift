@@ -33,12 +33,10 @@ case "--check-release":
     guard let folder = stagingFolder(for: image),
           (try? FileManager.default.copyItem(at: image, to: folder.appendingPathComponent("Allowance.dmg"))) != nil else { exit(2) }
     let result = prepare(image: folder.appendingPathComponent("Allowance.dmg"), build: release.build, in: folder)
-    // The announcement asks for exactly the macOS the app asks for
-    var needed: OperatingSystemVersion?
-    if case let .ready(copy) = result { needed = systemVersion(bundleInfo(copy)["LSMinimumSystemVersion"] as? String) }
+    var matches = false
+    if case let .ready(copy) = result { matches = announcesMinimum(of: copy, release.macOS) }
     clearStaging(folder)
-    guard let needed, atLeast(needed, release.macOS), atLeast(release.macOS, needed) else { exit(1) }
-    exit(0)
+    exit(matches ? 0 : 1)
 
 default:
     break

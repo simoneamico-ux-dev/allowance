@@ -127,8 +127,15 @@ func atLeast(_ running: OperatingSystemVersion, _ needed: OperatingSystemVersion
 // The announcement release.sh writes in build.txt, that is the build, a space and the oldest macOS it opens on, as in "42 14.0"
 func announcement(_ text: String?) -> (build: Int, macOS: OperatingSystemVersion)? {
     guard let fields = text?.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: " ", omittingEmptySubsequences: false),
-          fields.count == 2, let build = buildNumber(String(fields[0])), let macOS = systemVersion(String(fields[1])) else { return nil }
+          fields.count == 2, let build = buildNumber(String(fields[0])), String(build) == fields[0],
+          let macOS = systemVersion(String(fields[1])) else { return nil }
     return (build, macOS)
+}
+
+// The check release.sh asks of a release: the announcement asks for exactly the macOS its app asks for
+func announcesMinimum(of app: URL, _ macOS: OperatingSystemVersion) -> Bool {
+    guard let needed = systemVersion(bundleInfo(app)["LSMinimumSystemVersion"] as? String) else { return false }
+    return atLeast(needed, macOS) && atLeast(macOS, needed)
 }
 
 func bundleInfo(_ app: URL) -> [String: Any] {
