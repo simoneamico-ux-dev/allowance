@@ -17,7 +17,7 @@
 # - `./release.sh --dry-run <version> <build>` to package with an ad hoc
 #   signature (a local signature, with no identity), with no certificate and no
 #   notarization, and check only the packaging; the result goes to
-#   `build/dry-run-<build>` and isn't for publishing
+#   `build/dry-run-<build>.noindex` and isn't for publishing
 #
 # It needs a "Developer ID Application" certificate of the team written in
 # AppUpdate.swift and, in the Keychain, the "allowance-notary" profile of
@@ -79,12 +79,13 @@ fi
 # A release that doesn't pass the tests isn't built
 sh "$root/Tests/run.sh"
 
+# Spotlight skips a folder whose name ends in `.noindex`, so the app built here doesn't appear as a second Allowance in Launchpad
 if $dry; then
   # A dry run never shares its folder with a real release, and it replaces the previous dry run
-  out="$root/build/dry-run-$build"
-  rm -rf "$root/build/dry-run-$build"
+  out="$root/build/dry-run-$build.noindex"
+  rm -rf "$root/build/dry-run-$build.noindex"
 else
-  out="$root/build/release-$build"
+  out="$root/build/release-$build.noindex"
   [ ! -e "$out" ] || { echo "$out exists already."; exit 1; }
 fi
 mkdir -p "$out"
