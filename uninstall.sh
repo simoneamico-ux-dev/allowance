@@ -17,7 +17,7 @@ if [ -z "$expected" ] || [ -z "$id" ] || [ "$id" != "$expected" ]; then
   exit 1
 fi
 # The removal takes settings and cache that every copy shares, so a copy left open would make them again
-sh "$(dirname "$0")/Tools/stop.sh" "$expected" "$app"
+sh "$(dirname "$0")/Tools/stop.sh" "$expected" "$app" || exit 1
 if ! "$app/Contents/MacOS/Allowance" --uninstall; then
   echo "Uninstall failed, the app was left in place."
   exit 1

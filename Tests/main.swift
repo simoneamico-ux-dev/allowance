@@ -676,7 +676,7 @@ func runningGroup() {
     #include <unistd.h>
     static void quit(int number) { (void)number; }
     int main(void) {
-        signal(SIGTERM, quit);
+        signal(SIGTERM, getenv("STUCK") ? SIG_IGN : quit);
         close(open(getenv("READY"), O_CREAT | O_WRONLY, 0644));
         pause();
         usleep(500000);
@@ -685,11 +685,11 @@ func runningGroup() {
     """.write(toFile: waiting + ".c", atomically: true, encoding: .utf8)
     check(runTool("/usr/bin/cc", ["-o", waiting, waiting + ".c"], deadline: 120)?.status == 0,
           "the fake copies have a program that waits without using the processor")
-    func started(_ executable: String, _ arguments: [String]) -> Process {
+    func started(_ executable: String, _ arguments: [String], stuck: Bool = false) -> Process {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
-        process.environment = ["READY": executable + ".ready"]
+        process.environment = ["READY": executable + ".ready"].merging(stuck ? ["STUCK": "1"] : [:]) { $1 }
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         try! process.run()
@@ -697,12 +697,12 @@ func runningGroup() {
         return process
     }
     // A copy opened with arguments, as an update opens it
-    func copy(in folder: String, id: String) -> Process {
+    func copy(in folder: String, id: String, stuck: Bool = false) -> Process {
         let bundle = home + "/" + folder + "/Allowance.app"
         try! fm.createDirectory(atPath: bundle + "/Contents/MacOS", withIntermediateDirectories: true)
         (["CFBundleIdentifier": id] as NSDictionary).write(toFile: bundle + "/Contents/Info.plist", atomically: true)
         try! fm.copyItem(atPath: waiting, toPath: bundle + "/Contents/MacOS/Allowance")
-        return started(bundle + "/Contents/MacOS/Allowance", ["--updated", home + "/update"])
+        return started(bundle + "/Contents/MacOS/Allowance", ["--updated", home + "/update"], stuck: stuck)
     }
     let own = copy(in: "Applications", id: testID), elsewhere = copy(in: "Elsewhere", id: testID)
     let other = copy(in: "Other", id: testID + ".other"), blank = copy(in: "Blank", id: "")
@@ -721,6 +721,15 @@ func runningGroup() {
     let left = [own, elsewhere, other, quoting, blank].filter(\.isRunning)
     left.forEach { $0.terminate() }
     left.forEach { $0.waitUntilExit() }
+
+    // A copy that ignores the request to quit, as one stuck would
+    let frozen = copy(in: "Stuck", id: testID, stuck: true)
+    let refused = runTool("/bin/sh", [stop, testID, script], deadline: 20)
+    check(frozen.isRunning && refused?.status == 1, "a copy still open after the wait makes the script fail, so the caller changes nothing")
+    check(String(decoding: refused?.data ?? Data(), as: UTF8.self).contains("still open from " + home + "/Stuck/Allowance.app"),
+          "the script names the copy that didn't quit")
+    kill(frozen.processIdentifier, SIGKILL)
+    frozen.waitUntilExit()
 }
 
 // MARK: - Codex answers

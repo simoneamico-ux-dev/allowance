@@ -101,7 +101,7 @@ To build it from source instead, you need the Xcode command line tools:
 ./install.sh
 ```
 
-The command creates `~/Applications/Allowance.app` and opens it. A copy built on another Mac isn't notarized, so on first launch you would have to allow it in System Settings > Privacy & Security.
+The command creates `~/Applications/Allowance.app` and opens it. First it closes the copies already open, since the new one would hand over to them, and if one doesn't quit it stops without changing anything. A copy built on another Mac isn't notarized, so on first launch you would have to allow it in System Settings > Privacy & Security.
 
 ## Development
 
