@@ -69,6 +69,8 @@ extension AppDelegate {
             let same = previous[s] != nil && previous[s]?.updated(at: now) == store.usage[s]?.updated(at: now)
             let keep = same ? checks[s] : nil
             checks[s] = Checks(doubted: keep?.doubted ?? savedDoubt(s), beforeCorrection: keep?.beforeCorrection)
+            // A doubt left ahead of a clock that went back while Allowance was closed would keep the dashes on every new reading
+            checks[s]?.clockChanged(at: now)
         }
         rescanCodex()
         render()

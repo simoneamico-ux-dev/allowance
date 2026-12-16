@@ -1690,6 +1690,21 @@ func checksGroup() {
         again.clockReference = (wall: Date().addingTimeInterval(-600), steady: ContinuousClock.now)
         again.clockChanged()
         check(abs(again.nextResolve.timeIntervalSince(planned) - 600) < 2, "the next discovery moves with a clock correction")
+
+        // The clock ran 3 days ahead when the doubt was saved, and it was corrected while Allowance was closed
+        let corrected = AppDelegate()
+        corrected.idleSeconds = { 0 }
+        defer { tearDown(corrected) }
+        prefs.set(now() + 3 * 86400, forKey: corrected.doubtKey(.codex))
+        app.store.save(windows(6, 7).merging(["updated": now() - 30, "account": "R"]) { $1 }, as: .codex)
+        corrected.store.load()
+        corrected.resolved(Tools(homes: homes))
+        corrected.redraw(at: Date())
+        check(corrected.lastDrawn == dashed(.codex), "a reading from before the launch keeps the dashes of a doubt saved ahead of the clock")
+        app.store.save(windows(6, 7).merging(["updated": now() + 1, "account": "R"]) { $1 }, as: .codex)
+        corrected.store.load()
+        corrected.redraw(at: Date())
+        check(corrected.lastDrawn == showing(.codex, 6, 7), "a reading newer than the launch ends a doubt saved ahead of the clock")
         for key in prefs.dictionaryRepresentation().keys where key.hasPrefix("doubted.") { prefs.removeObject(forKey: key) }
     }
 
