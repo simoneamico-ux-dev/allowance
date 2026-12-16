@@ -14,7 +14,7 @@
 
 - **The same numbers as the website.** Allowance asks Claude Code and Codex directly, so it also counts your usage from your other devices.
 - **When it can't check, it tells you.** Without a connection, numbers that grow old turn into dashes instead of passing for current ones.
-- **Your credentials stay where they are.** Allowance never touches them or sees them, and the only requests it makes on its own go to GitHub, to check for a new version, normally once a day, and to download it.
+- **Your credentials stay where they are.** Allowance never uses, copies or sends them, and the only requests it makes on its own go to GitHub, to check for a new version, normally once a day, and to download it.
 - **A quiet cue near the limit.** In the last tenth of a limit, its bar takes the color of the service.
 - **Almost no weight.** At most about 16 minutes of battery over 8 hours of use, and about 20 MB of memory.¹
 - **It speaks your language.** It follows the language of your Mac, in 11 languages, with the words you already know from Claude and macOS.
@@ -24,7 +24,7 @@
 
 ### Where the numbers come from
 
-Each limit applies to a window of time, five hours or one week, and resets when the window ends. About once a minute, while you use your Mac, Allowance asks Claude Code (`claude -p "/usage"`) and Codex (`codex app-server`) for the limits, and they answer with the same values as the websites, including usage from other devices and resets granted by the provider. Signing in stays with these tools, so Allowance never extracts or handles credentials.
+Each limit applies to a window of time, five hours or one week, and resets when the window ends. About once a minute, while you use your Mac, Allowance asks Claude Code (`claude -p "/usage"`) and Codex (`codex app-server`) for the limits, and they answer with the same values as the websites, including usage from other devices and resets granted by the provider. Signing in stays with these tools, so Allowance never extracts or uses credentials. Of Claude Code's files it reads the settings, where it adds its status line, and the configuration, where it looks only at the account in use, and a secret kept in either file stays there unchanged.
 
 While you work in Claude Code, its status line also saves a snapshot of the limits with every reply, so Allowance gets fresh numbers without making any extra request. Each open session saves its own, dated by its last real reply and not by the moment it's written, because Claude Code also runs the status line in sessions nobody is using, and it's exactly this date that stops a session idle for hours from passing old numbers off as new. A reply with an API error doesn't count, and when the numbers don't change, the snapshot is written again at most every 15 seconds.
 
