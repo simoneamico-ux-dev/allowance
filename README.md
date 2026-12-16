@@ -28,7 +28,7 @@ Each limit applies to a window of time, five hours or one week, and resets when 
 
 While you work in Claude Code, its status line also saves a snapshot of the limits with every reply, so Allowance gets fresh numbers without making any extra request. Each open session saves its own, dated by its last real reply and not by the moment it's written, because Claude Code also runs the status line in sessions nobody is using, and it's exactly this date that stops a session idle for hours from passing old numbers off as new. A reply with an API error doesn't count, and when the numbers don't change, the snapshot is written again at most every 15 seconds.
 
-Between the live check and the snapshots, the most recent reading wins for each limit. When the session and the week come from different readings, the menu shows the age of the older one, so no number looks more recent than it is, while a window that has already reset doesn't count, because its zero needs no confirmation. If the live check and a snapshot differ by just one point in the same window, the difference comes from rounding and the higher number stays, because within a window usage can only grow. Readings dated more than five minutes ahead of the Mac's clock are ignored: they can only come from a clock that was running fast and was then corrected and, if they counted, they would stay the most recent until that time, hiding every real reading.
+Between the live check and the snapshots, the most recent reading wins for each limit. Codex also records the limits in its session logs while you work, and a log that lacks a window leaves the one already known in place. When the session and the week come from different readings, the menu shows the age of the older one, so no number looks more recent than it is, while a window that has already reset doesn't count, because its zero needs no confirmation. If the live check and a snapshot differ by just one point in the same window, the difference comes from rounding and the higher number stays, because within a window usage can only grow. Readings dated more than five minutes ahead of the Mac's clock are ignored: they can only come from a clock that was running fast and was then corrected and, if they counted, they would stay the most recent until that time, hiding every real reading.
 
 ### Account and plan
 
@@ -45,7 +45,7 @@ Allowance checks only when the screen is on, the Mac is in use and the network i
 - right away when the connection comes back;
 - when you open the menu (for numbers older than 15 seconds), at most once every 15 seconds per service.
 
-Files just updated by the tools postpone the checks by up to ten minutes and no more, so account switches still come through.
+Files just updated by the tools, as long as they bring both windows, postpone the checks by up to ten minutes and no more, so account switches still come through.
 
 When a window resets, its percentage drops to zero right away, without waiting for new data. A window with no known reset time, such as one that hadn't started yet, counts as reset once its whole length, five hours or one week, has passed since the reading, because by then that window has ended in any case. When all the windows of a service have reset, the service leaves the bar until the next check: with an active plan it comes back at zero within two minutes while you use your Mac, with an expired plan no more numbers arrive and it doesn't come back.
 

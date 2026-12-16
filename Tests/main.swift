@@ -1123,6 +1123,26 @@ func snapshotsGroup() {
     store.storeCodex(windows(8, 9).merging(["updated": now() + 299]) { $1 }, from: rollout)
     check(store.usage[.codex]?.session?.percent == 8, "a small clock difference still allows a usable event to replace a future one")
 
+    // Logs that could read the session alone, after a check that brought both windows 70 seconds ago
+    func sessionOnly(_ percent: Double, at time: Double) -> [String: Any] {
+        ["session": ["used_percentage": percent, "resets_at": t0 + 3600], "updated": time]
+    }
+    var lastCheck = Checks()
+    lastCheck.start(at: Date().addingTimeInterval(-71))
+    lastCheck.finish(settled: true, reading: Date().addingTimeInterval(-70), age: 0, at: Date().addingTimeInterval(-70))
+    store.save(windows(40, 98).merging(["updated": now() - 70]) { $1 }, as: .codex)
+    store.storeCodex(sessionOnly(45, at: now() - 10), from: rollout)
+    check(store.usage[.codex]?.session?.percent == 45 && store.usage[.codex]?.weekly?.percent == 98,
+          "a Codex log that lacks a window keeps the one already known")
+    check(abs(store.age(.codex) - 70) < 2, "the window kept has its own date, so the pair is as old as the reading that had it")
+    check(lastCheck.due(age: store.age(.codex), at: Date()), "a log that lacks a window doesn't put off the check that renews it")
+    store.storeCodex(sessionOnly(46, at: now() - 5), from: rollout)
+    check(abs(store.age(.codex) - 70) < 2, "a second log without the week still keeps the date of the reading that had it")
+    writeJSON(windows(1, 2).merging(["updated": now() + 3600]) { $1 }, to: store.path(.codex))
+    store.storeCodex(sessionOnly(47, at: now()), from: rollout)
+    check(store.usage[.codex]?.session?.percent == 47 && store.usage[.codex]?.weekly == nil,
+          "a record dated in the future gives way to the present without lending it a window")
+
     store.save(windows(1, 2).merging(["updated": now()]) { $1 }, as: .codex)
     store.apply(.noLimits(account: "Y"), to: .codex)
     check(store.usage[.codex]?.visible(at: Date()) == true, "numbers from the logs only, then one report without limits: still visible")

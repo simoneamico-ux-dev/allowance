@@ -231,6 +231,13 @@ final class Store {
         guard seen > old || old > now() + 300, seen > hiddenSince, seen <= now() + 300 else { return }
         var json = json
         for k in ["account", "accountSince", "excluded"] { if let v = stored[k] { json[k] = v } }
+        // For a window the log lacks, the one already known stays with its own date, which makes the pair as old as
+        // that window, so the check that renews it isn't put off.
+        for key in ["session", "weekly"] where json[key] == nil && old <= now() + 300 {
+            guard var kept = stored[key] as? [String: Any] else { continue }
+            kept["observed"] = kept["observed"] ?? old
+            json[key] = kept
+        }
         json["observed"] = seen
         save(json, as: .codex)
     }

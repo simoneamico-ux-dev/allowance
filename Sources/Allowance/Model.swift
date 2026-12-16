@@ -58,8 +58,13 @@ struct Usage {
 
     init(_ json: [String: Any]) {
         let seen = number(json["updated"]).map { Date(timeIntervalSince1970: $0.doubleValue) }
-        session = Limit(json["session"], window: "session", observed: seen)
-        weekly = Limit(json["weekly"], window: "weekly", observed: seen)
+        // A window kept from an earlier reading brings its own date (see `Store.storeCodex`)
+        func dated(_ key: String) -> Limit? {
+            let own = number((json[key] as? [String: Any])?["observed"]).map { Date(timeIntervalSince1970: $0.doubleValue) }
+            return Limit(json[key], window: key, observed: own ?? seen)
+        }
+        session = dated("session")
+        weekly = dated("weekly")
         timestamp = seen
     }
 
@@ -69,9 +74,10 @@ struct Usage {
         timestamp = nil
     }
 
-    // Windows merged from different sources each have their own date, and when one resets, its zero needs no observing
+    // Windows can come from different readings, each with its own date, and one that has reset needs no observing.
+    // A record with no window still running, such as one that hides the service, keeps the date of its reading.
     func updated(at now: Date) -> Date? {
-        timestamp ?? limits.filter { !$0.expired(at: now) }.compactMap(\.observed).min()
+        limits.filter { !$0.expired(at: now) }.compactMap(\.observed).min() ?? timestamp
     }
 
     var limits: [Limit] { [session, weekly].compactMap { $0 } }
