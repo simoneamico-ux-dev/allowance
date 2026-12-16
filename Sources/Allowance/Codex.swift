@@ -55,11 +55,11 @@ func codexLogs(in dir: String) -> [URL] {
 // the events are compared.
 func latestCodex(in dir: String, after cutoff: Double, excluding names: Set<String> = []) -> (file: String, json: [String: Any])? {
     var files: [(Date, String)] = []
-    for url in codexLogs(in: dir) where !names.contains(url.lastPathComponent) {
+    // Logs of the previous account picked up again after the switch would otherwise take the places of the 10 read
+    for url in codexLogs(in: dir) where !names.contains(url.lastPathComponent) && creationDate(url.path) >= cutoff {
         files.append(((try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast, url.path))
     }
     return files.sorted { $0.0 > $1.0 }.prefix(10)
-        .filter { creationDate($0.1) >= cutoff }
         .compactMap { f in codexLimits(in: f.1).map { (file: f.1, json: $0) } }
         .max { ($0.json["updated"] as? Double ?? 0) < ($1.json["updated"] as? Double ?? 0) }
 }

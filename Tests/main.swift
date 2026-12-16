@@ -898,6 +898,25 @@ func logsGroup() {
           "the newest event wins over the most recently modified file")
     check(latestCodex(in: codexDir, after: 0, excluding: ["rollout-a.jsonl"])?.json["updated"] as? Double
           == parseDate("2026-11-20T10:00:00.000Z")?.timeIntervalSince1970, "a log excluded by name is skipped by the scan")
+
+    // An account switch an hour ago, after which 10 logs of the previous account were picked up again
+    let switchDir = home + "/switch-logs", switched = now() - 3600
+    try! fm.createDirectory(atPath: switchDir, withIntermediateDirectories: true)
+    func switchLog(_ name: String, _ pct: Double, created: Double, modified: Double) -> String {
+        let path = switchDir + "/" + name
+        try! event(iso.string(from: Date(timeIntervalSince1970: modified)), pct).write(toFile: path, atomically: true, encoding: .utf8)
+        // A modification date earlier than the creation date would move the creation date too, so it's set first
+        try! fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: modified)], ofItemAtPath: path)
+        try! fm.setAttributes([.creationDate: Date(timeIntervalSince1970: created)], ofItemAtPath: path)
+        return path
+    }
+    let afterSwitch = switchLog("current.jsonl", 40, created: switched + 300, modified: switched + 600)
+    let beforeSwitch = (0..<10).map { switchLog("previous-\($0).jsonl", 90, created: switched - 3600, modified: switched + 1200 + Double($0)) }
+    check(creationDate(afterSwitch) > switched && beforeSwitch.allSatisfy { creationDate($0) < switched },
+          "the 10 logs modified last were created before the switch, the older one after it")
+    check(percent(latestCodex(in: switchDir, after: switched)?.json, "session") == 40,
+          "logs of the previous account touched after the switch can't hide the only log of the account in use")
+    try? fm.removeItem(atPath: switchDir)
 }
 
 // MARK: - Snapshots and accounts
