@@ -110,8 +110,9 @@ func linkStatusLine(_ script: String) {
             if onlyChange(new, expected: expected) { text = new; break }
         }
     } else {
-        // The user removed it after Allowance had added it here, and their choice wins
-        guard !linkedSettings().contains(path), let end = settings.text.lastIndex(of: "}") else { return }
+        // The user removed it after Allowance had added it here, or to the file this link leads to, and their choice wins
+        let linked = linkedSettings()
+        guard !linked.contains(path), !linked.contains(settingsTarget(path) ?? path), let end = settings.text.lastIndex(of: "}") else { return }
         let body = String(settings.text[..<end]).replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
         let entry = "\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"command\": \(jsonString(command))\n  }\n"
         expected["statusLine"] = ["type": "command", "command": command]

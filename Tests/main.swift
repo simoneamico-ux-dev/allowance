@@ -1212,6 +1212,22 @@ func settingsGroup() {
     check(unlinkStatusLine() && linkTarget() == "../dotfiles/missing.json", "uninstall leaves a symlink pointing nowhere alone")
     try! fm.removeItem(atPath: claudeSettings)
 
+    // Two configurations whose settings files are two links to the same file of the dotfiles
+    try! original.write(toFile: dotfiles + "/settings.json", atomically: true, encoding: .utf8)
+    link(to: "settings.json")
+    fresh(); linkStatusLine(script)
+    check(statusCommand() == quoted, "the first link gets the status line")
+    try! original.write(toFile: dotfiles + "/settings.json", atomically: true, encoding: .utf8)
+    homes = Homes(claude: home + "/.claude-work", codex: nil)
+    try! fm.createDirectory(atPath: claudeHome, withIntermediateDirectories: true)
+    link(to: "settings.json")
+    linkStatusLine(script)
+    check(settings() == original, "a status line the user removed stays out when another link leads to the same file")
+    try! fm.removeItem(atPath: claudeHome)
+    homes = Homes()
+    try! fm.removeItem(atPath: claudeSettings)
+    fresh()
+
     write(original)
     writeSettings("{\"changed\": true}", replacing: "{\"someone\": \"else\"}")
     check(settings() == original, "a file changed by someone else meanwhile is not overwritten")
