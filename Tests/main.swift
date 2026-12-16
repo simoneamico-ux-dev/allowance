@@ -446,13 +446,24 @@ func viewGroup() {
     past.finish(settled: false, reading: at, age: 120.1, at: moment(120.1))
     check(exact.current(reading: at, age: 121, offline: false) && !past.current(reading: at, age: 121, offline: false),
           "the first failure gets a grace period at exactly two minutes and none a moment later")
-    // An answer that brought the session alone, while the week still comes from a reading taken at `at`
-    var partial = Checks(), recent = Checks()
+    // Answers that brought the session alone, to checks started at 100 seconds, while the week still comes from `at`
+    var partial = Checks(), recent = Checks(), twice = Checks(failures: 2)
+    partial.start(at: moment(100))
+    recent.start(at: moment(100))
+    twice.start(at: moment(100))
     partial.finish(settled: true, reading: at, age: 120.1, at: moment(120.1))
     recent.finish(settled: true, reading: at, age: 120, at: moment(120))
+    twice.finish(settled: true, reading: at, age: 110, at: moment(110))
     check(!partial.current(reading: at, age: 120.1, offline: false) && recent.current(reading: at, age: 120, offline: false),
           "a check that brings only some numbers leaves the others unconfirmed once past two minutes, and not before")
     check(partial.current(reading: moment(120.1), age: 0, offline: false), "the numbers that check brought stay current")
+    check(!twice.current(reading: at, age: 121, offline: false),
+          "after two failures, a check that brings only some numbers still fails for the others, which get dashes at two minutes")
+    var moved = Checks()
+    moved.start(at: moment(100))
+    moved.clockChanged(at: moment(105))
+    moved.finish(settled: true, reading: at, age: 121, at: moment(121))
+    check(!moved.current(reading: at, age: 121, offline: false), "an answer whose start a clock change erased can't show it renewed an old week")
 
     var ahead = Checks()
     ahead.start(at: moment(3600))
@@ -2001,12 +2012,16 @@ func checksGroup() {
         defer { tearDown(app) }
         app.checking = []
         app.store.reloadClaude()
-        app.received(.limits(["session": ["used_percentage": 30.0, "resets_at": t0 + 3600], "updated": now()], account: "A"),
-                     for: .claude, generation: app.generation)
+        // Each check starts as `refresh` starts it, and its answer reads the session alone
+        func sessionOnly(_ percent: Double) {
+            app.checks[.claude, default: Checks()].start(at: Date())
+            app.received(.limits(["session": ["used_percentage": percent, "resets_at": t0 + 3600], "updated": now()], account: "A"),
+                         for: .claude, generation: app.generation)
+        }
+        sessionOnly(30)
         check(app.store.usage[.claude]?.weekly?.percent == 70 && app.lastDrawn == dashed(.claude),
               "a check that confirms only the session leaves the week of an hour ago unconfirmed, so it turns to dashes")
-        app.received(.limits(["session": ["used_percentage": 32.0, "resets_at": t0 + 3600], "updated": now()], account: "A"),
-                     for: .claude, generation: app.generation)
+        sessionOnly(32)
         check(app.store.usage[.claude]?.session?.percent == 32 && app.lastDrawn == dashed(.claude),
               "a newer session alone doesn't end the dashes, since the week is still the old one")
         session("hour-old", 33, 71, observed: now(), started: t0 - 7200)
@@ -2015,6 +2030,28 @@ func checksGroup() {
         check(app.lastDrawn == showing(.claude, 33, 71), "a newer reading of the week ends the dashes")
     }
     try! fm.removeItem(atPath: claudeSessionsDir + "/hour-old.json")
+    try! fm.removeItem(atPath: store.path(.claude))
+    for key in prefs.dictionaryRepresentation().keys where key.hasPrefix("doubted.") { prefs.removeObject(forKey: key) }
+
+    // Two such checks while the week, from a snapshot half a minute old, is still recent
+    let recentWeek = now() - 30
+    session("recent-week", 10, 70, observed: recentWeek, started: t0 - 7200)
+    MainActor.assumeIsolated {
+        let app = AppDelegate()
+        defer { tearDown(app) }
+        app.checking = []
+        app.store.reloadClaude()
+        for percent in [30.0, 31] {
+            app.checks[.claude, default: Checks()].start(at: Date())
+            app.received(.limits(["session": ["used_percentage": percent, "resets_at": t0 + 3600], "updated": now()], account: "A"),
+                         for: .claude, generation: app.generation)
+        }
+        check(app.lastDrawn == showing(.claude, 31, 70) && justPast(app.resetTimer.map { $0.fireDate.timeIntervalSince1970 - recentWeek }, 120),
+              "two checks that leave a recent week unconfirmed keep its number and wake the bar at its two minutes")
+        app.redraw(at: Date(timeIntervalSince1970: recentWeek + 121))
+        check(app.lastDrawn == dashed(.claude), "at its two minutes the week those checks left unconfirmed turns to dashes")
+    }
+    try! fm.removeItem(atPath: claudeSessionsDir + "/recent-week.json")
     try! fm.removeItem(atPath: store.path(.claude))
     for key in prefs.dictionaryRepresentation().keys where key.hasPrefix("doubted.") { prefs.removeObject(forKey: key) }
 

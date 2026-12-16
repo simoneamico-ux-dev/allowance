@@ -53,7 +53,7 @@ When a window resets, its percentage drops to zero right away, without waiting f
 
 Allowance prefers a dash to a number it can't confirm:
 
-- once the numbers are more than two minutes old, a missing connection or a failed check turns them into dashes, as does a check that confirms only one of the two;
+- once the numbers are more than two minutes old, a missing connection or a failed check turns them into dashes, and a check that confirms only one of the two counts as failed;
 - if only the first check fails while the numbers are still recent, the numbers stay until the second error and the same two minutes;
 - the dashes stay until newer numbers replace the old ones, even if the connection comes back or Allowance restarts.
 
