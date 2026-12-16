@@ -1160,6 +1160,28 @@ func snapshotsGroup() {
     check(store.usage[.codex]?.session?.percent == 47 && store.usage[.codex]?.weekly == nil,
           "a record dated in the future gives way to the present without lending it a window")
 
+    // Files of the default folders written after the live checks hid both services, as they hide them while the
+    // configuration in use is unknown.
+    func filesAfterHiding() {
+        for s in Service.allCases {
+            try? fm.removeItem(atPath: store.path(s))
+            store.apply(.noLimits(account: nil), to: s)
+        }
+        writeJSON(["session": ["used_percentage": 50.0, "resets_at": t0 + 3600], "updated": now() + 1, "observed": now() + 1,
+                   "started": now() - 60, "config": canonical(claudeHome)], to: claudeSessionsDir + "/default-config.json")
+        store.reloadClaude()
+        store.storeCodex(windows(30, 40).merging(["updated": now() + 1]) { $1 }, from: rollout)
+    }
+    filesAfterHiding()
+    check(store.visibleServices() == [.claude, .codex], "with the configuration in use known, newer files bring both services back")
+    homes = Homes(unclear: [.claude, .codex])
+    filesAfterHiding()
+    check(store.usage[.claude]?.visible(at: Date()) != true, "while the configuration in use is unknown, a snapshot of the default one doesn't bring Claude back")
+    check(store.usage[.codex]?.visible(at: Date()) != true, "nor does a log of the default one bring Codex back")
+    homes = Homes()
+    try? fm.removeItem(atPath: claudeSessionsDir + "/default-config.json")
+    for s in Service.allCases { try? fm.removeItem(atPath: store.path(s)) }
+
     store.save(windows(1, 2).merging(["updated": now()]) { $1 }, as: .codex)
     store.apply(.noLimits(account: "Y"), to: .codex)
     check(store.usage[.codex]?.visible(at: Date()) == true, "numbers from the logs only, then one report without limits: still visible")

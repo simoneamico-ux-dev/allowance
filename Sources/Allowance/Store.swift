@@ -104,7 +104,8 @@ final class Store {
         let ignored = Set(live?["excluded"] as? [String] ?? [])
         let now = Date(), latest = now.timeIntervalSince1970 + 300
         var readings = live.map { [Observation(json: $0, live: true)] } ?? []
-        for file in snapshots() where !ignored.contains((file as NSString).lastPathComponent) {
+        // Nothing of the default configuration is read while the one in use is unknown (see `Homes.unclear`)
+        for file in (homes.unclear.contains(.claude) ? [] : snapshots()) where !ignored.contains((file as NSString).lastPathComponent) {
             guard let json = readJSON(file), json["empty"] == nil, (json["started"] as? Double ?? 0) >= since,
                   belongs(json, to: followed) else { continue }
             readings.append(Observation(json: json, live: false))
@@ -231,6 +232,8 @@ final class Store {
     }
 
     func storeCodex(_ json: [String: Any], from file: String) {
+        // Nothing of the default configuration is read while the one in use is unknown (see `Homes.unclear`)
+        guard !homes.unclear.contains(.codex) else { return }
         let stored = record(.codex) ?? [:]
         guard creationDate(file) >= (stored["accountSince"] as? Double ?? 0),
               !(stored["excluded"] as? [String] ?? []).contains((file as NSString).lastPathComponent) else { return }
