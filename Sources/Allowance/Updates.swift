@@ -17,11 +17,13 @@ extension AppDelegate {
     // The shell is asked again every 6 hours, so a change in its profile arrives without a restart; after an incomplete
     // answer, in 15 minutes.
     func resolve() {
-        guard !resolving else { return }
+        guard !resolving, !update.ended else { return }
         resolving = true
         findTools { found in
             MainActor.assumeIsolated {
                 self.resolving = false
+                // An answer that arrives after the uninstall would save, watch and link again what it removed
+                guard !self.update.ended else { return }
                 var tools = found
                 if tools.answered { saveHomes(tools.homes) } else { tools.homes = savedHomes() ?? Homes() }
                 self.nextResolve = Date().addingTimeInterval(tools.answered ? 6 * 3600 : 900)
@@ -180,7 +182,7 @@ extension AppDelegate {
     }
 
     func refresh(_ service: Service) {
-        guard let tools, networkUp == true, !fetching.contains(service) else { return }
+        guard !update.ended, let tools, networkUp == true, !fetching.contains(service) else { return }
         // A tool that moved since it was found is looked for again, instead of failing for good
         if let exe = service == .codex ? tools.codex : tools.claude, !FileManager.default.isExecutableFile(atPath: exe) {
             resolve()
@@ -214,6 +216,7 @@ extension AppDelegate {
     }
 
     func saveDoubts() {
+        guard !update.ended else { return }
         for s in Service.allCases {
             let key = doubtKey(s), value = checks[s]?.doubted?.timeIntervalSince1970
             if prefs.object(forKey: key) as? Double != value { prefs.set(value, forKey: key) }

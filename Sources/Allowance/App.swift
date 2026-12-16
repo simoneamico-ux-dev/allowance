@@ -208,8 +208,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
      * The watch on the files would create the cache again as soon as it
      * noticed it was gone, a reading still under way would save it, and an
      * update could put the app back, so all three stop in the same turn of the
-     * main thread as the removal, before any of their events can arrive. When
-     * nothing was removed, all three keep going.
+     * main thread as the removal, before any of their events can arrive. From
+     * then on no check or search for the tools starts and no doubt is saved,
+     * since each of them would write again. When nothing was removed,
+     * everything keeps going.
      */
     func removeEverything(_ remove: () -> Bool = uninstallEverything) -> Bool {
         guard remove() else { return false }

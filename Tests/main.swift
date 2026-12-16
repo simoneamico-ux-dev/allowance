@@ -1957,6 +1957,34 @@ func checksGroup() {
     }
     try! fm.createDirectory(atPath: claudeSessionsDir, withIntermediateDirectories: true)
 
+    // The uninstall from the menu while a slow login shell is still answering the search for the tools
+    MainActor.assumeIsolated {
+        let app = AppDelegate()
+        defer { tearDown(app) }
+        let stub = home + "/stub-codex"
+        fm.createFile(atPath: stub, contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755])
+        var answer: ((Tools) -> Void)?, searches = 0
+        app.findTools = { searches += 1; answer = $0 }
+        app.resolve()
+        check(answer != nil, "the search for the tools is still running when the uninstall starts")
+        prefs.removeObject(forKey: "homesKnown")
+        app.tools = Tools(codex: stub, answered: true)
+        app.networkUp = true
+        let removed = app.removeEverything { (try? fm.removeItem(atPath: cacheDir)) != nil }
+        answer?(Tools(codex: stub, answered: true))
+        check(removed && savedHomes() == nil && app.stream == nil && !fm.fileExists(atPath: cacheDir),
+              "a search that answers after the uninstall saves nothing and watches nothing")
+        app.resolve()
+        app.refresh(.codex)
+        check(searches == 1 && app.fetching.isEmpty, "after the uninstall no search for the tools and no check can start")
+        prefs.removeObject(forKey: app.doubtKey(.codex))
+        app.checks[.codex] = Checks(doubted: Date())
+        app.render()
+        check(prefs.object(forKey: app.doubtKey(.codex)) == nil, "after the uninstall a doubt is no longer saved")
+        try? fm.removeItem(atPath: stub)
+    }
+    try! fm.createDirectory(atPath: claudeSessionsDir, withIntermediateDirectories: true)
+
     // FSEvents reports physical paths, and the test home is under /var, a symbolic link to /private/var, so this
     // snapshot arrives like one in a cache folder reached through a link.
     MainActor.assumeIsolated {
