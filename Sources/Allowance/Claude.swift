@@ -112,14 +112,19 @@ func fetchClaudeLive(_ tools: Tools, _ done: @escaping (Live) -> Void) {
 // Whatever goes wrong, the account read from the configuration is still news, and an account switch is noticed even without numbers
 func claudeLive(from data: Data, status: Int32?, account: String, at steady: ContinuousClock.Instant = .now) -> Live {
     let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-    // `/usage` is a local command: if an answer, even a failed one, shows model turns (`num_turns`), the requests stop
-    // for a week, because every turn uses up the very limits being measured.
-    if let turns = (obj?["num_turns"] as? NSNumber)?.intValue, turns != 0 {
+    /*
+     * `/usage` is a local command: if an answer, even a failed one, shows model
+     * turns (`num_turns`), the requests stop for a week, because every turn
+     * uses up the very limits being measured. Only a whole number counts turns,
+     * so a true, a false or a fraction shows nothing either way.
+     */
+    let turns = number(obj?["num_turns"]).flatMap { Int(exactly: $0.doubleValue) }
+    if let turns, turns != 0 {
         try? FileManager.default.createDirectory(atPath: cacheDir, withIntermediateDirectories: true)
         if !FileManager.default.createFile(atPath: claudeLiveOff, contents: nil) { claudeLiveOffInMemory = Date() }
         return .accountOnly(account)
     }
-    let local = (obj?["num_turns"] as? NSNumber)?.intValue == 0
+    let local = turns == 0
     if local { claudeUnsure = ClaudeUnsure() } else { claudeUnsure.note(at: steady) }
     guard status == 0, let obj, obj["is_error"] as? Bool == false, let text = obj["result"] as? String, local else { return .accountOnly(account) }
     // Unrecognized text leaves the numbers as they are, and an expired plan shows itself when its windows end

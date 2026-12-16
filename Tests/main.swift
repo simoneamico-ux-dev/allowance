@@ -158,6 +158,9 @@ func usageGroup() {
     }
     if case .accountOnly("A") = claudeLive(from: claudeReply(["is_error": true]), status: 0, account: "A") { check(true, "") } else { check(false, "an error reply gives the account without numbers") }
     if case .accountOnly("A") = claudeLive(from: claudeReply(["num_turns": NSNull()]), status: 0, account: "A") { check(true, "") } else { check(false, "a reply without num_turns is not trusted") }
+    if case .accountOnly("A") = claudeLive(from: claudeReply(["num_turns": false]), status: 0, account: "A") { check(true, "") } else { check(false, "nor one whose num_turns is true or false, which counts no turns") }
+    if case .accountOnly("A") = claudeLive(from: claudeReply(["num_turns": 0.5]), status: 0, account: "A") { check(true, "") } else { check(false, "nor one with a fraction of a turn") }
+    claudeUnsure = ClaudeUnsure()
     if case .accountOnly("A") = claudeLive(from: claudeReply([:]), status: 1, account: "A") { check(true, "") } else { check(false, "a non-zero exit gives the account without numbers") }
     if case .accountOnly("A") = claudeLive(from: claudeReply(["result": "Something new"]), status: 0, account: "A") { check(true, "") } else { check(false, "unknown wording keeps the numbers, it does not hide the service") }
     check(parseClaudeUsage("Current session: 5000% used") == nil, "an absurd percentage from /usage is never saved")
