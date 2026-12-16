@@ -48,6 +48,8 @@ JQ=/usr/bin/jq
 [ -x "$JQ" ] || JQ=$(command -v jq) || { echo "jq is needed."; exit 1; }
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+# A dry run checks the packaging of the working folder as it is, changes included
+src=$root
 
 if ! $dry; then
   [ -n "$team" ] && [ "$team" != "TEAMID" ] || { echo "Write the Team ID in AppUpdate.swift first."; exit 1; }
@@ -74,10 +76,15 @@ if ! $dry; then
   passed=$(gh run list --repo simoneamico-ux-dev/allowance --workflow tests.yml --commit "$commit" --status success --json databaseId --jq length) \
     || { echo "GitHub could not be asked whether the tests passed on $commit."; exit 1; }
   [ "$passed" -gt 0 ] || { echo "The tests have not passed on GitHub for $commit: push it, then gh workflow run tests.yml."; exit 1; }
+  # The tests and the build run on an export of that commit, so a file saved in the working folder meanwhile can't end up signed
+  src="$work/source"
+  mkdir "$src"
+  git -C "$root" archive -o "$work/source.tar" "$commit"
+  tar -x -C "$src" -f "$work/source.tar"
 fi
 
 # A release that doesn't pass the tests isn't built
-sh "$root/Tests/run.sh"
+sh "$src/Tests/run.sh"
 
 # Spotlight skips a folder whose name ends in `.noindex`, so the app built here doesn't appear as a second Allowance in Launchpad
 if $dry; then
@@ -91,7 +98,7 @@ fi
 mkdir -p "$out"
 app="$out/Allowance.app"
 image="$out/Allowance.dmg"
-sh "$root/Tools/bundle.sh" "$app" "$version" "$build" -D PUBLIC_RELEASE
+sh "$src/Tools/bundle.sh" "$app" "$version" "$build" -D PUBLIC_RELEASE
 
 # Accepted only with the status "Accepted", and a rejected submission stops the release
 notarize() {
