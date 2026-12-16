@@ -446,6 +446,13 @@ func viewGroup() {
     past.finish(settled: false, reading: at, age: 120.1, at: moment(120.1))
     check(exact.current(reading: at, age: 121, offline: false) && !past.current(reading: at, age: 121, offline: false),
           "the first failure gets a grace period at exactly two minutes and none a moment later")
+    // An answer that brought the session alone, while the week still comes from a reading taken at `at`
+    var partial = Checks(), recent = Checks()
+    partial.finish(settled: true, reading: at, age: 120.1, at: moment(120.1))
+    recent.finish(settled: true, reading: at, age: 120, at: moment(120))
+    check(!partial.current(reading: at, age: 120.1, offline: false) && recent.current(reading: at, age: 120, offline: false),
+          "a check that brings only some numbers leaves the others unconfirmed once past two minutes, and not before")
+    check(partial.current(reading: moment(120.1), age: 0, offline: false), "the numbers that check brought stay current")
 
     var ahead = Checks()
     ahead.start(at: moment(3600))
@@ -1966,6 +1973,30 @@ func checksGroup() {
     check(store.age(.claude, at: at) == 0, "a fallback already expired at load contributes no age")
     try! fm.removeItem(atPath: shot)
     try! fm.removeItem(atPath: middleShot)
+
+    // A live check that reads the session alone, while the week comes from a snapshot an hour old
+    session("hour-old", 10, 70, observed: now() - 3600, started: t0 - 7200)
+    MainActor.assumeIsolated {
+        let app = AppDelegate()
+        defer { tearDown(app) }
+        app.checking = []
+        app.store.reloadClaude()
+        app.received(.limits(["session": ["used_percentage": 30.0, "resets_at": t0 + 3600], "updated": now()], account: "A"),
+                     for: .claude, generation: app.generation)
+        check(app.store.usage[.claude]?.weekly?.percent == 70 && app.lastDrawn == dashed(.claude),
+              "a check that confirms only the session leaves the week of an hour ago unconfirmed, so it turns to dashes")
+        app.received(.limits(["session": ["used_percentage": 32.0, "resets_at": t0 + 3600], "updated": now()], account: "A"),
+                     for: .claude, generation: app.generation)
+        check(app.store.usage[.claude]?.session?.percent == 32 && app.lastDrawn == dashed(.claude),
+              "a newer session alone doesn't end the dashes, since the week is still the old one")
+        session("hour-old", 33, 71, observed: now(), started: t0 - 7200)
+        app.store.reloadClaude()
+        app.render()
+        check(app.lastDrawn == showing(.claude, 33, 71), "a newer reading of the week ends the dashes")
+    }
+    try! fm.removeItem(atPath: claudeSessionsDir + "/hour-old.json")
+    try! fm.removeItem(atPath: store.path(.claude))
+    for key in prefs.dictionaryRepresentation().keys where key.hasPrefix("doubted.") { prefs.removeObject(forKey: key) }
 
     // A sign-out followed by a clock correction can put an old session ahead of the new cutoff
     let rollback = now() - 180

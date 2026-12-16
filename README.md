@@ -53,9 +53,9 @@ When a window resets, its percentage drops to zero right away, without waiting f
 
 Allowance prefers a dash to a number it can't confirm:
 
-- once the numbers are more than two minutes old, a missing connection or a failed check turns them into dashes;
+- once the numbers are more than two minutes old, a missing connection or a failed check turns them into dashes, as does a check that confirms only one of the two;
 - if only the first check fails while the numbers are still recent, the numbers stay until the second error and the same two minutes;
-- the dashes stay until a newer reading arrives, even if the connection comes back or Allowance restarts.
+- the dashes stay until newer numbers replace the old ones, even if the connection comes back or Allowance restarts.
 
 Meanwhile the menu keeps the last values and shows their age next to the name of the service. While the menu is open, its numbers, ages and countdowns update in place, and a service that leaves the bar shows Not Available with dashes instead of its old numbers. A service that appears in the meantime, the first numbers included, joins the menu the next time you open it, and an item with nothing left to show takes the app icon in place of its old numbers and hides once the menu closes.
 

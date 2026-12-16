@@ -44,13 +44,13 @@ struct Checks {
 
     mutating func start(at now: Date) { started = now }
 
-    // Only numbers still fresh when the first check fails get a second try before the dashes
+    // Only numbers still fresh when the first check fails get a second try before the dashes. A check that brings
+    // only some numbers confirms just those, so a reading it leaves past `staleAfter` turns to dashes as after a failure.
     mutating func finish(settled: Bool, reading: Date?, age: TimeInterval, at now: Date) {
         // The clock may have changed while the request was running
         if started == nil { started = now }
         answered = now
-        if settled { failures = 0; return }
-        failures += 1
+        failures = settled ? 0 : failures + 1
         if age > staleAfter { doubt(reading, at: now) }
     }
 
