@@ -746,7 +746,16 @@ extension AppDelegate {
     // Nothing of an update outlives the app: an image being prepared is detached and a candidate never installed is removed
     func applicationWillTerminate(_ note: Notification) {
         if let folder = update.preparing {
-            detachAll(folder.appendingPathComponent("Allowance.dmg"))
+            // The image is mounted only once its folder exists, so a quit during the download asks nothing of `hdiutil`
+            if FileManager.default.fileExists(atPath: folder.appendingPathComponent("image").path) {
+                let detach = detachImage, image = folder.appendingPathComponent("Allowance.dmg"), done = DispatchSemaphore(value: 0)
+                DispatchQueue.global(qos: .userInitiated).async {
+                    _ = detach(image)
+                    done.signal()
+                }
+                // A log out waits for every app to quit, so a stuck `hdiutil` can hold it up for 5 seconds at most
+                _ = done.wait(timeout: .now() + 5)
+            }
             clearStaging(folder)
         }
         guard update.staged != nil else { return }

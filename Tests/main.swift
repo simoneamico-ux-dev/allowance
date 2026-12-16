@@ -2872,6 +2872,34 @@ func scheduleGroup() {
               "quitting while an image is being prepared detaches it and removes its folder")
         app.update.preparing = nil
 
+        // Quitting during the download, before the image has a folder to be mounted in
+        let realDetach = app.detachImage
+        var detaches = 0
+        app.detachImage = { _ in detaches += 1; return true }
+        let downloading = stagingFolder(for: app.installedApp)!
+        app.update.preparing = downloading
+        app.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+        check(detaches == 0 && !fm.fileExists(atPath: downloading.path), "quitting during the download asks nothing of `hdiutil`, since no image is attached yet")
+        app.update.preparing = nil
+
+        // Quitting while `hdiutil` hangs
+        let release = DispatchSemaphore(value: 0), finished = DispatchSemaphore(value: 0)
+        app.detachImage = { _ in
+            _ = release.wait(timeout: .now() + 30)
+            finished.signal()
+            return false
+        }
+        let hanging = stagingFolder(for: app.installedApp)!
+        try! fm.createDirectory(at: hanging.appendingPathComponent("image"), withIntermediateDirectories: false)
+        app.update.preparing = hanging
+        app.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+        check(finished.wait(timeout: .now()) == .timedOut, "a detach that hangs doesn't hold up the quit, so it can't hold up a log out")
+        release.signal()
+        _ = finished.wait(timeout: .now() + 30)
+        app.update.preparing = nil
+        clearStaging(hanging)
+        app.detachImage = realDetach
+
         // Turning updates off
         forgetUpdates()
         answer = nil
