@@ -73,7 +73,9 @@ func toolsFromShell(_ output: String, status: Int32? = 0) -> Tools {
     // Claude Code refuses a relative configuration folder, so only an absolute one is accepted
     let folder = { (name: Substring) in answers[name].flatMap { $0.hasPrefix("/") ? String($0) : nil } }
     var tools = Tools(path: "\(home)/.local/bin:\(home)/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
-    if let path = answers["@path"], path.hasPrefix("/") { tools.path = String(path) }
+    // A relative entry would make the tools depend on the folder they start from, so only the absolute ones are kept
+    let absolute = answers["@path"].map { $0.split(separator: ":").filter { $0.hasPrefix("/") }.joined(separator: ":") } ?? ""
+    if !absolute.isEmpty { tools.path = absolute }
     tools.claude = answers["@claude"].flatMap { toolPath($0) }
     tools.codex = answers["@codex"].flatMap { toolPath($0) }
     tools.homes = Homes(claude: folder("@claudehome"), codex: folder("@codexhome"))
@@ -109,15 +111,31 @@ let shellProbe = #"printf '\n@path='; /usr/bin/printenv PATH; echo; printf '@cla
     + #"printf '@codex='; command -v codex; echo; printf '@claudehome='; /usr/bin/printenv CLAUDE_CONFIG_DIR; echo; "#
     + #"printf '@codexhome='; /usr/bin/printenv CODEX_HOME; echo; printf '@end=\n'"#
 
+// `~/.claude/local` is the folder where the local installer of Claude Code puts the binary
+var usualToolFolders: [String] { [home + "/.claude/local", home + "/.local/bin", home + "/.npm-global/bin", "/opt/homebrew/bin", "/usr/local/bin"] }
+
+/*
+ * A tool the shell didn't find is looked for in the usual folders. Found
+ * there, it may need what else they hold, such as Node for an npm wrapper,
+ * so those folders follow the PATH of the shell, which a tool the shell found
+ * runs with alone.
+ */
+func withUsualFolders(_ answer: Tools) -> Tools {
+    var tools = answer
+    let fm = FileManager.default
+    if tools.claude == nil { tools.claude = usualToolFolders.map { $0 + "/claude" }.first { fm.isExecutableFile(atPath: $0) } }
+    if tools.codex == nil { tools.codex = usualToolFolders.map { $0 + "/codex" }.first { fm.isExecutableFile(atPath: $0) } }
+    if (answer.claude == nil && tools.claude != nil) || (answer.codex == nil && tools.codex != nil) {
+        let entries = tools.path.split(separator: ":").map(String.init)
+        tools.path = (entries + usualToolFolders.filter { !entries.contains($0) }).joined(separator: ":")
+    }
+    return tools
+}
+
 func resolveTools(_ done: @escaping (Tools) -> Void) {
     let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
     let finish = { (data: Data, status: Int32?) in
-        var tools = toolsFromShell(String(decoding: data, as: UTF8.self), status: status)
-        let fm = FileManager.default
-        // `~/.claude/local` is the folder where the local installer of Claude Code puts the binary
-        let folders = [home + "/.claude/local", home + "/.local/bin", home + "/.npm-global/bin", "/opt/homebrew/bin", "/usr/local/bin"]
-        if tools.claude == nil { tools.claude = folders.map { $0 + "/claude" }.first { fm.isExecutableFile(atPath: $0) } }
-        if tools.codex == nil { tools.codex = folders.map { $0 + "/codex" }.first { fm.isExecutableFile(atPath: $0) } }
+        var tools = withUsualFolders(toolsFromShell(String(decoding: data, as: UTF8.self), status: status))
         if let found = tools.codex, let native = nativeCodex(for: found) { tools.codex = native }
         done(tools)
     }

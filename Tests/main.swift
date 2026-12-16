@@ -614,6 +614,13 @@ func findingGroup() {
     let twice = toolsFromShell("@path=bin\n@claudehome=/first\n@claudehome=/x/a=b\n")
     check(twice.path.hasPrefix(home + "/.local/bin:") && twice.homes.claude == "/x/a=b",
           "a relative PATH keeps the usual folders, and the last answer wins, an equals sign in it included")
+    check(toolsFromShell("@path=./node_modules/.bin:/opt/x/bin::bin:/usr/bin\n").path == "/opt/x/bin:/usr/bin",
+          "a PATH with relative entries keeps its absolute ones, and only those, since the others depend on the current folder")
+    let fromFolders = withUsualFolders(Tools(path: "/usr/bin:/bin", codex: "/x/codex"))
+    check(fromFolders.claude == localClaude && fromFolders.path.hasPrefix("/usr/bin:/bin:") && fromFolders.path.contains(":/opt/homebrew/bin"),
+          "a tool the shell didn't find is taken from a usual folder, and runs with those folders after the PATH of the shell")
+    check(withUsualFolders(Tools(path: "/usr/bin:/bin", claude: "/x/claude", codex: "/x/codex")).path == "/usr/bin:/bin",
+          "a tool the shell found runs with the PATH of the shell alone")
     prefs.removeObject(forKey: "homesKnown")
     check(savedHomes() == nil, "no folders are known before a complete answer")
     saveHomes(Homes(claude: "/x/work/", codex: nil))
