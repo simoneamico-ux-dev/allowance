@@ -727,7 +727,12 @@ extension AppDelegate {
         let folder = staged.app.deletingLastPathComponent()
         // The app checks this now, while it can still keep working: its signed copy, the very one it runs from, and the copy it prepared
         guard let handoff = Handoff(folder: folder, build: staged.build, installed: installedApp, oldBuild: installedBuild),
-              handoff.oldID == launchID, isStaging(folder), verifyApp(installedApp, installedBuild) else { return clearStaging(folder) }
+              handoff.oldID == launchID, isStaging(folder) else { return clearStaging(folder) }
+        // A copy that fails its own check can't update itself, so the download page offers the new version instead
+        guard verifyApp(installedApp, installedBuild) else {
+            clearStaging(folder)
+            return checkedUpdates(manual: staged.build)
+        }
         prefs.set(handoff.record, forKey: "handoff")
         prefs.synchronize()
         guard spawnHelper(installedApp.appendingPathComponent("Contents/MacOS/Allowance").path, ["--finish-update", String(getpid())]) else {

@@ -2812,10 +2812,16 @@ func scheduleGroup() {
         check(app.update.staged == nil && !fm.fileExists(atPath: vanished.path), "a prepared copy that has gone is simply dropped")
         let unsigned = stagingFolder(for: app.installedApp)!
         makeApp(unsigned.path + "/Allowance.app", build: "4", marker: "unsigned")
+        // The row left by the image rejected above is set aside, so each failure here shows only what it leaves itself
+        let rowBefore = prefs.object(forKey: "manualBuild"), checkedBefore = prefs.object(forKey: "lastUpdateCheck")
+        prefs.removeObject(forKey: "manualBuild")
         verifiedInstalled = false
         app.install((unsigned.appendingPathComponent("Allowance.app"), 4))
         verifiedInstalled = true
         check(!fm.fileExists(atPath: unsigned.path), "the helper never starts from an installed copy that is not my own signed one")
+        check(app.manualUpdate && prefs.integer(forKey: "manualBuild") == 4,
+              "a copy that fails its own check offers the download page, since it can't update itself")
+        prefs.removeObject(forKey: "manualBuild")
         let moved = stagingFolder(for: app.installedApp)!
         makeApp(moved.path + "/Allowance.app", build: "4", marker: "moved")
         let launchedFrom = app.launchID
@@ -2823,6 +2829,9 @@ func scheduleGroup() {
         app.install((moved.appendingPathComponent("Allowance.app"), 4))
         app.launchID = launchedFrom
         check(!fm.fileExists(atPath: moved.path), "an app replaced on disk while running is not replaced again")
+        check(prefs.object(forKey: "manualBuild") == nil, "an app replaced on disk shows no download row, since the copy now there looks for updates on its own")
+        prefs.set(rowBefore, forKey: "manualBuild")
+        prefs.set(checkedBefore, forKey: "lastUpdateCheck")
         check(spawned.isEmpty && quits == 0 && prefs.object(forKey: "handoff") == nil, "a candidate that is dropped starts no helper and does not quit")
 
         // The install, with the helper and the quit only recorded
