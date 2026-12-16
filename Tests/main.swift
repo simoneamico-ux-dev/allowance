@@ -2147,6 +2147,9 @@ func checksGroup() {
         check(!checked(after: windows(40, 98)), "a log that brings both windows puts off the check")
         check(checked(after: ["session": ["used_percentage": 45.0, "resets_at": t0 + 3600]]),
               "a log that brings the session alone, with no week to keep, doesn't put off the check that would bring it")
+        check(checked(after: ["session": ["used_percentage": 45.0, "resets_at": t0 + 3600],
+                              "weekly": ["used_percentage": 60.0, "resets_at": now() - 60]]),
+              "nor does one that leaves a week already reset, whose new numbers no file has brought")
         try? fm.removeItem(atPath: exe)
     }
     try? fm.removeItem(atPath: store.path(.codex))
