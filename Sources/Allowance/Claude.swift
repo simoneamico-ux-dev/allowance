@@ -136,11 +136,11 @@ func claudeLive(from data: Data, status: Int32?, account: String, at steady: Con
 var claudeLiveOffInMemory: Date?
 
 /*
- * A reply cut off at the time limit, or one without `num_turns`, can't show
- * whether `/usage` stayed local, and a request to the model that runs long
- * would end exactly that way. So after two in a row the live check pauses
- * for an hour, each one after that doubles the pause up to the week of a
- * request that reached the model, and a reply that shows the command ran
+ * A reply cut off at the time limit, or one without a count in `num_turns`,
+ * can't show whether `/usage` stayed local, and a request to the model that
+ * runs long would end exactly that way. So after two in a row the live check
+ * pauses for an hour, each one after that doubles the pause up to the week of
+ * a request that reached the model, and a reply that shows the command ran
  * locally starts the count again. The pause is measured with
  * `ContinuousClock`, which doesn't move with the clock of the Mac.
  */
