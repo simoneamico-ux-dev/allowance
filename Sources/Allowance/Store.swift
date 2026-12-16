@@ -200,7 +200,7 @@ final class Store {
         case let .limits(data, account):
             var data = data
             if let account { data["account"] = account }
-            if service == .claude { data["config"] = canonical(claudeHome) }
+            data["config"] = canonical(service == .claude ? claudeHome : codexDir)
             data["accountSince"] = since(account)
             data["excluded"] = stored?["excluded"]
             data["observed"] = now()
@@ -240,9 +240,15 @@ final class Store {
         guard seen > old || old > now() + 300, seen > hiddenSince, seen <= now() + 300 else { return }
         var json = json
         for k in ["account", "accountSince", "excluded"] { if let v = stored[k] { json[k] = v } }
-        // For a window the log lacks, the one already known stays with its own date, which makes the pair as old as
-        // that window, so the check that renews it isn't put off.
-        for key in ["session", "weekly"] where json[key] == nil && old <= now() + 300 {
+        let config = canonical(codexDir)
+        json["config"] = config
+        /*
+         * For a window the log lacks, the one already known stays with its own
+         * date, which makes the pair as old as that window, so the check that
+         * renews it isn't put off. A window of another configuration doesn't
+         * stay, because it may belong to another account.
+         */
+        for key in ["session", "weekly"] where json[key] == nil && old <= now() + 300 && stored["config"] as? String == config {
             guard var kept = stored[key] as? [String: Any] else { continue }
             kept["observed"] = kept["observed"] ?? old
             json[key] = kept

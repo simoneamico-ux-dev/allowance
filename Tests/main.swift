@@ -1141,7 +1141,8 @@ func snapshotsGroup() {
     var lastCheck = Checks()
     lastCheck.start(at: Date().addingTimeInterval(-71))
     lastCheck.finish(settled: true, reading: Date().addingTimeInterval(-70), age: 0, at: Date().addingTimeInterval(-70))
-    store.save(windows(40, 98).merging(["updated": now() - 70]) { $1 }, as: .codex)
+    store.save([:], as: .codex)
+    store.apply(.limits(windows(40, 98).merging(["updated": now() - 70]) { $1 }, account: nil), to: .codex)
     store.storeCodex(sessionOnly(45, at: now() - 10), from: rollout)
     check(store.usage[.codex]?.session?.percent == 45 && store.usage[.codex]?.weekly?.percent == 98,
           "a Codex log that lacks a window keeps the one already known")
@@ -1149,7 +1150,12 @@ func snapshotsGroup() {
     check(lastCheck.due(age: store.age(.codex), at: Date()), "a log that lacks a window doesn't put off the check that renews it")
     store.storeCodex(sessionOnly(46, at: now() - 5), from: rollout)
     check(abs(store.age(.codex) - 70) < 2, "a second log without the week still keeps the date of the reading that had it")
-    writeJSON(windows(1, 2).merging(["updated": now() + 3600]) { $1 }, to: store.path(.codex))
+    homes = Homes(codex: home + "/codex-other/")
+    store.storeCodex(sessionOnly(7, at: now() - 3), from: rollout)
+    check(store.usage[.codex]?.session?.percent == 7 && store.usage[.codex]?.weekly == nil,
+          "a log of the configuration `CODEX_HOME` moves to doesn't take the week of the one left")
+    homes = Homes()
+    writeJSON(windows(1, 2).merging(["updated": now() + 3600, "config": canonical(codexDir)]) { $1 }, to: store.path(.codex))
     store.storeCodex(sessionOnly(47, at: now()), from: rollout)
     check(store.usage[.codex]?.session?.percent == 47 && store.usage[.codex]?.weekly == nil,
           "a record dated in the future gives way to the present without lending it a window")
@@ -2065,7 +2071,7 @@ func checksGroup() {
         func numbers(session: Double, week: Double) {
             writeJSON(["session": ["used_percentage": 20.0, "resets_at": t0 + 3600],
                        "weekly": ["used_percentage": 60.0, "resets_at": t0 + 86400, "observed": now() - week],
-                       "updated": now() - session, "observed": now() - session], to: app.store.path(.codex))
+                       "updated": now() - session, "observed": now() - session, "config": canonical(codexDir)], to: app.store.path(.codex))
             app.store.load()
             app.checks[.codex] = Checks()
         }
