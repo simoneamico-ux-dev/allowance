@@ -2145,6 +2145,26 @@ func updatesGroup() {
           "an app still running unconfirmed at the deadline is not taken for a failure")
     lingerer.terminate()
     lingerer.waitUntilExit()
+    // A version that fails while reading its saved numbers or drawing them must not have confirmed yet, so it's swapped back
+    MainActor.assumeIsolated {
+        let app = AppDelegate()
+        defer { tearDown(app) }
+        let launchFolder = updates + "/launch"
+        makeApp(launchFolder + "/Allowance.app", marker: "launch")
+        try? fm.createDirectory(atPath: cacheDir, withIntermediateDirectories: true)
+        writeJSON(windows(30, 40).merging(["updated": now() - 10]) { $1 }, to: app.store.path(.codex))
+        var atConfirmation: (loaded: Bool, drawn: String)?
+        app.confirmLaunch = { arguments, build in
+            atConfirmation = (app.store.usage[.codex] != nil, app.lastDrawn)
+            confirmUpdate(arguments: arguments, build: build)
+        }
+        app.showSaved(arguments: ["Allowance", "--updated", launchFolder])
+        check(fm.fileExists(atPath: launchFolder + "/launched"), "the app opened by an update confirms its launch")
+        check(atConfirmation?.loaded == true && atConfirmation?.drawn == showing(.codex, 30, 40),
+              "it confirms only after reading its saved numbers and drawing them")
+        try? fm.removeItem(atPath: launchFolder)
+        try? fm.removeItem(atPath: app.store.path(.codex))
+    }
 
     // The last step, run by the old app after it has quit
     func exitedPid() -> pid_t {

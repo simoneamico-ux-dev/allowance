@@ -460,7 +460,7 @@ func openApp(_ app: URL) -> Bool { runSystemTool("/usr/bin/open", ["-g", app.pat
 
 enum Launch { case confirmed, failed, inconclusive }
 
-// The new app is told where to confirm, and it confirms as soon as it has created its menu bar item, still hidden
+// The new app is told where to confirm, which it does at the end of `showSaved`
 func launchUpdated(_ app: URL, confirmingIn folder: URL, build: Int) -> Launch {
     guard runSystemTool("/usr/bin/open", ["-g", app.path, "--args", "--updated", folder.path], deadline: 60) else { return .failed }
     return awaitLaunch(confirmation: folder.appendingPathComponent("launched"), build: build,

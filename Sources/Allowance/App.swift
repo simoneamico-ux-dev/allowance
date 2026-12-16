@@ -60,6 +60,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var spawnHelper: (String, [String]) -> Bool = spawnDetached
     var quit: () -> Void = { NSApp.terminate(nil) }
     var verifyApp: (URL, Int) -> Bool = appMatches
+    // A test replaces it to look at what the app had already read and drawn at the moment it confirms
+    var confirmLaunch: ([String], Int) -> Void = { confirmUpdate(arguments: $0, build: $1) }
     // The app on disk this run started from: the helper starts only while it's still there
     lazy var launchID = FileID(installedApp)
     var lastDrawn = ""
@@ -117,8 +119,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.delegate = self
         item.menu = menu
         item.isVisible = false
-        // Opened by an update: the helper waits for this confirmation to keep the new version
-        confirmUpdate(arguments: CommandLine.arguments, build: installedBuild)
 
         // The network state is asked first and on a queue of its own, so the answer doesn't wait behind a long file
         // read and the first check can start right away.
@@ -127,14 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async { MainActor.assumeIsolated { self.networkChanged(up) } }
         }
         network.start(queue: DispatchQueue(label: "com.simoneamico.allowance.network", qos: .utility))
-        let saved = savedHomes()
-        homes = saved ?? Homes()
-        store.load()
-        if let saved {
-            follow(saved)
-            linkBundledStatusLine()
-        }
-        render()
+        showSaved(arguments: CommandLine.arguments)
         resolve()
 
         RunLoop.main.add(clock, forMode: .common)
@@ -152,6 +145,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
            (try? SMAppService.mainApp.register()) != nil || SMAppService.mainApp.status == .enabled {
             prefs.set(true, forKey: "loginItemRegistered")
         }
+    }
+
+    /*
+     * The numbers saved by the last run are shown before the first check. A
+     * copy opened by an update confirms its launch only after reading them and
+     * drawing them, so a version that fails there is swapped back for the
+     * previous one.
+     */
+    func showSaved(arguments: [String]) {
+        let saved = savedHomes()
+        homes = saved ?? Homes()
+        store.load()
+        if let saved {
+            follow(saved)
+            linkBundledStatusLine()
+        }
+        render()
+        confirmLaunch(arguments, installedBuild)
     }
 
     // A double-click in the Finder on the app already open arrives here instead of as a second launch
