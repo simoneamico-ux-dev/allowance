@@ -19,7 +19,7 @@ extension AppDelegate {
     func resolve() {
         guard !resolving else { return }
         resolving = true
-        resolveTools { found in
+        findTools { found in
             MainActor.assumeIsolated {
                 self.resolving = false
                 var tools = found
@@ -105,6 +105,8 @@ extension AppDelegate {
     }
 
     @objc func reopened() {
+        // A tool installed since the last search is looked for at once, instead of at the next scheduled one
+        if tools?.claude == nil || tools?.codex == nil { resolve() }
         if store.visibleServices().isEmpty { neutralUntil = Date().addingTimeInterval(60) }
         render()
         item?.button?.performClick(nil)

@@ -85,7 +85,7 @@ The symbols in the bar, an asterisk for Claude and a prompt for Codex, are drawn
 
 ### On the Mac
 
-VoiceOver reads every percentage and every state, changes arrive with a dissolve, and the item follows light and dark menu bars. Allowance is a regular login item, which you can turn off in System Settings, and it runs natively on Apple silicon and Intel. When no service has numbers to show it takes no space in the bar, and if you open it again with a double-click from the Applications folder or from Spotlight, it appears for a minute and opens its menu, so you can see its status at any time.
+VoiceOver reads every percentage and every state, changes arrive with a dissolve, and the item follows light and dark menu bars. Allowance is a regular login item, which you can turn off in System Settings, and it runs natively on Apple silicon and Intel. When no service has numbers to show it takes no space in the bar, and if you open it again with a double-click from the Applications folder or from Spotlight, it appears for a minute and opens its menu, so you can see its status at any time. Opening it again also looks right away for Claude Code or Codex if one of them is missing, so a tool installed after Allowance doesn't wait for the search it repeats on its own every six hours.
 
 The menu follows the language of your Mac: English, Italian, French, German, Spanish (Spain and Latin America), Brazilian Portuguese, Japanese, Korean, Hindi and Indonesian. The names of the limits are the ones Claude uses, for both services, while Quit and Cancel are the macOS ones, and any other language falls back to English.
 

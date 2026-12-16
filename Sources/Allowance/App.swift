@@ -30,6 +30,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let work = DispatchQueue(label: "com.simoneamico.allowance.work", qos: .utility)
     var tools: Tools?
     var resolving = false
+    // A test replaces the search through the login shell, which would find the tools installed on this Mac
+    var findTools: (@escaping (Tools) -> Void) -> Void = resolveTools
     var nextResolve = Date.distantFuture
     // The launch removes the old snapshots, and the clock removes them again every day, since the app can stay open for weeks
     var pruned = Date()

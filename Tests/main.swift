@@ -564,6 +564,23 @@ func findingGroup() {
     try! fm.createSymbolicLink(atPath: home + "/npm/bin/codex", withDestinationPath: "../lib/node_modules/@openai/codex/bin/codex.js")
     check(nativeCodex(for: home + "/npm/bin/codex") == canonical(nativeBinary), "the npm wrapper leads to the native binary of its own package, wherever npm lives")
     check(nativeCodex(for: localClaude) == nil, "any other executable is used as it is")
+
+    // Only Codex was found, and Claude is installed meanwhile
+    MainActor.assumeIsolated {
+        let app = AppDelegate()
+        defer { tearDown(app) }
+        var searches = 0
+        app.findTools = { done in
+            searches += 1
+            done(Tools(claude: localClaude, codex: localClaude, answered: true))
+        }
+        app.resolved(Tools(codex: localClaude, answered: true))
+        app.reopened()
+        check(app.tools?.claude == localClaude, "opening the app again finds a tool installed after the last search")
+        let searched = searches
+        app.reopened()
+        check(searches == searched, "opening the app again with both tools known doesn't ask the shell")
+    }
 }
 
 // MARK: - Running the tools
