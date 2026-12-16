@@ -39,7 +39,7 @@ import Cocoa
 let appIdentifier = "com.simoneamico.allowance"
 
 enum Release {
-    static let team = "TEAMID"
+    static let team = "HXH9SL24H2"
     static let page = URL(string: "https://github.com/simoneamico-ux-dev/allowance/releases")!
     static let build = URL(string: "https://github.com/simoneamico-ux-dev/allowance/releases/latest/download/build.txt")!
     static let image = URL(string: "https://github.com/simoneamico-ux-dev/allowance/releases/latest/download/Allowance.dmg")!
