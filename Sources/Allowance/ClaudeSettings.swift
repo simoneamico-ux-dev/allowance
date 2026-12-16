@@ -137,7 +137,11 @@ enum Unlink {
 // What removing the entry of Allowance from a file would write; `blocked` when it can't be done safely
 func unlinkPlan(_ path: String) -> Unlink {
     guard FileManager.default.fileExists(atPath: path) else { return .clean }
-    guard let target = settingsTarget(path), let (text, json) = settingsText(path) else { return .blocked }
+    guard let target = settingsTarget(path), let (text, json) = settingsText(path) else {
+        // Only a file that has held the status line can still hold it, so an unreadable one never linked stays out of the way
+        let linked = linkedSettings()
+        return linked.contains(path) || linked.contains(settingsTarget(path) ?? path) ? .blocked : .clean
+    }
     guard let current = (json["statusLine"] as? [String: Any])?["command"] as? String, isOurs(current) else { return .clean }
     var expected = json
     expected["statusLine"] = nil

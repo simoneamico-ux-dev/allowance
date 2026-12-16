@@ -1154,7 +1154,12 @@ func settingsGroup() {
     try! unreadable.write(to: URL(fileURLWithPath: claudeSettings))
     fresh(); linkStatusLine(script)
     check(fm.contents(atPath: claudeSettings) == unreadable, "a settings file that cannot be read is never replaced")
-    check(!unlinkStatusLine() && !linkedSettings().contains(claudeSettings), "an unreadable file reports a failed uninstall and is not marked as linked")
+    check(!linkedSettings().contains(claudeSettings), "an unreadable file is not marked as linked")
+    check(unlinkStatusLine() && fm.contents(atPath: claudeSettings) == unreadable,
+          "an unreadable file Allowance never linked doesn't stop the uninstall, and stays as it is")
+    write(original); fresh(); linkStatusLine(script)
+    try! unreadable.write(to: URL(fileURLWithPath: claudeSettings))
+    check(!unlinkStatusLine(), "a linked file that can no longer be read stops the uninstall, since it may still hold the status line")
 
     write("{\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"command\": \"/Users/x/Desktop/Allowance.app/Contents/Resources/statusline.sh\"\n  },\n  \"model\": \"opus\"\n}\n")
     fresh(); linkStatusLine(script)
