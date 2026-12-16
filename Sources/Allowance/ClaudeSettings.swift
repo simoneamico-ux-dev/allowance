@@ -33,6 +33,10 @@ func isOurScript(_ command: String) -> Bool {
     return path.range(of: #"/Allowance[^/]*\.app/Contents/Resources/statusline\.sh$"#, options: .regularExpression) != nil
 }
 
+// The commands of renamed copies, which the path alone doesn't recognize, so any copy can still move or remove them
+func writtenCommands() -> [String] { prefs.stringArray(forKey: "statusLineCommands") ?? [] }
+func isOurs(_ command: String) -> Bool { isOurScript(command) || writtenCommands().contains(command) }
+
 func jsonString(_ s: String) -> String {
     let data = (try? JSONSerialization.data(withJSONObject: [s], options: .withoutEscapingSlashes)) ?? Data()
     return String(String(decoding: data, as: UTF8.self).dropFirst().dropLast())
@@ -98,7 +102,7 @@ func linkStatusLine(_ script: String) {
     var expected = settings.json, text: String?
     if let existing = settings.json["statusLine"] {
         // Someone else's status line, or one in an unknown form, stays as it is
-        guard var line = existing as? [String: Any], let current = line["command"] as? String, isOurScript(current) else { return }
+        guard var line = existing as? [String: Any], let current = line["command"] as? String, isOurs(current) else { return }
         rememberLinked(path)
         guard current != command else { return }
         line["command"] = command
@@ -119,7 +123,10 @@ func linkStatusLine(_ script: String) {
         let new = body + (body.hasSuffix("{") ? "" : ",") + entry + settings.text[end...]
         if onlyChange(new, expected: expected) { text = new }
     }
-    if let text, writeSettings(text, replacing: settings.text, in: path) { rememberLinked(path) }
+    guard let text else { return }
+    // Saved before the write, so a command of a renamed copy found in a file is always one the list knows
+    if !isOurScript(command), !writtenCommands().contains(command) { prefs.set(writtenCommands() + [command], forKey: "statusLineCommands") }
+    if writeSettings(text, replacing: settings.text, in: path) { rememberLinked(path) }
 }
 
 enum Unlink {
@@ -131,7 +138,7 @@ enum Unlink {
 func unlinkPlan(_ path: String) -> Unlink {
     guard FileManager.default.fileExists(atPath: path) else { return .clean }
     guard let target = settingsTarget(path), let (text, json) = settingsText(path) else { return .blocked }
-    guard let current = (json["statusLine"] as? [String: Any])?["command"] as? String, isOurScript(current) else { return .clean }
+    guard let current = (json["statusLine"] as? [String: Any])?["command"] as? String, isOurs(current) else { return .clean }
     var expected = json
     expected["statusLine"] = nil
     for pattern in [#",\s*"statusLine"\s*:\s*\{[^{}]*\}"#, #""statusLine"\s*:\s*\{[^{}]*\}\s*,?"#] {

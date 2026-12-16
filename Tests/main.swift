@@ -1120,7 +1120,7 @@ let quoted = shellQuote(script)
 func settings() -> String { (try? String(contentsOfFile: claudeSettings, encoding: .utf8)) ?? "" }
 func statusCommand() -> String? { ((readJSON(claudeSettings) ?? [:])["statusLine"] as? [String: Any])?["command"] as? String }
 func write(_ text: String) { try! text.write(toFile: claudeSettings, atomically: true, encoding: .utf8) }
-func fresh() { prefs.removeObject(forKey: "statusLineSettings") }
+func fresh() { for key in ["statusLineSettings", "statusLineCommands"] { prefs.removeObject(forKey: key) } }
 // The app always removes the status line from all the files together; here the tests do it one file at a time to keep these cases apart
 @discardableResult
 func unlinkStatusLine(_ path: String = claudeSettings) -> Bool { unlink([path]) }
@@ -1167,6 +1167,13 @@ func settingsGroup() {
     check(statusCommand() == "'/Users/x/My Apps/Allowance.app/Contents/Resources/statusline.sh'" && isOurScript(statusCommand() ?? ""), "a path with spaces is quoted and still recognized")
     check(isOurScript(shellQuote("/Users/x/Downloads/Allowance 2.app/Contents/Resources/statusline.sh"))
           && !isOurScript(shellQuote("/Users/x/MyAllowance.app/Contents/Resources/statusline.sh")), "any copy of the app is recognized, another app is not")
+    // A copy renamed before its first launch, to a name the path alone doesn't recognize
+    let renamed = "/Applications/MyAllowance.app/Contents/Resources/statusline.sh"
+    write(original); fresh(); linkStatusLine(renamed)
+    check(statusCommand() == shellQuote(renamed), "a renamed copy links its own status line")
+    check(unlinkStatusLine() && settings() == original, "uninstall removes the status line of a renamed copy")
+    write(original); fresh(); linkStatusLine(renamed); linkStatusLine(script)
+    check(statusCommand() == quoted, "a copy with the usual name takes over the status line of a renamed one")
     for separator in [";", "|", "&&", ">", "\n", "$HOME", "`pwd`", "\\", "*", "?", "[ab]", "(x)", "{a,b}", "'", "\""] {
         let compound = "/bin/echo" + separator + script
         check(!isOurScript(compound) && isOurScript(shellQuote(compound)), "shell syntax belongs to a path only inside quotes (\(separator))")
