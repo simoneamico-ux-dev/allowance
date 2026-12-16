@@ -1384,6 +1384,25 @@ func settingsGroup() {
     try! fm.removeItem(atPath: claudeSettings)
     fresh()
 
+    // A configuration folder kept as a link to the one of the dotfiles, and later followed by its real path
+    let realFolder = dotfiles + "/claude", linkedFolder = home + "/claude-linked"
+    try! fm.createDirectory(atPath: realFolder, withIntermediateDirectories: true)
+    try! fm.createSymbolicLink(atPath: linkedFolder, withDestinationPath: realFolder)
+    func use(_ folder: String) { homes = Homes(claude: folder, codex: nil) }
+    try! original.write(toFile: realFolder + "/settings.json", atomically: true, encoding: .utf8)
+    use(linkedFolder); fresh(); linkStatusLine(script)
+    use(realFolder); linkStatusLine(script)
+    check(statusCommand() == quoted, "the status line added through the linked folder is the one its real path shows")
+    check(unlinkEverywhere() && settings() == original, "the uninstall removes it once, though Allowance knows the file by two names")
+    use(linkedFolder); fresh(); linkStatusLine(script)
+    write(original)
+    use(realFolder); linkStatusLine(script)
+    check(settings() == original, "a status line the user removed stays out when the real path of the folder leads to the same file")
+    homes = Homes()
+    try! fm.removeItem(atPath: linkedFolder)
+    try! fm.removeItem(atPath: realFolder)
+    fresh()
+
     write(original)
     writeSettings("{\"changed\": true}", replacing: "{\"someone\": \"else\"}")
     check(settings() == original, "a file changed by someone else meanwhile is not overwritten")

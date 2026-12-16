@@ -116,9 +116,9 @@ func linkStatusLine(_ script: String) {
     } else {
         // Nothing is added to a configuration that may not be the one in use (see `Homes.unclear`)
         guard !homes.unclear.contains(.claude) else { return }
-        // The user removed it after Allowance had added it here, or to the file this link leads to, and their choice wins
-        let linked = linkedSettings()
-        guard !linked.contains(path), !linked.contains(settingsTarget(path) ?? path), let end = settings.text.lastIndex(of: "}") else { return }
+        // The user removed it after Allowance had added it to this file, by any of the names links give it, and their choice wins
+        let file = canonical(path)
+        guard !linkedSettings().contains(where: { canonical($0) == file }), let end = settings.text.lastIndex(of: "}") else { return }
         let body = String(settings.text[..<end]).replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
         let entry = "\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"command\": \(jsonString(command))\n  }\n"
         expected["statusLine"] = ["type": "command", "command": command]
@@ -166,7 +166,8 @@ func unlink(_ files: [String], write: (String, String, String) -> Bool = { write
         case .blocked: return false
         case .clean: continue
         case let .edit(target, original, new):
-            if !edits.contains(where: { $0.target == target }) { edits.append((target, original, new)) }
+            // A linked folder gives the same file two names, and a second edit of it would find it already changed
+            if !edits.contains(where: { canonical($0.target) == canonical(target) }) { edits.append((target, original, new)) }
         }
     }
     for (i, edit) in edits.enumerated() {
