@@ -2104,6 +2104,32 @@ func checksGroup() {
     try? fm.removeItem(atPath: store.path(.codex))
     for key in prefs.dictionaryRepresentation().keys where key.hasPrefix("doubted.") { prefs.removeObject(forKey: key) }
 
+    // Codex in use, checked 70 seconds ago, with a log just written and nothing else known
+    MainActor.assumeIsolated {
+        let app = AppDelegate()
+        defer { tearDown(app) }
+        let exe = home + "/codex-silent"
+        fm.createFile(atPath: exe, contents: Data("#!/bin/sh\nread -r line\n".utf8), attributes: [.posixPermissions: 0o755])
+        app.tools = Tools(codex: exe)
+        app.networkUp = true
+        app.idleSeconds = { 0 }
+        app.checking = []
+        func checked(after numbers: [String: Any]) -> Bool {
+            app.store.save(numbers.merging(["updated": now() - 5, "config": canonical(codexDir)]) { $1 }, as: .codex)
+            app.checks[.codex] = Checks(started: Date() - 71, answered: Date() - 70)
+            app.checks[.claude] = Checks(started: Date(), answered: Date())
+            app.liveTick()
+            defer { waitFor("the live check of Codex to end") { !app.fetching.contains(.codex) } }
+            return app.fetching.contains(.codex)
+        }
+        check(!checked(after: windows(40, 98)), "a log that brings both windows puts off the check")
+        check(checked(after: ["session": ["used_percentage": 45.0, "resets_at": t0 + 3600]]),
+              "a log that brings the session alone, with no week to keep, doesn't put off the check that would bring it")
+        try? fm.removeItem(atPath: exe)
+    }
+    try? fm.removeItem(atPath: store.path(.codex))
+    for key in prefs.dictionaryRepresentation().keys where key.hasPrefix("doubted.") { prefs.removeObject(forKey: key) }
+
     // A sign-out followed by a clock correction can put an old session ahead of the new cutoff
     let rollback = now() - 180
     session("signed-out", 85, 85, observed: rollback + 160, started: rollback + 150)

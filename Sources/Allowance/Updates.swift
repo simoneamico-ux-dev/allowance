@@ -172,7 +172,8 @@ extension AppDelegate {
         guard eligible() else { return }
         if Date() >= nextResolve { resolve() }
         let now = Date()
-        refresh { (checks[$0] ?? Checks()).due(age: store.age($0, at: now), at: now) }
+        // A window the numbers lack was renewed by no file, so they can't put off the check that would bring it
+        refresh { (checks[$0] ?? Checks()).due(age: store.usage[$0]?.limits.count == 2 ? store.age($0, at: now) : .infinity, at: now) }
     }
 
     @objc func refreshAll() { refresh { _ in true } }
