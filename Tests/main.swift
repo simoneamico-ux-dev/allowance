@@ -663,6 +663,201 @@ func findingGroup() {
         app.reopened()
         check(searches == searched, "opening the app again with both tools known doesn't ask the shell")
     }
+
+    // Only Codex was found, and Claude is installed meanwhile in a folder of the PATH that didn't exist yet
+    MainActor.assumeIsolated {
+        let app = AppDelegate()
+        defer { tearDown(app) }
+        let folder = home + "/installed-later/bin", installed = folder + "/claude"
+        app.findTools = { done in
+            done(Tools(path: folder, claude: fm.isExecutableFile(atPath: installed) ? installed : nil, codex: localClaude, answered: true))
+        }
+        app.resolved(Tools(path: folder, codex: localClaude, answered: true))
+        check(app.toolsStream != nil, "while Claude is missing, the folders where it can appear are watched")
+        try! fm.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        fm.createFile(atPath: installed, contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755])
+        if waitFor("the tool installed in a folder of the PATH to be found", until: { app.tools?.claude == installed }) {
+            check(true, "a tool installed after the last search is found as soon as it appears, without opening the app again")
+        }
+        check(app.toolsStream == nil, "once both tools are found, nothing is watched any more")
+    }
+
+    // Of what changes in a watched folder, only what could be the missing tool asks the shell again
+    MainActor.assumeIsolated {
+        let app = AppDelegate()
+        defer { tearDown(app) }
+        // FSEvents reports the physical path
+        let folder = home + "/tools-now/bin", reported = canonical(home) + "/tools-now/bin"
+        try! fm.createDirectory(atPath: folder + "/inner", withIntermediateDirectories: true)
+        for name in ["claude-helper", "codex", "inner/claude"] {
+            fm.createFile(atPath: folder + "/" + name, contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755])
+        }
+        fm.createFile(atPath: folder + "/claude", contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o644])
+        var searches = 0
+        app.findTools = { searches += 1; $0(Tools(path: folder, codex: localClaude, answered: true)) }
+        app.resolved(Tools(path: folder, codex: localClaude, answered: true))
+        func asks(_ name: String) -> Bool {
+            searches = 0
+            app.toolsChanged([reported + "/" + name])
+            return searches > 0
+        }
+        check(!asks("claude-helper"), "a file of another name doesn't ask the shell")
+        check(!asks("codex"), "nor does one named after a tool already found")
+        check(!asks("inner/claude"), "nor one deeper in the folder, where the shell doesn't look")
+        check(!asks("claude"), "nor one that can't run yet, which a shell recreating it at every start would otherwise ask for again and again")
+        // Only this folder, so the tools installed on the Mac that runs the tests take no part
+        app.toolFolders = [reported]
+        searches = 0
+        app.toolsChanged([reported], rescan: true)
+        check(searches == 0, "changes macOS couldn't report one by one don't ask the shell while no tool that can run is in place")
+        try! fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder + "/claude")
+        check(asks("claude"), "once it can run, the shell is asked")
+        check(!asks("claude") && app.nextResolve <= Date().addingTimeInterval(60),
+              "and within 60 seconds of that search only the scheduled one comes forward, so a shell can't be asked over and over")
+        app.lastResolve = .distantPast
+        app.toolFolders = [reported]
+        searches = 0
+        app.toolsChanged([reported], rescan: true)
+        check(searches == 1, "changes macOS couldn't report one by one make it look in every place a tool could be")
+    }
+
+    // A later answer adds a folder to the PATH, and Claude is installed there
+    MainActor.assumeIsolated {
+        let app = AppDelegate()
+        defer { tearDown(app) }
+        let first = home + "/first-path/bin", added = home + "/added-path/bin", installed = added + "/claude"
+        app.findTools = { done in
+            done(Tools(path: "\(first):\(added)", claude: fm.isExecutableFile(atPath: installed) ? installed : nil, codex: localClaude, answered: true))
+        }
+        app.resolved(Tools(path: first, codex: localClaude, answered: true))
+        app.resolved(Tools(path: "\(first):\(added)", codex: localClaude, answered: true))
+        try! fm.createDirectory(atPath: added, withIntermediateDirectories: true)
+        fm.createFile(atPath: installed, contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755])
+        if waitFor("the tool installed in a folder the PATH gained to be found", until: { app.tools?.claude == installed }) {
+            check(true, "the watch follows the folders of the latest answer")
+        }
+    }
+
+    // Claude is installed while the shell is still answering, too late for that answer to see it
+    MainActor.assumeIsolated {
+        let app = AppDelegate()
+        defer { tearDown(app) }
+        let folder = home + "/during-search/bin"
+        try! fm.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        var answers: [(Tools) -> Void] = []
+        app.findTools = { answers.append($0) }
+        app.resolved(Tools(path: folder, codex: localClaude, answered: true))
+        app.resolve()
+        // Without the limit of one search a minute, which has its own test
+        app.lastResolve = .distantPast
+        fm.createFile(atPath: folder + "/claude", contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755])
+        // Long enough for the watch to report it while the search is still running
+        let reported = Date().addingTimeInterval(2)
+        while Date() < reported { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        check(answers.count == 1, "a tool that appears during a search doesn't start another one alongside it")
+        answers[0](Tools(path: folder, codex: localClaude, answered: true))
+        if waitFor("the tool that appeared during the search to be looked for again", until: { answers.count == 2 }) {
+            check(true, "it is looked for again once that search ends without it")
+        }
+    }
+
+    // A missing tool creates its configuration folder at its first start, wherever it was installed
+    MainActor.assumeIsolated {
+        let app = AppDelegate()
+        defer { tearDown(app); homes = Homes() }
+        let config = home + "/first-start/claude", existing = home + "/first-start/existing", codexConfig = home + "/first-start/codex"
+        try! fm.createDirectory(atPath: existing, withIntermediateDirectories: true)
+        var searches = 0
+        app.findTools = { searches += 1; $0(Tools(codex: localClaude, homes: Homes(claude: config, codex: codexConfig), answered: true)) }
+        app.resolved(Tools(codex: localClaude, homes: Homes(claude: existing, codex: codexConfig), answered: true))
+        check(!app.awaitedFolders.contains(existing),
+              "a configuration folder that exists already isn't watched, since a tool already running may write it all the time")
+        check(!app.awaitedFolders.contains(codexConfig), "nor is the folder of Codex once Codex is found")
+        app.resolved(Tools(codex: localClaude, homes: Homes(claude: config, codex: codexConfig), answered: true))
+        check(app.awaitedFolders == [config], "while Claude is missing, the folder it creates at its first start is watched until it exists")
+        // FSEvents reports the physical path
+        let reported = canonical(home) + "/first-start/claude"
+        app.toolsChanged([reported])
+        check(searches == 0, "a change that doesn't create that folder doesn't ask the shell")
+        try! fm.createDirectory(atPath: config, withIntermediateDirectories: true)
+        app.toolsChanged([reported + "/settings.json"])
+        check(searches == 1, "the folder appearing asks the shell")
+        check(app.awaitedFolders.isEmpty, "once it exists it leaves the watch, so a tool the shell doesn't find asks only once")
+    }
+
+    // Claude is installed in a folder the PATH gained after the last search, and starts for the first time
+    MainActor.assumeIsolated {
+        let app = AppDelegate()
+        defer { tearDown(app); homes = Homes() }
+        let config = home + "/started-later/config", installed = home + "/started-later/node/bin/claude"
+        try! fm.createDirectory(atPath: (installed as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        fm.createFile(atPath: installed, contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755])
+        app.findTools = { $0(Tools(claude: installed, codex: localClaude, homes: Homes(claude: config), answered: true)) }
+        app.resolved(Tools(codex: localClaude, homes: Homes(claude: config), answered: true))
+        try! fm.createDirectory(atPath: config + "/projects", withIntermediateDirectories: true)
+        if waitFor("the tool that started in a folder Allowance doesn't watch to be found", until: { app.tools?.claude == installed }) {
+            check(true, "a tool that starts for the first time is found even in a folder the PATH gained after the last search")
+        }
+    }
+
+    // Claude Code is found before its first start, which creates its folder
+    MainActor.assumeIsolated {
+        let app = AppDelegate()
+        defer { tearDown(app); homes = Homes() }
+        let config = home + "/found-early/config"
+        var searches = 0
+        app.findTools = { searches += 1; $0(Tools(claude: localClaude, codex: localClaude, homes: Homes(claude: config), answered: true)) }
+        app.resolved(Tools(claude: localClaude, codex: localClaude, homes: Homes(claude: config), answered: true))
+        check(app.awaitedFolders == [config], "the folder of Claude Code is awaited even once Claude Code is found, since its status line needs it")
+        try! fm.createDirectory(atPath: config, withIntermediateDirectories: true)
+        app.toolsChanged([canonical(home) + "/found-early/config"])
+        check(searches == 1, "when that folder appears the shell is asked again, since only a complete answer can add the status line")
+        check(app.toolsStream == nil, "with both tools found and that folder there, nothing is watched any more")
+    }
+
+    // Codex starts for the first time while the shell is still answering
+    MainActor.assumeIsolated {
+        let app = AppDelegate()
+        defer { tearDown(app); homes = Homes() }
+        let config = home + "/during-answer/codex"
+        var answers: [(Tools) -> Void] = []
+        app.findTools = { answers.append($0) }
+        app.resolved(Tools(claude: localClaude, homes: Homes(codex: config), answered: true))
+        app.resolve()
+        try! fm.createDirectory(atPath: config, withIntermediateDirectories: true)
+        answers[0](Tools(claude: localClaude, homes: Homes(codex: config), answered: true))
+        check(app.awaitedFolders.contains(config),
+              "a configuration folder created while the shell was answering stays awaited, since that answer couldn't see the tool")
+        if waitFor("the folder created during the search to bring the next one forward", until: { app.nextResolve <= Date().addingTimeInterval(60) }) {
+            check(true, "and the next search comes forward, so the tool is looked for again within a minute")
+        }
+    }
+
+    // A configuration folder behind a link the tool can't follow, which FSEvents would resolve to a folder that exists
+    MainActor.assumeIsolated {
+        let app = AppDelegate()
+        defer { tearDown(app); homes = Homes() }
+        let config = home + "/odd-link/codex"
+        try! fm.createDirectory(atPath: home + "/odd-link/dotfiles/codex", withIntermediateDirectories: true)
+        try! fm.createSymbolicLink(atPath: config, withDestinationPath: "missing/../dotfiles/codex")
+        var searches = 0
+        app.findTools = { searches += 1; $0(Tools(claude: localClaude, homes: Homes(codex: config), answered: true)) }
+        app.resolved(Tools(claude: localClaude, homes: Homes(codex: config), answered: true))
+        app.toolsChanged([])
+        check(searches == 0, "a configuration folder the tool can't reach isn't taken for one that appeared, so no search repeats")
+    }
+
+    let above = (home as NSString).deletingLastPathComponent, linked = home + "/linked-tools", dangling = home + "/dangling-tools"
+    try? fm.createDirectory(atPath: home + "/real-tools", withIntermediateDirectories: true)
+    try? fm.createSymbolicLink(atPath: linked, withDestinationPath: home + "/real-tools")
+    try? fm.createSymbolicLink(atPath: dangling, withDestinationPath: "later-tools/bin")
+    let watched = watchedToolFolders(path: "\(home)/bin/:\(home):\(above):/:\(linked)/bin:\(dangling)")
+    check(watched.isSuperset(of: [canonical(home) + "/bin", canonical(home) + "/.local/bin"]), "the folders of the PATH are watched, and the usual ones")
+    check(watched.contains(canonical(home) + "/real-tools/bin"),
+          "a folder still to come behind a symbolic link is watched where the link leads, since FSEvents can't follow the link to it")
+    check(watched.contains(canonical(home) + "/later-tools/bin"), "and so is a link that leads to a folder still to come")
+    check(watched.isDisjoint(with: [home, above, canonical(home), canonical(above), "/"]),
+          "the root, the home folder and a folder above it are not watched, since every change under them would be reported")
 }
 
 // MARK: - Running the tools

@@ -33,9 +33,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // A test replaces the search through the login shell, which would find the tools installed on this Mac
     var findTools: (@escaping (Tools) -> Void) -> Void = resolveTools
     var nextResolve = Date.distantFuture
+    var lastResolve = Date.distantPast
     // The launch removes the old snapshots, and the clock removes them again every day, since the app can stay open for weeks
     var pruned = Date()
     var stream: FSEventStreamRef?
+    var toolsStream: FSEventStreamRef?
+    var toolFolders: Set<String> = []
+    var awaitedFolders: Set<String> = []
+    var absentAtSearch: Set<String> = []
+    var toolsSince = FSEventStreamEventId(kFSEventStreamEventIdSinceNow)
     var following: Homes?
     // Goes up when the followed folders change, so a reading started before is dropped when it arrives
     var generation = 0

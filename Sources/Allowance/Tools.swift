@@ -114,6 +114,28 @@ let shellProbe = #"printf '\n@path='; /usr/bin/printenv PATH; echo; printf '@cla
 // `~/.claude/local` is the folder where the local installer of Claude Code puts the binary
 var usualToolFolders: [String] { [home + "/.claude/local", home + "/.local/bin", home + "/.npm-global/bin", "/opt/homebrew/bin", "/usr/local/bin"] }
 
+// FSEvents can't follow a symbolic link to a folder that doesn't exist yet, so such a folder is named from the
+// nearest one that exists, and a dangling link is followed here, up to 8 links in a row, since links can loop.
+func physicalFolder(_ folder: String, links: Int = 0) -> String {
+    if let found = physical(folder) { return found }
+    let parent = (folder as NSString).deletingLastPathComponent
+    if links < 8, let target = try? FileManager.default.destinationOfSymbolicLink(atPath: folder) {
+        return physicalFolder(tidy(target.hasPrefix("/") ? target : physicalFolder(parent, links: links) + "/" + target), links: links + 1)
+    }
+    return parent == folder ? folder : (physicalFolder(parent, links: links) as NSString).appendingPathComponent((folder as NSString).lastPathComponent)
+}
+
+// Not the root, the home folder or one above it, since every change under them would be reported
+func watchable(_ folder: String) -> String? {
+    let found = physicalFolder(tidy(folder))
+    return found == "/" || (canonical(home) + "/").hasPrefix(found + "/") ? nil : found
+}
+
+// Where a new tool can appear
+func watchedToolFolders(path: String) -> Set<String> {
+    Set((path.split(separator: ":").map(String.init) + usualToolFolders).compactMap(watchable))
+}
+
 /*
  * A tool the shell didn't find is looked for in the usual folders. Found
  * there, it may need what else they hold, such as Node for an npm wrapper,

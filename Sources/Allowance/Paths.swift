@@ -34,7 +34,8 @@ func tidy(_ path: String) -> String { URL(fileURLWithPath: path).standardized.pa
 var claudeHome: String { homes.claude.map(tidy) ?? home + "/.claude" }
 var claudeConfig: String { homes.claude.map { tidy($0) + "/.claude.json" } ?? home + "/.claude.json" }
 var claudeSettings: String { claudeHome + "/settings.json" }
-var codexDir: String { (homes.codex.map(tidy) ?? home + "/.codex") + "/sessions" }
+var codexHome: String { homes.codex.map(tidy) ?? home + "/.codex" }
+var codexDir: String { codexHome + "/sessions" }
 
 // The path with every symbolic link resolved; nil when it leads nowhere
 func physical(_ path: String) -> String? {

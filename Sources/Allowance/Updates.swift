@@ -19,6 +19,9 @@ extension AppDelegate {
     func resolve() {
         guard !resolving, !update.ended else { return }
         resolving = true
+        lastResolve = Date()
+        toolsSince = FSEventsGetCurrentEventId()
+        absentAtSearch = Set([claudeHome, codexHome].filter { !FileManager.default.fileExists(atPath: $0) })
         findTools { found in
             MainActor.assumeIsolated {
                 self.resolving = false
@@ -43,6 +46,7 @@ extension AppDelegate {
         let ask = tools == nil || following != found.homes
         tools = found
         follow(found.homes)
+        watchTools()
         if ask && eligible() { refreshAll() }
     }
 
@@ -248,16 +252,12 @@ extension AppDelegate {
     }
 
     func stopWatching() {
-        if let old = stream {
-            FSEventStreamStop(old)
-            FSEventStreamInvalidate(old)
-            FSEventStreamRelease(old)
-            stream = nil
-        }
+        stopStream(&stream)
+        stopStream(&toolsStream)
     }
 
     func watch() {
-        stopWatching()
+        stopStream(&stream)
         try? FileManager.default.createDirectory(atPath: claudeSessionsDir, withIntermediateDirectories: true)
         var ctx = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
                                        retain: nil, release: nil, copyDescription: nil)
@@ -279,6 +279,73 @@ extension AppDelegate {
         stream = s
     }
 
+    /*
+     * While Claude Code or Codex is missing, macOS reports the changes in the
+     * folders where a new tool can appear, so one installed later is found as
+     * soon as it appears rather than at the next search. A tool also creates
+     * its configuration folder at its first start, wherever it was installed,
+     * even in a folder the PATH gained after the last search, so that folder
+     * is watched while it doesn't exist; Claude Code's even after Claude Code
+     * is found, since its status line can be added only once the folder is
+     * there. An existing folder isn't watched, because a tool the shell
+     * doesn't find, such as one hidden by an alias, may write it all the
+     * time. Allowance wakes only when one of those folders changes. Each watch
+     * starts from the moment the last search began, and a folder missing then
+     * still counts as awaited, so the watch also brings what changed while the
+     * shell was answering.
+     */
+    func watchTools() {
+        stopStream(&toolsStream)
+        guard let tools else { return }
+        let folders = tools.claude == nil || tools.codex == nil ? watchedToolFolders(path: tools.path) : []
+        let wanted = [claudeHome] + (tools.codex == nil ? [codexHome] : [])
+        let awaited = Set(wanted.filter { absentAtSearch.contains($0) || !FileManager.default.fileExists(atPath: $0) })
+        // FSEvents takes physical paths, while whether a folder exists is asked of the path the tool uses
+        let watched = folders.union(awaited.compactMap(watchable))
+        // Given no folder, FSEvents creates no stream and writes an error to the system log
+        guard !watched.isEmpty else { return }
+        var ctx = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
+                                       retain: nil, release: nil, copyDescription: nil)
+        let callback: FSEventStreamCallback = { _, info, count, paths, flags, _ in
+            let me = Unmanaged<AppDelegate>.fromOpaque(info!).takeUnretainedValue()
+            let list = unsafeBitCast(paths, to: NSArray.self) as? [String] ?? []
+            let rescan = (0..<count).contains { flags[$0] & UInt32(kFSEventStreamEventFlagMustScanSubDirs) != 0 }
+            MainActor.assumeIsolated { me.toolsChanged(list, rescan: rescan) }
+        }
+        let flags = kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagFileEvents
+        guard let s = FSEventStreamCreate(nil, callback, &ctx, Array(watched) as CFArray, toolsSince, 1,
+                                          FSEventStreamCreateFlags(flags)) else { return }
+        FSEventStreamSetDispatchQueue(s, .main)
+        guard FSEventStreamStart(s) else { FSEventStreamInvalidate(s); FSEventStreamRelease(s); return }
+        toolsStream = s
+        toolFolders = folders
+        awaitedFolders = awaited
+    }
+
+    /*
+     * Only a file that can already run, named after a missing tool and placed
+     * directly in one of those folders, where the shell looks for it, is worth
+     * asking the shell again, as is a configuration folder that now exists;
+     * when macOS can't report the changes one by one, every such place is
+     * looked at. A shell that recreates at every start a tool it then hides
+     * would be asked again after every answer, so within 60 seconds of the
+     * last search the scheduled one is brought forward instead.
+     */
+    func toolsChanged(_ paths: [String], rescan: Bool = false) {
+        let missing = [("claude", tools?.claude), ("codex", tools?.codex)].filter { $0.1 == nil }.map(\.0)
+        let places = rescan ? toolFolders.flatMap { folder in missing.map { folder + "/" + $0 } } : paths
+        let appeared = places.contains { path in
+            let file = path as NSString
+            return missing.contains(file.lastPathComponent) && toolFolders.contains(file.deletingLastPathComponent) && toolPath(path) != nil
+        }
+        guard appeared || awaitedFolders.contains(where: { FileManager.default.fileExists(atPath: $0) }) else { return }
+        if (0..<60).contains(Date().timeIntervalSince(lastResolve)) {
+            nextResolve = min(nextResolve, lastResolve.addingTimeInterval(60))
+        } else {
+            resolve()
+        }
+    }
+
     func changed(_ paths: [String], rescan: Bool) {
         // FSEvents reports physical paths, so a snapshots folder reached through a symbolic link is compared by its physical path
         let sessions = canonical(claudeSessionsDir)
@@ -294,4 +361,12 @@ extension AppDelegate {
         if !logs.isEmpty { readCodex { logs.compactMap { file in codexLimits(in: file).map { (file, $0) } } } }
         render()
     }
+}
+
+func stopStream(_ watched: inout FSEventStreamRef?) {
+    guard let old = watched else { return }
+    FSEventStreamStop(old)
+    FSEventStreamInvalidate(old)
+    FSEventStreamRelease(old)
+    watched = nil
 }
