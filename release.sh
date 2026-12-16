@@ -76,6 +76,11 @@ if ! $dry; then
   passed=$(gh run list --repo simoneamico-ux-dev/allowance --workflow tests.yml --commit "$commit" --status success --json databaseId --jq length) \
     || { echo "GitHub could not be asked whether the tests passed on $commit."; exit 1; }
   [ "$passed" -gt 0 ] || { echo "The tests have not passed on GitHub for $commit: push it, then gh workflow run tests.yml."; exit 1; }
+  # A tag of this version that already exists gives the release its source, whatever the target, so it must be this commit
+  tags=$(git -C "$root" ls-remote origin "refs/tags/v$version" "refs/tags/v$version^{}") \
+    || { echo "GitHub could not be asked whether the tag v$version exists."; exit 1; }
+  tagged=$(printf '%s\n' "$tags" | awk -v ref="refs/tags/v$version" '$2 == (ref "^{}") { peeled = $1 } $2 == ref { plain = $1 } END { print (peeled != "" ? peeled : plain) }')
+  [ -z "$tagged" ] || [ "$tagged" = "$commit" ] || { echo "The tag v$version already points at $tagged, not at $commit."; exit 1; }
   # The tests and the build run on an export of that commit, so a file saved in the working folder meanwhile can't end up signed
   src="$work/source"
   mkdir "$src"
@@ -154,4 +159,4 @@ syspolicy_check distribution "$app"
 
 echo "Ready in $out: Allowance.dmg and build.txt."
 echo "Before publishing, open the image on this Mac and on the Intel Mac, and update a copy of the previous version."
-echo "Then: gh release create v$version --draft --title \"Allowance $version\" \"$image\" \"$out/build.txt\""
+echo "Then: gh release create v$version --draft --target $commit --title \"Allowance $version\" \"$image\" \"$out/build.txt\""
