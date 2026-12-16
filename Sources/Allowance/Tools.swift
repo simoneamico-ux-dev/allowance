@@ -41,6 +41,15 @@ func toolPath<S: StringProtocol>(_ answer: S) -> String? {
     return value.hasPrefix("/") && FileManager.default.isExecutableFile(atPath: value) ? value : nil
 }
 
+// The folder set inside the alias itself, which the shell doesn't export, so the probe can't tell which configuration is in use
+func setsOwnHome<S: StringProtocol>(_ answer: S, _ variable: String) -> Bool {
+    let value = answer.trimmingCharacters(in: .whitespaces)
+    guard value.hasPrefix("alias "), let eq = value.firstIndex(of: "=") else { return false }
+    return value[value.index(after: eq)...].split(whereSeparator: { $0.isWhitespace || $0 == ";" }).contains {
+        $0.drop { $0 == "'" || $0 == "\"" }.hasPrefix(variable + "=")
+    }
+}
+
 // The npm package starts Node only to launch the native binary inside it, and calling that binary directly "costs" half as much
 func nativeCodex(for wrapper: String) -> String? {
     let real = canonical(wrapper)
@@ -68,6 +77,8 @@ func toolsFromShell(_ output: String, status: Int32? = 0) -> Tools {
     tools.claude = answers["@claude"].flatMap { toolPath($0) }
     tools.codex = answers["@codex"].flatMap { toolPath($0) }
     tools.homes = Homes(claude: folder("@claudehome"), codex: folder("@codexhome"))
+    if answers["@claude"].map({ setsOwnHome($0, "CLAUDE_CONFIG_DIR") }) == true { tools.homes.unclear.insert(.claude) }
+    if answers["@codex"].map({ setsOwnHome($0, "CODEX_HOME") }) == true { tools.homes.unclear.insert(.codex) }
     // If the shell is cut off when the time limit runs out, the folders stay unknown, and unknown doesn't mean default.
     // So the answer is valid only if it reaches its last line (`@end=`), which the shell writes after every value.
     tools.answered = status != nil && ended && answers.count == names.count
@@ -76,13 +87,15 @@ func toolsFromShell(_ output: String, status: Int32? = 0) -> Tools {
 
 func savedHomes() -> Homes? {
     guard prefs.bool(forKey: "homesKnown") else { return nil }
-    return Homes(claude: prefs.string(forKey: "claudeHome"), codex: prefs.string(forKey: "codexHome"))
+    let unclear = Set((prefs.stringArray(forKey: "unclearHomes") ?? []).compactMap(Service.init(rawValue:)))
+    return Homes(claude: prefs.string(forKey: "claudeHome"), codex: prefs.string(forKey: "codexHome"), unclear: unclear)
 }
 
 func saveHomes(_ homes: Homes) {
     prefs.set(true, forKey: "homesKnown")
     prefs.set(homes.claude, forKey: "claudeHome")
     prefs.set(homes.codex, forKey: "codexHome")
+    prefs.set(homes.unclear.map(\.rawValue).sorted(), forKey: "unclearHomes")
 }
 
 /*

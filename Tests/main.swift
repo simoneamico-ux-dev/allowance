@@ -533,6 +533,13 @@ func accountGroup() {
     } else {
         check(false, "the live check runs claude and reads its reply")
     }
+    // `claude` is an alias that sets its own configuration folder, which only the alias knows
+    try? fm.removeItem(atPath: cacheDir + "/called")
+    var unclear: Live?
+    fetchClaudeLive(Tools(claude: fakeClaude, homes: Homes(unclear: [.claude]))) { unclear = $0 }
+    waitFor("the live check of Claude to answer") { unclear != nil }
+    if case .noLimits(nil)? = unclear { check(true, "") } else { check(false, "Claude hides when the configuration in use is unknown, rather than show the account of the default one") }
+    check(!fm.fileExists(atPath: cacheDir + "/called"), "and the default configuration is never asked for its numbers")
     try? fm.removeItem(atPath: claudeConfig)
     check(claudeAccount() == (true, nil), "no configuration at all means signed out")
 }
@@ -568,6 +575,15 @@ func findingGroup() {
     check(savedHomes() == nil, "no folders are known before a complete answer")
     saveHomes(Homes(claude: "/x/work/", codex: nil))
     check(savedHomes() == Homes(claude: "/x/work/", codex: nil), "the folders of a complete answer are kept for the next start")
+    let ownFolders = toolsFromShell("@path=/usr/bin\n@claude=alias claude='CLAUDE_CONFIG_DIR=~/.claude-work claude'\n"
+                                    + "@codex=alias codex='env CODEX_HOME=/x/work codex'\n@claudehome=\n@codexhome=\n@end=\n")
+    check(ownFolders.answered && ownFolders.homes.unclear == [.claude, .codex],
+          "an alias that sets the configuration folder itself, directly or through env, leaves the configuration in use unknown")
+    let otherAliases = toolsFromShell("@path=/usr/bin\n@claude=alias claude='CODEX_HOME=/x claude --model opus'\n"
+                                      + "@codex=alias codex='MY_CODEX_HOME=/x codex'\n@claudehome=\n@codexhome=\n@end=\n")
+    check(otherAliases.homes.unclear.isEmpty, "an alias that sets another variable, even one with a similar name, keeps the folder the shell exports")
+    saveHomes(Homes(unclear: [.claude]))
+    check(savedHomes() == Homes(unclear: [.claude]), "a configuration in use that is unknown stays so at the next start, before the shell answers again")
     saveHomes(Homes())
     check(savedHomes() == Homes(), "back to the default folders, nothing stale remains")
     let npmPackage = home + "/npm/lib/node_modules/@openai/codex"
@@ -878,6 +894,25 @@ func codexGroup() {
     readOnce.read(Data((#"{"id":1,"result":{"n":2}}"# + "\n" + #"{"id":2,"result":{}}"# + "\n").utf8))
     check(readOnce.found[2] != nil, "the line after one already read is read")
     expect((readOnce.found[1]?["result"] as? [String: Any])?["n"] as? Int, 1, "a line already read is not parsed again")
+
+    // `codex` is an alias that sets its own configuration folder, which only the alias knows
+    let asked = home + "/codex-asked"
+    let defaultCodex = fakeCodex("codex-default", #"""
+    : > '\#(asked)'
+    read -r line
+    printf '{"id":1,"result":{}}\n'
+    read -r line; read -r line; read -r line
+    printf '{"id":2,"result":{"account":{"type":"chatgpt"},"userId":"default"}}\n'
+    printf '{"id":3,"result":{"rateLimits":{"primary":{"usedPercent":12,"windowDurationMins":300,"resetsAt":%s}}}}\n' "$(($(date +%s) + 3600))"
+    read -r line
+    """#)
+    if case let .limits(_, account)? = askCodex(defaultCodex).live { check(account == "default", "the default configuration has an account with numbers") } else { check(false, "the default configuration answers") }
+    try? fm.removeItem(atPath: asked)
+    var unclear: Live?
+    fetchCodexLive(Tools(codex: defaultCodex, homes: Homes(unclear: [.codex]))) { unclear = $0 }
+    waitFor("the live check of Codex to answer", within: 30) { unclear != nil }
+    if case .noLimits(nil)? = unclear { check(true, "") } else { check(false, "Codex hides when the configuration in use is unknown, rather than show the account of the default one") }
+    check(!fm.fileExists(atPath: asked), "and the default configuration is never asked for its numbers")
 }
 
 // MARK: - Codex session files
@@ -1175,6 +1210,15 @@ func settingsGroup() {
     check(statusCommand() == quoted && (readJSON(claudeSettings)?["model"] as? String) == "opus", "an earlier copy of the app: path updated")
     unlinkStatusLine()
     check(statusCommand() == nil && (readJSON(claudeSettings)?["model"] as? String) == "opus", "uninstall with the status line as the first key")
+
+    // `claude` is an alias that sets its own configuration folder, so the default one may not be in use
+    homes = Homes(unclear: [.claude])
+    write(original); fresh(); linkStatusLine(script)
+    check(settings() == original, "a configuration that may not be the one in use never gets the status line")
+    write("{\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"command\": \"/Users/x/Desktop/Allowance.app/Contents/Resources/statusline.sh\"\n  }\n}\n")
+    fresh(); linkStatusLine(script)
+    check(statusCommand() == quoted, "a status line of Allowance already there still follows the app, so it never leads to a script that's gone")
+    homes = Homes()
 
     let spaced = "/Users/x/My Apps/Allowance.app/Contents/Resources/statusline.sh"
     write("{}"); fresh(); linkStatusLine(spaced)

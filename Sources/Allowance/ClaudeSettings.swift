@@ -114,6 +114,8 @@ func linkStatusLine(_ script: String) {
             if onlyChange(new, expected: expected) { text = new; break }
         }
     } else {
+        // Nothing is added to a configuration that may not be the one in use (see `Homes.unclear`)
+        guard !homes.unclear.contains(.claude) else { return }
         // The user removed it after Allowance had added it here, or to the file this link leads to, and their choice wins
         let linked = linkedSettings()
         guard !linked.contains(path), !linked.contains(settingsTarget(path) ?? path), let end = settings.text.lastIndex(of: "}") else { return }

@@ -89,6 +89,8 @@ struct ReplyReader {
 }
 
 func fetchCodexLive(_ tools: Tools, _ done: @escaping (Live) -> Void) {
+    // Nothing of the default configuration is read while the one in use is unknown (see `Homes.unclear`)
+    guard !tools.homes.unclear.contains(.codex) else { done(.noLimits(account: nil)); return }
     guard let exe = tools.codex else { done(.failed); return }
     let run = ToolRun(exe, ["app-server"], environment: tools.environment, interactive: true) { data, _ in
         let r = replies(in: data)

@@ -25,6 +25,9 @@ let maxToolOutput = 4_000_000
 struct Homes: Equatable {
     var claude: String?
     var codex: String?
+    // The tools an alias sends to a folder it sets itself. The default configuration may then belong to another
+    // account, so their service hides and Claude Code gets no status line.
+    var unclear: Set<Service> = []
 }
 var homes = Homes()
 func tidy(_ path: String) -> String { URL(fileURLWithPath: path).standardized.path }

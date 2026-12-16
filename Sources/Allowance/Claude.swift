@@ -87,6 +87,8 @@ func claudeAccount() -> (readable: Bool, id: String?) {
 }
 
 func fetchClaudeLive(_ tools: Tools, _ done: @escaping (Live) -> Void) {
+    // Nothing of the default configuration is read while the one in use is unknown (see `Homes.unclear`)
+    guard !tools.homes.unclear.contains(.claude) else { done(.noLimits(account: nil)); return }
     let account = claudeAccount()
     guard account.readable else { done(.failed); return }
     guard let id = account.id else { done(.noLimits(account: nil)); return }
