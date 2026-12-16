@@ -190,6 +190,28 @@ func usageGroup() {
     check(claudeLiveAllowed(now: heldSince.addingTimeInterval(aWeek)), "kept in memory, the switch lets go once the week is over")
     try! fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cacheDir)
     claudeLiveOffInMemory = nil
+
+    // Replies that can't show whether `/usage` stayed local, as a request to the model cut off at the time limit would be
+    claudeUnsure = ClaudeUnsure()
+    let start = ContinuousClock.now, hour = Duration.seconds(3600), week = Duration.seconds(7 * 86400), minute = Duration.seconds(60)
+    func unsure(at instant: ContinuousClock.Instant) { _ = claudeLive(from: Data(#"{"type":"resu"#.utf8), status: nil, account: "A", at: instant) }
+    unsure(at: start)
+    check(claudeLiveAllowed(steady: start), "one reply cut off at the time limit doesn't pause the live check, since the network may be to blame")
+    unsure(at: start)
+    check(!claudeLiveAllowed(steady: start + hour - minute), "a second one in a row pauses the live check")
+    check(claudeLiveAllowed(steady: start + hour), "for an hour, and no longer")
+    _ = claudeLive(from: claudeReply(["num_turns": NSNull()]), status: 0, account: "A", at: start + hour)
+    check(!claudeLiveAllowed(steady: start + hour * 3 - minute) && claudeLiveAllowed(steady: start + hour * 3),
+          "each one after that doubles the pause, a reply without num_turns included")
+    for _ in 0..<10 { unsure(at: start) }
+    check(!claudeLiveAllowed(steady: start + week - minute) && claudeLiveAllowed(steady: start + week), "the pause grows up to a week, and no longer")
+    _ = claudeLive(from: claudeReply([:]), status: 0, account: "A", at: start + week)
+    unsure(at: start + week)
+    check(claudeLiveAllowed(steady: start + week), "a reply that shows the command ran locally starts the count again")
+    unsure(at: start + week)
+    check(!claudeLiveAllowed(steady: start + week + hour - minute) && claudeLiveAllowed(steady: start + week + hour),
+          "and the pause again from an hour")
+    claudeUnsure = ClaudeUnsure()
 }
 
 // MARK: - Numbers and words

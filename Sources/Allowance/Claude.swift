@@ -110,7 +110,7 @@ func fetchClaudeLive(_ tools: Tools, _ done: @escaping (Live) -> Void) {
 }
 
 // Whatever goes wrong, the account read from the configuration is still news, and an account switch is noticed even without numbers
-func claudeLive(from data: Data, status: Int32?, account: String) -> Live {
+func claudeLive(from data: Data, status: Int32?, account: String, at steady: ContinuousClock.Instant = .now) -> Live {
     let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     // `/usage` is a local command: if an answer, even a failed one, shows model turns (`num_turns`), the requests stop
     // for a week, because every turn uses up the very limits being measured.
@@ -119,8 +119,9 @@ func claudeLive(from data: Data, status: Int32?, account: String) -> Live {
         if !FileManager.default.createFile(atPath: claudeLiveOff, contents: nil) { claudeLiveOffInMemory = Date() }
         return .accountOnly(account)
     }
-    guard status == 0, let obj, obj["is_error"] as? Bool == false, let text = obj["result"] as? String,
-          (obj["num_turns"] as? NSNumber)?.intValue == 0 else { return .accountOnly(account) }
+    let local = (obj?["num_turns"] as? NSNumber)?.intValue == 0
+    if local { claudeUnsure = ClaudeUnsure() } else { claudeUnsure.note(at: steady) }
+    guard status == 0, let obj, obj["is_error"] as? Bool == false, let text = obj["result"] as? String, local else { return .accountOnly(account) }
     // Unrecognized text leaves the numbers as they are, and an expired plan shows itself when its windows end
     guard let limits = parseClaudeUsage(text) else { return .accountOnly(account) }
     return .limits(limits, account: account)
@@ -129,8 +130,30 @@ func claudeLive(from data: Data, status: Int32?, account: String) -> Live {
 // Used only when the switch couldn't be written to disk, so a full or locked disk doesn't turn it into a new attempt at every check
 var claudeLiveOffInMemory: Date?
 
+/*
+ * A reply cut off at the time limit, or one without `num_turns`, can't show
+ * whether `/usage` stayed local, and a request to the model that runs long
+ * would end exactly that way. So after two in a row the live check pauses
+ * for an hour, each one after that doubles the pause up to the week of a
+ * request that reached the model, and a reply that shows the command ran
+ * locally starts the count again. The pause is measured with
+ * `ContinuousClock`, which doesn't move with the clock of the Mac.
+ */
+struct ClaudeUnsure {
+    var inARow = 0, pause = Duration.zero, until: ContinuousClock.Instant?
+
+    mutating func note(at now: ContinuousClock.Instant) {
+        inARow += 1
+        guard inARow >= 2 else { return }
+        pause = pause == .zero ? .seconds(3600) : min(pause * 2, .seconds(7 * 86400))
+        until = now + pause
+    }
+}
+var claudeUnsure = ClaudeUnsure()
+
 // A fixed Claude Code gets the live check back at the cost of at most one attempt a week, and a clock moved back ends the wait
-func claudeLiveAllowed(now: Date = Date()) -> Bool {
+func claudeLiveAllowed(now: Date = Date(), steady: ContinuousClock.Instant = .now) -> Bool {
+    if let until = claudeUnsure.until, steady < until { return false }
     if let set = claudeLiveOffInMemory, (0..<7 * 86400).contains(now.timeIntervalSince(set)) { return false }
     guard let set = (try? FileManager.default.attributesOfItem(atPath: claudeLiveOff))?[.modificationDate] as? Date else { return true }
     if (0..<7 * 86400).contains(now.timeIntervalSince(set)) { return false }
