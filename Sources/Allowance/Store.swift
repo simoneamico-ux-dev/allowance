@@ -36,11 +36,20 @@ final class Store {
         return Usage(json)
     }
 
+    func age(_ service: Service, at now: Date = Date()) -> TimeInterval { age(of: usage[service]?.updated(at: now), at: now) }
+
     // A clock moved back can leave readings dated in the future, which are treated as old and not as recent
-    func age(_ service: Service, at now: Date = Date()) -> TimeInterval {
-        guard let t = usage[service]?.updated(at: now) else { return .infinity }
-        let a = now.timeIntervalSince(t)
+    func age(of reading: Date?, at now: Date = Date()) -> TimeInterval {
+        guard let reading else { return .infinity }
+        let a = now.timeIntervalSince(reading)
         return a < -300 ? .infinity : a
+    }
+
+    // A doubt reaches the newest window past `staleAfter`, so each number already old keeps its dashes until it's
+    // replaced. With no window that old the date is the oldest one, which a check must renew to confirm them all.
+    func doubtful(_ service: Service, at now: Date = Date()) -> Date? {
+        let dates = usage[service]?.limits.filter { !$0.expired(at: now) }.compactMap(\.observed) ?? []
+        return dates.filter { now.timeIntervalSince($0) > staleAfter }.max() ?? usage[service]?.updated(at: now)
     }
 
     func visibleServices(at now: Date = Date()) -> [Service] { Service.allCases.filter { usage[$0]?.visible(at: now) ?? false } }

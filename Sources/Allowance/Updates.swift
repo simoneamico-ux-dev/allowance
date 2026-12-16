@@ -123,7 +123,7 @@ extension AppDelegate {
             // While the Mac was asleep, the very moment the numbers grew old may have been missed
             let now = Date()
             for s in Service.allCases where returning && store.age(s, at: now) > staleAfter {
-                checks[s, default: Checks()].doubt(store.usage[s]?.updated(at: now))
+                checks[s, default: Checks()].doubt(store.doubtful(s, at: now))
             }
             if eligible() { refreshAll() }
             updateTick()
@@ -145,7 +145,7 @@ extension AppDelegate {
     func current(_ service: Service, at now: Date) -> Bool {
         let reading = store.usage[service]?.updated(at: now)
         let current = (checks[service] ?? Checks()).current(reading: reading, age: store.age(service, at: now), offline: unchecked(service))
-        if !current { checks[service, default: Checks()].doubt(reading, at: now) }
+        if !current { checks[service, default: Checks()].doubt(store.doubtful(service, at: now), at: now) }
         return current
     }
 
@@ -200,8 +200,8 @@ extension AppDelegate {
         fetching.remove(service)
         guard self.generation == generation else { return }
         let settled = store.apply(live, to: service)
-        let usage = store.usage[service], now = Date()
-        checks[service, default: Checks()].finish(settled: settled, reading: usage?.updated(at: now), age: store.age(service, at: now), at: now)
+        let now = Date(), reading = store.doubtful(service, at: now)
+        checks[service, default: Checks()].finish(settled: settled, reading: reading, age: store.age(of: reading, at: now), at: now)
         checked(service)
         render()
     }

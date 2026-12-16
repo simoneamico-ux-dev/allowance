@@ -2055,6 +2055,49 @@ func checksGroup() {
     try! fm.removeItem(atPath: store.path(.claude))
     for key in prefs.dictionaryRepresentation().keys where key.hasPrefix("doubted.") { prefs.removeObject(forKey: key) }
 
+    // Codex numbers three and four minutes old, then a log that brings the week alone
+    MainActor.assumeIsolated {
+        let app = AppDelegate()
+        defer { tearDown(app) }
+        app.checking = []
+        let log = codexLog("week-only.jsonl")
+        // The session as old as the record, the week kept from an earlier reading with its own date
+        func numbers(session: Double, week: Double) {
+            writeJSON(["session": ["used_percentage": 20.0, "resets_at": t0 + 3600],
+                       "weekly": ["used_percentage": 60.0, "resets_at": t0 + 86400, "observed": now() - week],
+                       "updated": now() - session, "observed": now() - session], to: app.store.path(.codex))
+            app.store.load()
+            app.checks[.codex] = Checks()
+        }
+        // The dashes before the new week, and those after it
+        func newWeek() -> (String, String) {
+            let before = app.lastDrawn
+            app.store.storeCodex(["weekly": ["used_percentage": 61.0, "resets_at": t0 + 86400], "updated": now()], from: log)
+            app.render()
+            return (before, app.lastDrawn)
+        }
+        numbers(session: 180, week: 240)
+        app.checks[.codex]?.start(at: Date())
+        app.received(.failed, for: .codex, generation: app.generation)
+        check(newWeek() == (dashed(.codex), dashed(.codex)), "after a failed check, a newer week alone doesn't end the dashes of an old session")
+        numbers(session: 180, week: 240)
+        app.networkUp = false
+        app.networkChanged(true)
+        check(newWeek() == (dashed(.codex), dashed(.codex)), "nor does it once the connection comes back")
+        numbers(session: 180, week: 240)
+        app.networkUp = false
+        app.render()
+        app.networkUp = true
+        check(newWeek() == (dashed(.codex), dashed(.codex)), "nor after dashes drawn while offline")
+        numbers(session: 60, week: 240)
+        app.checks[.codex]?.start(at: Date())
+        app.received(.failed, for: .codex, generation: app.generation)
+        check(newWeek() == (dashed(.codex), showing(.codex, 20, 61)), "a session still recent when the check failed comes back with the newer week")
+        try? fm.removeItem(atPath: log)
+    }
+    try? fm.removeItem(atPath: store.path(.codex))
+    for key in prefs.dictionaryRepresentation().keys where key.hasPrefix("doubted.") { prefs.removeObject(forKey: key) }
+
     // A sign-out followed by a clock correction can put an old session ahead of the new cutoff
     let rollback = now() - 180
     session("signed-out", 85, 85, observed: rollback + 160, started: rollback + 150)
