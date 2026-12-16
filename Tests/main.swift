@@ -241,6 +241,20 @@ func numbersGroup() {
     check(oneExpired.visible(at: Date()) && pct(oneExpired.session) == "0%" && pct(oneExpired.weekly) == "30%",
           "an expired window reads 0% while the other keeps its value")
     check(!bothExpired.visible(at: Date()), "with every window expired the service hides")
+    // A session that hadn't started has no reset, and here the week has already reset
+    let unstarted = Usage(["session": ["used_percentage": 0], "weekly": ["used_percentage": 30, "resets_at": t0 - 10], "updated": t0 - 5 * 3600])
+    check(unstarted.visible(at: at.addingTimeInterval(-1)) && !unstarted.visible(at: at),
+          "a session that hadn't started counts until five hours have passed since the reading, and no longer")
+    let unstartedWeek = Usage(["weekly": ["used_percentage": 0], "updated": t0 - 7 * 86400])
+    check(unstartedWeek.visible(at: at.addingTimeInterval(-1)) && !unstartedWeek.visible(at: at),
+          "a week that hadn't started counts until seven days have passed since the reading, and no longer")
+    let liveStore = Store()
+    try? fm.createDirectory(atPath: cacheDir, withIntermediateDirectories: true)
+    writeJSON(["session": ["used_percentage": 0], "updated": t0 - 5 * 3600 + 60, "observed": t0 - 5 * 3600 + 60], to: liveStore.path(.claude))
+    liveStore.reloadClaude()
+    check(liveStore.usage[.claude]?.visible(at: at) == true && liveStore.usage[.claude]?.visible(at: at.addingTimeInterval(60)) == false,
+          "a Claude session that hadn't started counts for five hours from the answer that reported it")
+    try? fm.removeItem(atPath: liveStore.path(.claude))
     let weekMissing = Usage(["session": ["used_percentage": 0, "resets_at": t0 + 3600]])
     check(weekMissing.visible(at: Date()) && pct(weekMissing.session) == "0%" && pct(weekMissing.weekly) == "–", "a zero reads 0%, a missing window reads as a dash")
     check(Checks().current(reading: nil, age: 3600, offline: false) && Checks().current(reading: nil, age: .infinity, offline: false),
@@ -346,6 +360,8 @@ func viewGroup() {
     check(wake(soon, neutral: 60, checking: 30, watched: [.claude]) == 30 && wake(soon, neutral: 60) == 60,
           "the end of the start or of the neutral minute wakes the item when it comes first")
     check(wake([.claude: bothExpired], neutral: -5, checking: -1, watched: [.claude]) == nil, "nothing in the past wakes the item")
+    check(wake([.claude: Usage(["session": ["used_percentage": 0], "updated": t0 - 5 * 3600 + 900])]) == 900,
+          "the item wakes when a window that hadn't started reaches its length")
     let longStale = [Service.codex: Usage(["session": ["used_percentage": 3, "resets_at": t0 + 7200], "updated": t0 - 200])]
     check(wake(longStale, dashed: [.codex]) == 40 && wake(longStale) == 7200,
           "a reading shown as dashes wakes the item at the next minute of its age, so VoiceOver hears it grow")
@@ -736,6 +752,8 @@ func codexGroup() {
     if case .failed = parseLive([2: reply(2, ["user": "renamed field"])]) { check(true, "") } else { check(false, "a missing account field is a format change") }
     if case .failed = parseLive([2: ["id": 2, "error": ["message": "offline"]]]) { check(true, "") } else { check(false, "a Codex error is temporary") }
     check(window(299) == "session" && window(10079) == "weekly" && window(1440) == nil && window(0) == nil, "windows a few minutes off still count, a daily one does not")
+    check(window(315) == "session" && window(316) == nil && window(10584) == "weekly" && window(10585) == nil,
+          "a window may be off by 5% at most")
     let daily: [String: Any] = ["primary": ["usedPercent": 5, "windowDurationMins": 1440, "resetsAt": t0 + 3600]]
     if case .accountOnly = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": daily])]) { check(true, "") } else { check(false, "an unknown window length is not shown as the 5 hour one") }
     if case .accountOnly = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": ["windows": codexWindows]])]) { check(true, "") } else { check(false, "renamed window fields are a format change, not an expired plan") }

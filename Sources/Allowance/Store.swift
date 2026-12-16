@@ -117,7 +117,7 @@ final class Store {
          */
         func window(_ key: String) -> Limit? {
             guard let first = visible.firstIndex(where: { Limit($0.json[key]) != nil }),
-                  var shown = Limit(visible[first].json[key]) else { return nil }
+                  var shown = Limit(visible[first].json[key], window: key) else { return nil }
             let source = visible[first]
             shown.observed = Date(timeIntervalSince1970: source.seen)
             guard comparable, let reset = shown.resets, reset > now else { return shown }

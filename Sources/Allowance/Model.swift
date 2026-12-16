@@ -30,12 +30,15 @@ struct Limit {
     var percent: Double
     let resets: Date?
     var observed: Date?
-    func expired(at now: Date) -> Bool { resets.map { $0 <= now } ?? false }
+    var length: TimeInterval?
+    // A window resets within its own length of when it was observed, so one with no known reset ends there at the latest
+    var end: Date? { resets ?? observed.flatMap { seen in length.map { seen.addingTimeInterval($0) } } }
+    func expired(at now: Date) -> Bool { end.map { $0 <= now } ?? false }
     func used(at now: Date) -> Double { expired(at: now) ? 0 : percent }
 
     // A damaged file must never reach `Int()`, which crashes the app with an infinite or too large value, so
     // out-of-range values are treated as missing.
-    init?(_ any: Any?) {
+    init?(_ any: Any?, window name: String? = nil, observed: Date? = nil) {
         guard let d = any as? [String: Any], let p = number(d["used_percentage"])?.doubleValue,
               p.isFinite, p >= 0, p <= 1000 else { return nil }
         percent = p
@@ -44,6 +47,8 @@ struct Limit {
         } else {
             resets = nil
         }
+        self.observed = observed
+        length = name.flatMap { windowMinutes[$0] }.map { $0 * 60 }
     }
 }
 
@@ -52,9 +57,10 @@ struct Usage {
     private let timestamp: Date?
 
     init(_ json: [String: Any]) {
-        session = Limit(json["session"])
-        weekly = Limit(json["weekly"])
-        timestamp = number(json["updated"]).map { Date(timeIntervalSince1970: $0.doubleValue) }
+        let seen = number(json["updated"]).map { Date(timeIntervalSince1970: $0.doubleValue) }
+        session = Limit(json["session"], window: "session", observed: seen)
+        weekly = Limit(json["weekly"], window: "weekly", observed: seen)
+        timestamp = seen
     }
 
     init(session: Limit?, weekly: Limit?) {
@@ -102,10 +108,9 @@ func parseDate(_ s: String?) -> Date? {
  * minutes), while another group of limits, a daily one for example, is ignored
  * rather than given a wrong name.
  */
+let windowMinutes: [String: Double] = ["session": 300, "weekly": 10080]
 func window(_ minutes: Double) -> String? {
-    if abs(minutes - 300) <= 15 { return "session" }
-    if abs(minutes - 10080) <= 504 { return "weekly" }
-    return nil
+    windowMinutes.first { abs(minutes - $0.value) <= $0.value / 20 }?.key
 }
 
 func creationDate(_ path: String) -> Double {

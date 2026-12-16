@@ -47,7 +47,7 @@ Allowance checks only when the screen is on, the Mac is in use and the network i
 
 Files just updated by the tools postpone the checks by up to ten minutes and no more, so account switches still come through.
 
-When a window resets, its percentage drops to zero right away, without waiting for new data. When all the windows of a service have reset, the service leaves the bar until the next check: with an active plan it comes back at zero within two minutes while you use your Mac, with an expired plan no more numbers arrive and it doesn't come back.
+When a window resets, its percentage drops to zero right away, without waiting for new data. A window with no known reset time, such as one that hadn't started yet, counts as reset once its whole length, five hours or one week, has passed since the reading, because by then that window has ended in any case. When all the windows of a service have reset, the service leaves the bar until the next check: with an active plan it comes back at zero within two minutes while you use your Mac, with an expired plan no more numbers arrive and it doesn't come back.
 
 ### When it can't check
 

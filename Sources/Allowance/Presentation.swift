@@ -105,7 +105,7 @@ func spoken(_ state: ItemState, now: Date = Date()) -> String {
  */
 func nextRender(after now: Date, usage: [Service: Usage], neutralUntil: Date, checkingUntil: Date?,
                 watched: [Service], dashed: [Service] = []) -> Date? {
-    var next = usage.values.flatMap(\.limits).compactMap(\.resets).filter { $0 > now }
+    var next = usage.values.flatMap(\.limits).compactMap(\.end).filter { $0 > now }
     if neutralUntil > now { next.append(neutralUntil) }
     if let checkingUntil, checkingUntil > now { next.append(checkingUntil) }
     // At exactly `staleAfter` the reading is still current, so the wake-up falls just past that boundary
