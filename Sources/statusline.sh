@@ -21,10 +21,13 @@
 # arrives, at least 15 seconds later.
 # ----------------------------------------------------------------------------
 
+# Claude Code runs this script in the project's folder, with the user's PATH: a relative or project folder there could
+# stand in for a tool, and a GNU `stat` reads `-f` another way. So the tools come only from macOS.
+PATH=/usr/bin:/bin
 # `jq` (the command line tool that reads JSON) is in `/usr/bin` since macOS 15; without it, the script does nothing and
 # Allowance keeps asking for the numbers every minute.
 JQ=/usr/bin/jq
-[ -x "$JQ" ] || JQ=$(command -v jq) || exit 0
+[ -x "$JQ" ] || exit 0
 input=$("$JQ" -r '
   def usable:
     type == "object" and (.used_percentage | type == "number" and . >= 0 and . <= 1000)
@@ -48,9 +51,8 @@ seen=$(tail -c 1000000 "$transcript" 2>/dev/null | grep -F '"type":"assistant"' 
       | select(.isApiErrorMessage != true and .message.model != "<synthetic>")
       | (.timestamp | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601)? // empty' 2>/dev/null | tail -n 1)
 case "$seen" in '' | *[!0-9]*) exit 0 ;; esac
-# The `stat` is the BSD one, called by its full path, because a GNU `stat` placed earlier in `PATH` (Homebrew coreutils,
-# Nix) reads `-f` another way; `%B` is the creation date of the file.
-started=$(/usr/bin/stat -f %B "$transcript" 2>/dev/null) || exit 0
+# `%B` is the creation date of the file
+started=$(stat -f %B "$transcript" 2>/dev/null) || exit 0
 folder=$(CDPATH= cd -P -- "$(dirname -- "$transcript")" 2>/dev/null && pwd -P) || exit 0
 config=$(CDPATH= cd -P -- "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" 2>/dev/null && pwd -P) || config=
 dir="$HOME/.cache/allowance/claude"

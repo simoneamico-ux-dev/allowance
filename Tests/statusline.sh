@@ -14,8 +14,9 @@ set -e
 # A configuration folder inherited from the shell that launches the tests must not end up inside them
 unset CLAUDE_CONFIG_DIR
 root="$(cd "$(dirname "$0")/.." && pwd)"
+# Without `/usr/bin/jq`, which comes with macOS 15, the status line writes nothing, so its tests stop at once
 JQ=/usr/bin/jq
-[ -x "$JQ" ] || JQ=$(command -v jq)
+[ -x "$JQ" ] || { echo "FAILED: the status line needs /usr/bin/jq, which comes with macOS 15"; exit 1; }
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 statusline="$root/Sources/statusline.sh"
@@ -56,13 +57,28 @@ expect "$("$JQ" -r '"\(.observed) \(.started)"' "$dir/one.json")" "$(epoch 2026-
 reply "$tmp/older.jsonl" 2020-01-01T00:00:00
 input one "$tmp/older.jsonl" 5 5 | HOME="$tmp" "$statusline"
 expect "$(session one)" 19 "an older reading never overwrites a newer one"
+# Stand-ins for every tool the script runs, which leave a mark and fail. They are tried first in PATH, and in the
+# current folder through a relative entry, each in a session of its own.
 mkdir -p "$tmp/gnubin"
-printf '#!/bin/sh\nexit 1\n' > "$tmp/gnubin/stat"
-chmod +x "$tmp/gnubin/stat"
+for tool in grep tail dirname mkdir mv stat jq; do
+  printf '#!/bin/sh\n: > "%s/used"\nexit 1\n' "$tmp" > "$tmp/gnubin/$tool"
+  chmod +x "$tmp/gnubin/$tool"
+done
+used() { if [ -e "$tmp/used" ]; then rm -f "$tmp/used"; echo used; else echo unused; fi; }
 reply "$tmp/four.jsonl" 2026-12-12T10:00:00
 input four "$tmp/four.jsonl" 33 66 | HOME="$tmp" PATH="$tmp/gnubin:$PATH" "$statusline"
-expect "$(session four)" 33 "a different stat first in PATH does not stop the snapshot"
-rm "$dir/four.json"
+expect "$(session four) $(used)" "33 unused" "tools first in PATH don't take the place of the system ones"
+reply "$tmp/relative.jsonl" 2026-12-12T10:00:00
+input relative "$tmp/relative.jsonl" 44 55 | (cd "$tmp/gnubin" && HOME="$tmp" PATH=".:$PATH" "$statusline")
+expect "$(session relative) $(used)" "44 unused" "nor do tools in the project's folder, reached through a relative entry of PATH"
+# Up to macOS 14 there is no `/usr/bin/jq`. A copy of the script that looks for it where nothing is stands in for those
+# systems, where the script must do nothing rather than borrow a `jq` from PATH or from the project's folder.
+sed 's|^JQ=/usr/bin/jq$|JQ=/missing/jq|' "$statusline" > "$tmp/nojq.sh"
+reply "$tmp/nojq.jsonl" 2026-12-12T10:00:00
+input nojq "$tmp/nojq.jsonl" 22 33 | (cd "$tmp/gnubin" && HOME="$tmp" PATH=".:$tmp/gnubin:$PATH" /bin/sh "$tmp/nojq.sh")
+expect "$(grep -c '^JQ=/missing/jq$' "$tmp/nojq.sh") $(session nojq) $(used)" "1 none unused" \
+  "without a jq in macOS the script does nothing, and borrows none from PATH or from the project's folder"
+rm -f "$dir/four.json" "$dir/relative.json" "$dir/nojq.json"
 before=$(ls -A "$dir")
 input "" "$tmp/one.jsonl" 50 50 | HOME="$tmp" "$statusline"
 input three /missing 50 50 | HOME="$tmp" "$statusline"
