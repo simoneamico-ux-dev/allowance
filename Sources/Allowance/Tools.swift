@@ -2,9 +2,10 @@
  * This file finds `claude` and `codex` the way a new terminal would. I chose to
  * ask the login shell for them (the shell started as in a new terminal, which
  * reads the user's profile), which answers every search in a single run and
- * within a time limit, and to fill the gaps with the usual folders. An
- * interrupted answer never moves Allowance to other folders, because the last
- * complete one stays valid.
+ * within a time limit, and to fill the gaps with the usual folders that nobody
+ * but the user, macOS or an administrator can change. An interrupted answer
+ * never moves Allowance to other folders, because the last complete one stays
+ * valid.
  * ------------------------------------------------------------------------- */
 
 import Foundation
@@ -60,7 +61,7 @@ func nativeCodex(for wrapper: String) -> String? {
 }
 
 // One "@name=value" line per answer, and the last one wins; anything the shell prints at startup is ignored
-func toolsFromShell(_ output: String, status: Int32? = 0) -> Tools {
+func toolsFromShell(_ output: String, status: Int32? = 0, folders: [String] = ownToolFolders()) -> Tools {
     let names: Set<Substring> = ["@path", "@claude", "@codex", "@claudehome", "@codexhome"]
     var answers: [Substring: Substring] = [:]
     var ended = false
@@ -72,7 +73,8 @@ func toolsFromShell(_ output: String, status: Int32? = 0) -> Tools {
     }
     // Claude Code refuses a relative configuration folder, so only an absolute one is accepted
     let folder = { (name: Substring) in answers[name].flatMap { $0.hasPrefix("/") ? String($0) : nil } }
-    var tools = Tools(path: "\(home)/.local/bin:\(home)/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
+    // Without a PATH from the shell the tools get the usual folders, but not `~/.claude/local`, which holds only Claude Code
+    var tools = Tools(path: (folders.filter { $0 != home + "/.claude/local" } + ["/usr/bin", "/bin"]).joined(separator: ":"))
     // A relative entry would make the tools depend on the folder they start from, so only the absolute ones are kept
     let absolute = answers["@path"].map { $0.split(separator: ":").filter { $0.hasPrefix("/") }.joined(separator: ":") } ?? ""
     if !absolute.isEmpty { tools.path = absolute }
@@ -114,6 +116,25 @@ let shellProbe = #"printf '\n@path='; /usr/bin/printenv PATH; echo; printf '@cla
 // `~/.claude/local` is the folder where the local installer of Claude Code puts the binary
 var usualToolFolders: [String] { [home + "/.claude/local", home + "/.local/bin", home + "/.npm-global/bin", "/opt/homebrew/bin", "/usr/local/bin"] }
 
+/*
+ * Another account on the same Mac could put a program in a folder it can
+ * change, and Allowance would run it as this user. So a usual folder serves,
+ * for the tools and for their PATH, only if it exists and nobody but the user,
+ * macOS or an administrator can change it: it belongs to the user or to root,
+ * others can't write to it, and its group can only if it's wheel or admin,
+ * whose members can already act as anyone. A missing folder is still watched,
+ * and the folders of the shell's own PATH are the user's choice.
+ */
+func ownToolFolders(user: uid_t = getuid()) -> [String] {
+    usualToolFolders.filter { folder in
+        var info = stat()
+        guard stat(folder, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return false }
+        let groupWrites = info.st_mode & S_IWGRP != 0
+        return (info.st_uid == user || info.st_uid == 0) && info.st_mode & S_IWOTH == 0
+            && (!groupWrites || info.st_gid == 0 || info.st_gid == 80)
+    }
+}
+
 // FSEvents can't follow a symbolic link to a folder that doesn't exist yet, so such a folder is named from the
 // nearest one that exists, and a dangling link is followed here, up to 8 links in a row, since links can loop.
 func physicalFolder(_ folder: String, links: Int = 0) -> String {
@@ -142,14 +163,14 @@ func watchedToolFolders(path: String) -> Set<String> {
  * so those folders follow the PATH of the shell, which a tool the shell found
  * runs with alone.
  */
-func withUsualFolders(_ answer: Tools) -> Tools {
+func withUsualFolders(_ answer: Tools, folders: [String] = ownToolFolders()) -> Tools {
     var tools = answer
     let fm = FileManager.default
-    if tools.claude == nil { tools.claude = usualToolFolders.map { $0 + "/claude" }.first { fm.isExecutableFile(atPath: $0) } }
-    if tools.codex == nil { tools.codex = usualToolFolders.map { $0 + "/codex" }.first { fm.isExecutableFile(atPath: $0) } }
+    if tools.claude == nil { tools.claude = folders.map { $0 + "/claude" }.first { fm.isExecutableFile(atPath: $0) } }
+    if tools.codex == nil { tools.codex = folders.map { $0 + "/codex" }.first { fm.isExecutableFile(atPath: $0) } }
     if (answer.claude == nil && tools.claude != nil) || (answer.codex == nil && tools.codex != nil) {
         let entries = tools.path.split(separator: ":").map(String.init)
-        tools.path = (entries + usualToolFolders.filter { !entries.contains($0) }).joined(separator: ":")
+        tools.path = (entries + folders.filter { !entries.contains($0) }).joined(separator: ":")
     }
     return tools
 }
@@ -157,7 +178,10 @@ func withUsualFolders(_ answer: Tools) -> Tools {
 func resolveTools(_ done: @escaping (Tools) -> Void) {
     let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
     let finish = { (data: Data, status: Int32?) in
-        var tools = withUsualFolders(toolsFromShell(String(decoding: data, as: UTF8.self), status: status))
+        // One look at the folders, for both the tools and their PATH
+        let folders = ownToolFolders()
+        var tools = withUsualFolders(toolsFromShell(String(decoding: data, as: UTF8.self), status: status, folders: folders),
+                                     folders: folders)
         if let found = tools.codex, let native = nativeCodex(for: found) { tools.codex = native }
         done(tools)
     }

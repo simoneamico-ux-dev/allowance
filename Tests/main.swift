@@ -593,6 +593,8 @@ func accountGroup() {
 func findingGroup() {
     let localClaude = home + "/.claude/local/claude"
     try? fm.createDirectory(atPath: home + "/.claude/local", withIntermediateDirectories: true)
+    // A usual folder counts only if nobody else can change it, so its mode can't be left to the umask
+    chmod(home + "/.claude/local", 0o755)
     fm.createFile(atPath: localClaude, contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755])
     check(toolPath(localClaude) == localClaude, "a plain path to an executable is accepted")
     check(toolPath("alias claude='\(localClaude)'") == localClaude && toolPath("alias claude=\(localClaude)") == localClaude, "an alias to an executable is followed, quoted or not")
@@ -612,16 +614,59 @@ func findingGroup() {
     let plainAnswer = toolsFromShell("@path=/usr/bin\n@foo=bar\n@claude=\n@codex=\n@claudehome=\n@codexhome=\n@end=\n")
     check(plainAnswer.answered && plainAnswer.homes == Homes(),
           "a line of the user's own profile that looks like mine does not spoil the answer, and unset folders mean the default ones")
+    let localBin = home + "/.local/bin", npmBin = home + "/.npm-global/bin"
+    for folder in [localBin, npmBin] {
+        try! fm.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        chmod(folder, 0o755)
+    }
     let twice = toolsFromShell("@path=bin\n@claudehome=/first\n@claudehome=/x/a=b\n")
     check(twice.path.hasPrefix(home + "/.local/bin:") && twice.homes.claude == "/x/a=b",
           "a relative PATH keeps the usual folders, and the last answer wins, an equals sign in it included")
     check(toolsFromShell("@path=./node_modules/.bin:/opt/x/bin::bin:/usr/bin\n").path == "/opt/x/bin:/usr/bin",
           "a PATH with relative entries keeps its absolute ones, and only those, since the others depend on the current folder")
     let fromFolders = withUsualFolders(Tools(path: "/usr/bin:/bin", codex: "/x/codex"))
-    check(fromFolders.claude == localClaude && fromFolders.path.hasPrefix("/usr/bin:/bin:") && fromFolders.path.contains(":/opt/homebrew/bin"),
+    check(fromFolders.claude == localClaude && fromFolders.path.hasPrefix("/usr/bin:/bin:\(home)/.claude/local:\(localBin):"),
           "a tool the shell didn't find is taken from a usual folder, and runs with those folders after the PATH of the shell")
     check(withUsualFolders(Tools(path: "/usr/bin:/bin", claude: "/x/claude", codex: "/x/codex")).path == "/usr/bin:/bin",
           "a tool the shell found runs with the PATH of the shell alone")
+
+    // Another account on the same Mac could change some usual folders. The first one holds a Claude and a Codex, and the
+    // next one others, so finding those shows that the first folder was passed over.
+    let localFolder = home + "/.claude/local", localCodex = localFolder + "/codex"
+    let laterClaude = localBin + "/claude", laterCodex = localBin + "/codex"
+    for tool in [localCodex, laterClaude, laterCodex] {
+        fm.createFile(atPath: tool, contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755])
+    }
+    func entries(_ tools: Tools) -> [String] { tools.path.split(separator: ":").map(String.init) }
+    func lookup(_ folders: [String] = ownToolFolders()) -> Tools { withUsualFolders(Tools(path: "/usr/bin:/bin"), folders: folders) }
+    func passedOver() -> Bool { lookup().claude == laterClaude && lookup().codex == laterCodex && !entries(lookup()).contains(localFolder) }
+    check(lookup().claude == localClaude && lookup().codex == localCodex, "a usual folder only the user can change serves both tools")
+    chmod(localFolder, 0o757)
+    check(passedOver() && entries(lookup()).contains(localBin),
+          "a usual folder anyone can write to is passed over, for the tools and for their PATH")
+    // Every account of the Mac belongs to staff (group 20), while the administrators (group 80) can act as anyone already
+    check(chown(localFolder, getuid(), 20) == 0 && chmod(localFolder, 0o775) == 0 && passedOver(),
+          "and so is one its group can write to, when that group isn't the administrators'")
+    chmod(localFolder, 0o755)
+    chmod(localBin, 0o757)
+    check(!entries(toolsFromShell("@path=bin\n")).contains(localBin) && entries(toolsFromShell("@path=bin\n")).contains(npmBin),
+          "without a PATH from the shell, the one the tools get leaves out a usual folder anyone can write to")
+    chmod(localBin, 0o755)
+    try! fm.removeItem(atPath: npmBin)
+    check(entries(toolsFromShell("@path=bin\n")).contains(localBin) && !entries(toolsFromShell("@path=bin\n")).contains(npmBin),
+          "a usual folder that doesn't exist yet stays out of the PATH, which is kept for hours without looking at it again")
+    // Seen from another account, the folders of the tests belong to someone else, and one that leads to `/usr/bin` to macOS
+    try! fm.createSymbolicLink(atPath: npmBin, withDestinationPath: "/usr/bin")
+    let other: uid_t = getuid() == 4242 ? 4243 : 4242, seenByOther = ownToolFolders(user: other)
+    check(!seenByOther.contains(localFolder) && !seenByOther.contains(localBin) && seenByOther.contains(npmBin),
+          "a usual folder that belongs to another account is passed over, and one of macOS still counts")
+    try! fm.removeItem(atPath: npmBin)
+    // On every Mac the administrators can write to `/Applications`, as to the folders Homebrew leaves, whoever runs the tests
+    try! fm.createSymbolicLink(atPath: npmBin, withDestinationPath: "/Applications")
+    check(ownToolFolders().contains(npmBin), "a folder the administrators can write to, as Homebrew leaves its own, still counts")
+    try! fm.removeItem(atPath: npmBin)
+    try! fm.removeItem(atPath: localBin)
+    try! fm.removeItem(atPath: localCodex)
     prefs.removeObject(forKey: "homesKnown")
     check(savedHomes() == nil, "no folders are known before a complete answer")
     saveHomes(Homes(claude: "/x/work/", codex: nil))
