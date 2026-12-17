@@ -3,7 +3,7 @@
  * `/usage`, the answers of Codex, the session files, the per-session snapshots,
  * the account switches, the changes to the Claude Code settings, the
  * configurations moved with `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, what the item
- * in the menu bar shows and the updates.
+ * in the menu bar shows, the updates and the window of the release image.
  *
  * I chose tests with no dependencies, compiled together with the sources of the
  * app. They create a new temporary home (`ALLOWANCE_HOME`, set by run.sh), so a
@@ -33,6 +33,7 @@ let groups: KeyValuePairs<String, () -> Void> = [
     "usage": usageGroup, "numbers": numbersGroup, "view": viewGroup, "account": accountGroup, "finding": findingGroup,
     "running": runningGroup, "codex": codexGroup, "logs": logsGroup, "snapshots": snapshotsGroup, "settings": settingsGroup,
     "moved": movedGroup, "checks": checksGroup, "updates": updatesGroup, "downloads": downloadsGroup, "schedule": scheduleGroup,
+    "window": windowGroup,
 ]
 if CommandLine.arguments.dropFirst().elementsEqual(["--list"]) {
     for (name, _) in groups { print(name) }
@@ -2529,11 +2530,18 @@ func makeApp(_ path: String, build: String = "5", identifier: String = appIdenti
     fm.createFile(atPath: path + "/Contents/Resources/marker", contents: Data(marker.utf8))
 }
 func marker(_ path: String) -> String? { try? String(contentsOfFile: path + "/Contents/Resources/marker", encoding: .utf8) }
-// What a test image holds: the app and a link to the Applications folder, as the published image does
+/*
+ * What a test image holds, as the published image does: the app, a link to
+ * the Applications folder and the hidden files of the window, which an update
+ * must leave aside. The window comes from the script release.sh runs, because
+ * hdiutil drops a .DS_Store it can't read, and a stand-in file would never
+ * reach the image.
+ */
 func makeImageSource(in updates: String) -> String {
     let source = updates + "/dmg-source"
     makeApp(source + "/Allowance.app", marker: "dmg")
     try! fm.createSymbolicLink(atPath: source + "/Applications", withDestinationPath: "/Applications")
+    expect(layOutWindow(source, volume: "Allowance"), 0, "the test image gets the window of the published one")
     return source
 }
 func forgetUpdates() {
@@ -2685,14 +2693,16 @@ func updatesGroup() {
     check(prepare(image: dmg, build: 5, in: dmgStage) == .rejected && !fm.fileExists(atPath: dmgStage.path + "/image"),
           "an image without our signature is rejected before it is attached")
     try! fm.createDirectory(at: dmgStage.appendingPathComponent("image"), withIntermediateDirectories: false)
-    var seenOnImage: String?, survived = false
+    var seenOnImage: String?, survived = false, windowOnImage = false
     let attachResult = attached(dmg, at: dmgStage.appendingPathComponent("image")) { root in
+        windowOnImage = fm.fileExists(atPath: root.path + "/.DS_Store") && fm.fileExists(atPath: root.path + "/.background")
         seenOnImage = imageApp(in: root).flatMap { marker($0.path) }
         clearStaging(dmgStage)
         survived = isMountPoint(root) && imageApp(in: root) != nil
         return .ready(root)
     }
     expect(attachResult, .ready(dmgStage.appendingPathComponent("image")), "an image is attached and its result returned")
+    check(windowOnImage, "the attached image holds the hidden files of its window, as the published one does")
     expect(seenOnImage, "dmg", "the app on an attached image can be read")
     check(survived, "clearing the staging folder never reaches through an attached image")
     check(!isMountPoint(dmgStage.appendingPathComponent("image")), "the image is detached once it has been read")
@@ -3419,6 +3429,171 @@ func scheduleGroup() {
         app.stopUpdates()
         forgetUpdates()
     }
+}
+
+// MARK: - The window of the release image
+
+/*
+ * The records of a .DS_Store, read as the people who decoded the format
+ * describe it: a buddy allocator whose blocks hold a tree of records. Only a
+ * tree of a single leaf is read, the shape dmgwindow.swift writes, and any
+ * other shape reads as nil.
+ */
+func storeRecords(_ path: String) -> [String: [String: Data]]? {
+    guard let file = fm.contents(atPath: path) else { return nil }
+    let bytes = [UInt8](file)
+    func number(_ at: Int, size: Int = 4) -> Int? {
+        at >= 0 && at + size <= bytes.count ? bytes[at..<at + size].reduce(0) { $0 << 8 | Int($1) } : nil
+    }
+    func text(_ at: Int, _ count: Int) -> String? {
+        at >= 0 && at + count <= bytes.count ? String(decoding: bytes[at..<at + count], as: UTF8.self) : nil
+    }
+    // Offsets skip the first 4 bytes of the file, and an address keeps the power of 2 of its block's size in its 5 low bits
+    func block(_ address: Int) -> Int { 4 + (address & ~0x1f) }
+    guard number(0) == 1, text(4, 4) == "Bud1", let offset = number(8), number(16) == offset, let blocks = number(4 + offset) else {
+        return nil
+    }
+    let root = 4 + offset, addresses = (0..<blocks).compactMap { number(root + 8 + 4 * $0) }
+    // The names of the trees follow the room for the addresses, kept in steps of 256
+    var at = root + 8 + 4 * ((blocks + 255) / 256 * 256), tree: Int?
+    guard addresses.count == blocks, let names = number(at) else { return nil }
+    at += 4
+    for _ in 0..<names {
+        guard let length = number(at, size: 1), let name = text(at + 1, length), let value = number(at + 1 + length) else { return nil }
+        if name == "DSDB" { tree = value }
+        at += 5 + length
+    }
+    // The description of the tree starts with its root node and the number of levels above the leaves
+    guard let tree, tree < blocks, let node = number(block(addresses[tree])), node < blocks,
+          number(block(addresses[tree]) + 4) == 0 else { return nil }
+    at = block(addresses[node])
+    guard number(at) == 0, let count = number(at + 4) else { return nil }
+    at += 8
+    var records: [String: [String: Data]] = [:]
+    for _ in 0..<count {
+        guard let units = number(at), at + 4 + 2 * units + 8 <= bytes.count else { return nil }
+        let name = String(decoding: (0..<units).map { UInt16(bytes[at + 4 + 2 * $0]) << 8 | UInt16(bytes[at + 5 + 2 * $0]) },
+                          as: UTF16.self)
+        at += 4 + 2 * units
+        let code = text(at, 4)!, type = text(at + 4, 4)!
+        at += 8
+        var length = 4
+        if type == "blob" {
+            guard let size = number(at) else { return nil }
+            at += 4
+            length = size
+        } else if !["long", "shor", "type"].contains(type) {
+            return nil
+        }
+        guard at + length <= bytes.count else { return nil }
+        records[name, default: [:]][code] = Data(bytes[at..<at + length])
+        at += length
+    }
+    return records
+}
+
+// The script release.sh runs, run the way it runs it, so a script that no longer compiles fails the tests too
+func layOutWindow(_ folder: String, volume: String) -> Int32 {
+    let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().path + "/Tools/dmgwindow.swift"
+    let run = Process()
+    run.executableURL = URL(fileURLWithPath: "/usr/bin/swift")
+    run.arguments = [script, folder, volume]
+    run.standardError = FileHandle.nullDevice
+    try! run.run()
+    run.waitUntilExit()
+    return run.terminationStatus
+}
+
+func windowGroup() {
+    // A folder as release.sh prepares it for the image: the app and the link to Applications
+    func imageFolder(_ name: String) -> String {
+        let folder = home + "/window/" + name
+        makeApp(folder + "/Allowance.app", marker: name)
+        try! fm.createSymbolicLink(atPath: folder + "/Applications", withDestinationPath: "/Applications")
+        return folder
+    }
+    let image = imageFolder("image")
+    expect(layOutWindow(image, volume: "Allowance"), 0, "the window of the image is laid out")
+    expect((try? fm.contentsOfDirectory(atPath: image))?.sorted(), [".DS_Store", ".background", "Allowance.app", "Applications"],
+           "the window adds only its 2 hidden items to the image")
+    check(marker(image + "/Allowance.app") == "image"
+          && (try? fm.destinationOfSymbolicLink(atPath: image + "/Applications")) == "/Applications",
+          "the app and the link stay as they were")
+
+    let layout = storeRecords(image + "/.DS_Store")
+    check(layout != nil, "the layout reads as a .DS_Store")
+    func settings(_ code: String) -> [String: Any] {
+        layout?["."]?[code].flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any] } ?? [:]
+    }
+    // Where an icon stands: its center, from the top left corner of the area under the title bar
+    func place(_ name: String) -> CGPoint? {
+        guard let value = layout?[name]?["Iloc"], value.count >= 8 else { return nil }
+        let bytes = [UInt8](value)
+        return CGPoint(x: bytes[0..<4].reduce(0) { $0 << 8 | Int($1) }, y: bytes[4..<8].reduce(0) { $0 << 8 | Int($1) })
+    }
+    let window = settings("bwsp"), icons = settings("icvp"), bounds = NSRectFromString(window["WindowBounds"] as? String ?? "")
+    expect(layout?["."]?["icvl"].map { String(decoding: $0, as: UTF8.self) }, "icnv", "Finder shows the image as icons")
+    check(["ShowToolbar", "ShowSidebar", "ShowStatusBar", "ShowPathbar"].allSatisfy { window[$0] as? Bool == false },
+          "the window has no toolbar, sidebar or bars")
+    let app = place("Allowance.app"), folder = place("Applications")
+    if let app, let folder, let icon = icons["iconSize"] as? Double, let label = icons["textSize"] as? Double, bounds.width > 0 {
+        check(app.x == bounds.width / 2 && folder.x == app.x, "both icons stand in the middle of the window")
+        check(app.y + icon <= folder.y, "the app stands above the Applications folder")
+        // A whole title bar of 32 points, the tallest measured, taken out of the height leaves less room than Finder gives
+        check(folder.y + icon / 2 + 2 * label <= bounds.height - 32, "the folder and its name stay inside the window")
+    } else {
+        check(false, "the layout places both icons in a window of a known size")
+    }
+
+    // The tagged fields of an alias, version 2: they start after 150 bytes, each padded to an even length
+    let alias = [UInt8](icons["backgroundImageAlias"] as? Data ?? Data())
+    var tags: [Int: String] = [:], at = 150
+    while at + 4 <= alias.count, alias[at] != 0xff || alias[at + 1] != 0xff {
+        let tag = Int(alias[at]) << 8 | Int(alias[at + 1]), length = Int(alias[at + 2]) << 8 | Int(alias[at + 3])
+        guard at + 4 + length <= alias.count else { break }
+        tags[tag] = String(decoding: alias[(at + 4)..<(at + 4 + length)], as: UTF8.self)
+        at += 4 + length + length % 2
+    }
+    // What Finder needs: a picture as background, an alias as long as it says, the volume's mount point and the path inside it
+    check(icons["backgroundType"] as? Int == 2 && alias.count > 6 && Int(alias[4]) << 8 | Int(alias[5]) == alias.count
+          && tags[19] == "/Volumes/Allowance" && tags[18].map { fm.fileExists(atPath: image + $0) } == true,
+          "the background is the picture inside the image, found through the volume's name")
+    let picture = NSImage(contentsOfFile: image + "/.background/background.tiff")?.representations ?? []
+    check(picture.count == 2 && picture.allSatisfy { $0.size == bounds.size }
+          && Set(picture.map { $0.pixelsWide / max(Int($0.size.width), 1) }) == [1, 2],
+          "the picture covers the whole window, with a sharp version for Retina screens")
+    if let small = picture.first(where: { $0.pixelsWide == Int(bounds.width) }) as? NSBitmapImageRep, let pixels = small.cgImage,
+       let app, let folder,
+       let context = CGContext(data: nil, width: pixels.width, height: pixels.height, bitsPerComponent: 8, bytesPerRow: pixels.width * 4,
+                               space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+        context.draw(pixels, in: CGRect(x: 0, y: 0, width: pixels.width, height: pixels.height))
+        let rgba = context.data!.assumingMemoryBound(to: UInt8.self)
+        // The rows come from the top, as the icon places count them, and the arrow may lie only in the column between the icons
+        var stray = 0, warm = false, blueWidths: [Int: Int] = [:]
+        for y in 0..<pixels.height {
+            for x in 0..<pixels.width {
+                let i = (y * pixels.width + x) * 4, r = Int(rgba[i]), g = Int(rgba[i + 1]), b = Int(rgba[i + 2])
+                if abs(CGFloat(x) - app.x) <= 20 && CGFloat(y) > app.y && CGFloat(y) < folder.y {
+                    warm = warm || r > b + 100
+                    if b > r + 100 { blueWidths[y, default: 0] += 1 }
+                } else if (r, g, b) != (255, 255, 255) {
+                    stray += 1
+                }
+            }
+        }
+        expect(stray, 0, "the picture is white everywhere but the arrow, so the black names stay readable")
+        check(warm && !blueWidths.isEmpty, "the arrow between the icons has a terracotta line and a blue one, as the rings of the icon")
+        // The head is where the blue is widest, so it must lie in the half of the arrow nearer the folder
+        let blueRows = blueWidths.keys, head = blueWidths.max { $0.value < $1.value }?.key
+        check(head.map { 2 * $0 > blueRows.min()! + blueRows.max()! } == true, "the arrow points down, from the app to the folder")
+    } else {
+        check(false, "the picture can be read at its 1x size")
+    }
+
+    let accented = imageFolder("accented")
+    check(layOutWindow(accented, volume: "Allowance più") != 0 && !fm.fileExists(atPath: accented + "/.DS_Store")
+          && !fm.fileExists(atPath: accented + "/.background"),
+          "a volume name the alias can't carry is refused before anything is written")
 }
 
 // MARK: - Running the chosen group

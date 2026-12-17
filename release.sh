@@ -122,11 +122,14 @@ else
   xcrun stapler staple "$app"
 fi
 
-# The image holds the app and the usual link to drag it into Applications, nothing else
+# The image holds the app, the usual link to drag it into Applications and the hidden picture and layout of its window.
+# The layout finds the picture through the volume's name, and an update takes only the app.
+volume=Allowance
 mkdir "$out/image"
 ditto "$app" "$out/image/Allowance.app"
 ln -s /Applications "$out/image/Applications"
-hdiutil create -quiet -volname Allowance -srcfolder "$out/image" -format UDZO "$image"
+swift "$src/Tools/dmgwindow.swift" "$out/image" "$volume"
+hdiutil create -quiet -volname "$volume" -srcfolder "$out/image" -format UDZO "$image"
 rm -rf "$out/image"
 # The installed copies take a build only on the macOS it opens on, read from the app so the two always agree, and written
 # as the app reads it: 1 to 3 whole numbers joined by dots.
