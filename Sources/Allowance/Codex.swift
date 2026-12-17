@@ -4,17 +4,19 @@
  * JSON-RPC (a protocol in which each request and its answer are JSON messages
  * with the same `id`). Allowance uses only the `codex` bucket, that is the
  * group of limits Codex calls by that name, and its 5-hour and weekly windows.
- * I chose to treat anything Allowance can't read as a temporary error and never
- * as a sign-out.
+ * A readable window of another length, like the 30 days of the free plan,
+ * counts as no window, so a plan with neither of the two has no limits to
+ * show. I chose to treat anything Allowance can't read as a temporary error
+ * and never as a sign-out.
  * ------------------------------------------------------------------------- */
 
 import Foundation
 
-// A window as it's saved, named after its length; nil when it's not a window to trust
-func codexWindow(percent: Any?, minutes: Any?, resets: Any?) -> (name: String, entry: [String: Any])? {
-    guard let percent, let m = number(minutes)?.doubleValue, let name = window(m) else { return nil }
+// A window as it's saved, named after its length or unnamed for a length Allowance doesn't show; nil when it's not a window to trust
+func codexWindow(percent: Any?, minutes: Any?, resets: Any?) -> (name: String?, entry: [String: Any])? {
+    guard let percent, let m = number(minutes)?.doubleValue, m.isFinite, m > 0 else { return nil }
     let entry: [String: Any] = ["used_percentage": percent, "resets_at": resets ?? NSNull()]
-    return Limit(entry) == nil ? nil : (name, entry)
+    return Limit(entry) == nil ? nil : (window(m), entry)
 }
 
 func codexLimits(in path: String) -> [String: Any]? {
@@ -30,11 +32,12 @@ func codexLimits(in path: String) -> [String: Any]? {
               let rl = (obj["payload"] as? [String: Any])?["rate_limits"] as? [String: Any],
               (rl["limit_id"] as? String ?? "codex") == "codex" else { continue }
         var out: [String: Any] = [:]
-        // From a log, the unreadable window is skipped and the other one kept
+        // From a log, a window that's unreadable or of another length is skipped and the other one kept
         for key in ["primary", "secondary"] {
             guard let w = rl[key] as? [String: Any],
-                  let found = codexWindow(percent: w["used_percent"], minutes: w["window_minutes"], resets: w["resets_at"]) else { continue }
-            out[found.name] = found.entry
+                  let found = codexWindow(percent: w["used_percent"], minutes: w["window_minutes"], resets: w["resets_at"]),
+                  let name = found.name else { continue }
+            out[name] = found.entry
         }
         // The time of the event gives the reading its age: without it there's no knowing whether it's old, and a time
         // in the future, beyond the 5 minutes of drift, is a clock that ran fast.
@@ -131,17 +134,17 @@ func parseLive(_ r: [Int: [String: Any]]) -> Live {
     let bucket = (res["rateLimitsByLimitId"] as? [String: Any])?["codex"] as? [String: Any]
         ?? (res["rateLimits"] as? [String: Any]).flatMap { ($0["limitId"] as? String ?? "codex") == "codex" ? $0 : nil }
     guard let rl = bucket else { return unknown }
-    // "No limits" needs both windows present and explicitly empty, for a known account: without one of the two it isn't a sign-out
-    if rl["primary"] is NSNull && rl["secondary"] is NSNull { return .noLimits(account: id) }
     var out: [String: Any] = [:]
     // Unlike a log, a direct answer with an unreadable window is a format change, and no part of it can be trusted
     for key in ["primary", "secondary"] {
         guard let value = rl[key], !(value is NSNull) else { continue }
         guard let w = value as? [String: Any],
               let found = codexWindow(percent: w["usedPercent"], minutes: w["windowDurationMins"], resets: w["resetsAt"]) else { return unknown }
-        out[found.name] = found.entry
+        if let name = found.name { out[name] = found.entry }
     }
-    if out.isEmpty { return unknown }
+    // "No limits" needs both windows present, each empty or of another length, for a known account: without one of
+    // the two it isn't a sign-out.
+    if out.isEmpty { return rl.keys.contains("primary") && rl.keys.contains("secondary") ? .noLimits(account: id) : unknown }
     out["updated"] = now()
     return .limits(out, account: id)
 }

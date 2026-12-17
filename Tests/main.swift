@@ -1115,6 +1115,68 @@ func codexGroup() {
     } else {
         check(false, "explicitly no windows means no limits")
     }
+    // The answer of the free plan, seen on 17 December 2026 when a Plus subscription expired: a single window of 30 days
+    let monthly: [String: Any] = ["usedPercent": 0, "windowDurationMins": 43200, "resetsAt": t0 + 2_592_000]
+    let free: [String: Any] = ["limitId": "codex", "limitName": NSNull(), "primary": monthly, "secondary": NSNull(), "planType": "free",
+                               "credits": ["hasCredits": false, "unlimited": false, "balance": NSNull()], "rateLimitReachedType": NSNull()]
+    let freeAnswer = reply(3, ["ordinaryUsageAllowed": true, "rateLimits": free, "rateLimitsByLimitId": ["codex": free]])
+    if case .noLimits("user-1") = parseLive([2: chatgpt, 3: freeAnswer]) { check(true, "") } else {
+        check(false, "a plan with neither the 5 hour nor the weekly window, like the free one, has no limits to show")
+    }
+    let daily1440: [String: Any] = ["usedPercent": 5, "windowDurationMins": 1440, "resetsAt": t0 + 3600]
+    let otherLengths: [[String: Any]] = [["primary": NSNull(), "secondary": monthly],
+                                         ["primary": monthly.merging(["usedPercent": 100]) { $1 }, "secondary": NSNull()],
+                                         ["primary": daily1440, "secondary": monthly]]
+    for answer in otherLengths {
+        if case .noLimits("user-1") = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": answer])]) { check(true, "") } else {
+            check(false, "windows of other lengths alone, in either place and even used up, also leave no limits to show (\(answer))")
+        }
+    }
+    if case let .limits(d, _) = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": codexWindows.merging(["secondary": monthly]) { $1 }])]) {
+        check(percent(d, "session") == 12 && percent(d, "weekly") == nil,
+              "next to a known window, one of another length is left out, as in the logs")
+    } else {
+        check(false, "a known window next to one of another length still gives its number")
+    }
+    let unreadable: [[String: Any]] = [monthly.merging(["usedPercent": true]) { $1 }, monthly.merging(["usedPercent": 1e9]) { $1 },
+                                       monthly.filter { $0.key != "usedPercent" }, monthly.merging(["windowDurationMins": 0]) { $1 },
+                                       monthly.merging(["windowDurationMins": -43200]) { $1 },
+                                       monthly.merging(["windowDurationMins": NSNull()]) { $1 },
+                                       monthly.merging(["windowDurationMins": "43200"]) { $1 }]
+    for window in unreadable {
+        if case .accountOnly("user-1") = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": ["primary": window, "secondary": NSNull()]])]) {
+            check(true, "")
+        } else {
+            check(false, "an unreadable window is a format change, never a plan without limits (\(window))")
+        }
+    }
+    let unreachable: [String: Any] = ["id": 3, "error": ["code": -32603, "message": "failed to fetch codex rate limits"]]
+    if case .accountOnly("user-1") = parseLive([2: chatgpt, 3: unreachable]) { check(true, "") } else {
+        check(false, "limits that can't be fetched, as without a connection, never hide Codex")
+    }
+    MainActor.assumeIsolated {
+        let app = AppDelegate()
+        defer { tearDown(app) }
+        app.store.save(windows(84, 45).merging(["account": "user-1", "updated": now()]) { $1 }, as: .codex)
+        app.store.load()
+        app.received(parseLive([2: chatgpt, 3: freeAnswer]), for: .codex, generation: 0)
+        check(app.lastDrawn.contains(showing(.codex, 84, 45)), "a first answer of the free plan could be a mistake, so the numbers stay")
+        app.received(parseLive([2: chatgpt, 3: freeAnswer]), for: .codex, generation: 0)
+        check(!app.lastDrawn.contains(Service.codex.rawValue), "the second answer in a row takes Codex off the bar")
+        // A session that went on after the expiry: its last event of the paid plan is older than the hiding
+        let continued = codexDir + "/rollout-expired.jsonl"
+        let paid = event(iso.string(from: Date().addingTimeInterval(-600)), 30)
+        let freeEvent = event(iso.string(from: Date().addingTimeInterval(-60)), 0, minutes: 43200)
+        try! [paid, freeEvent].joined(separator: "\n").write(toFile: continued, atomically: true, encoding: .utf8)
+        check(percent(codexLimits(in: continued), "session") == 30, "the log falls back past the event of the free plan to the paid one")
+        if let fromLog = codexLimits(in: continued) { app.store.storeCodex(fromLog, from: continued) }
+        check(app.store.usage[.codex]?.visible(at: Date()) != true,
+              "an event of the paid plan from before the hiding doesn't bring Codex back")
+        try? fm.removeItem(atPath: continued)
+        app.received(parseLive([2: chatgpt, 3: reply(3, ["rateLimits": codexWindows])]), for: .codex, generation: 0)
+        check(app.lastDrawn.contains(showing(.codex, 12, 40)), "a plan with the windows brings Codex back at the first answer")
+        try? fm.removeItem(atPath: app.store.path(.codex))
+    }
     func fakeCodex(_ name: String, _ script: String) -> String {
         let path = home + "/" + name
         fm.createFile(atPath: path, contents: Data(("#!/bin/sh\n" + script).utf8), attributes: [.posixPermissions: 0o755])
