@@ -93,7 +93,7 @@ func fetchClaudeLive(_ tools: Tools, _ done: @escaping (Live) -> Void) {
     guard account.readable else { done(.failed); return }
     guard let id = account.id else { done(.noLimits(account: nil)); return }
     guard claudeLiveAllowed(), let exe = tools.claude else { done(.accountOnly(id)); return }
-    try? FileManager.default.createDirectory(atPath: cacheDir, withIntermediateDirectories: true)
+    makeCacheDir()
     /*
      * `--no-session-persistence` keeps every request out of the `--resume`
      * list, the past sessions you can pick up again. `--bare` would be lighter
@@ -120,7 +120,7 @@ func claudeLive(from data: Data, status: Int32?, account: String, at steady: Con
      */
     let turns = number(obj?["num_turns"]).flatMap { Int(exactly: $0.doubleValue) }
     if let turns, turns != 0 {
-        try? FileManager.default.createDirectory(atPath: cacheDir, withIntermediateDirectories: true)
+        makeCacheDir()
         if !FileManager.default.createFile(atPath: claudeLiveOff, contents: nil) { claudeLiveOffInMemory = Date() }
         return .accountOnly(account)
     }

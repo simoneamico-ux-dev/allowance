@@ -1494,6 +1494,32 @@ func snapshotsGroup() {
     session("live-off-new", 5, 6, observed: now() + 50, started: now() + 1)
     store.reloadClaude()
     check(store.usage[.claude]?.session?.percent == 5, "live check off: sessions of the new account show up")
+
+    // The cache names the accounts and the folders of the conversations, which other accounts of the Mac could read
+    // under the usual umask, so the checks run with it.
+    let umaskBefore = umask(0o022)
+    func permissions(_ path: String) -> String {
+        String((try? fm.attributesOfItem(atPath: path)[.posixPermissions] as? Int) ?? -1, radix: 8)
+    }
+    chmod(cacheDir, 0o755)
+    Store().load()
+    expect(permissions(cacheDir), "700", "a cache an older version left open is closed to the other accounts at the next start")
+    chmod(cacheDir, 0o555)
+    Store().load()
+    expect(permissions(cacheDir), "500", "closing the cache to the other accounts leaves the user's own access as it was")
+    chmod(cacheDir, 0o755)
+    try! fm.removeItem(atPath: cacheDir)
+    Store().save(windows(1, 2).merging(["updated": now()]) { $1 }, as: .codex)
+    expect(permissions(cacheDir), "700", "a cache Allowance creates can be opened by the user alone")
+    // A cache the user moved through a symbolic link keeps the mode of the folder it leads to, which may be shared
+    try! fm.removeItem(atPath: cacheDir)
+    let elsewhere = home + "/elsewhere"
+    try! fm.createDirectory(atPath: elsewhere, withIntermediateDirectories: true)
+    chmod(elsewhere, 0o755)
+    try! fm.createSymbolicLink(atPath: cacheDir, withDestinationPath: elsewhere)
+    Store().load()
+    expect(permissions(elsewhere), "755", "a cache moved through a symbolic link is left as the user set it")
+    umask(umaskBefore)
 }
 
 // MARK: - Claude Code settings

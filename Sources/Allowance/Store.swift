@@ -24,7 +24,7 @@ final class Store {
     func record(_ service: Service) -> [String: Any]? { unsaved[service] ?? readJSON(path(service)) }
 
     func load() {
-        try? FileManager.default.createDirectory(atPath: claudeSessionsDir, withIntermediateDirectories: true)
+        makeCacheDir(claudeSessionsDir)
         settleFutureTimes()
         pruneSessions()
         reloadClaude()
@@ -261,7 +261,7 @@ final class Store {
     }
 
     func save(_ json: [String: Any], as service: Service) {
-        try? FileManager.default.createDirectory(atPath: cacheDir, withIntermediateDirectories: true)
+        makeCacheDir()
         do {
             try JSONSerialization.data(withJSONObject: json).write(to: URL(fileURLWithPath: path(service)), options: .atomic)
             unsaved[service] = nil

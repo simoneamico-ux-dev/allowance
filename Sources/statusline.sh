@@ -24,6 +24,8 @@
 # Claude Code runs this script in the project's folder, with the user's PATH: a relative or project folder there could
 # stand in for a tool, and a GNU `stat` reads `-f` another way. So the tools come only from macOS.
 PATH=/usr/bin:/bin
+# A snapshot names the folders of the conversation and of the configuration, so what the script creates is for the user alone
+umask 077
 # `jq` (the command line tool that reads JSON) is in `/usr/bin` since macOS 15; without it, the script does nothing and
 # Allowance keeps asking for the numbers every minute.
 JQ=/usr/bin/jq

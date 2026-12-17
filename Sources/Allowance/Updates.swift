@@ -258,7 +258,7 @@ extension AppDelegate {
 
     func watch() {
         stopStream(&stream)
-        try? FileManager.default.createDirectory(atPath: claudeSessionsDir, withIntermediateDirectories: true)
+        makeCacheDir(claudeSessionsDir)
         var ctx = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
                                        retain: nil, release: nil, copyDescription: nil)
         let callback: FSEventStreamCallback = { _, info, count, paths, flags, _ in

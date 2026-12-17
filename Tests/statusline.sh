@@ -79,6 +79,14 @@ input nojq "$tmp/nojq.jsonl" 22 33 | (cd "$tmp/gnubin" && HOME="$tmp" PATH=".:$t
 expect "$(grep -c '^JQ=/missing/jq$' "$tmp/nojq.sh") $(session nojq) $(used)" "1 none unused" \
   "without a jq in macOS the script does nothing, and borrows none from PATH or from the project's folder"
 rm -f "$dir/four.json" "$dir/relative.json" "$dir/nojq.json"
+# A snapshot names the folders of the conversation and of the configuration, so under the usual umask the status line
+# creates the cache, and each snapshot, for the user alone.
+mkdir "$tmp/fresh"
+reply "$tmp/private.jsonl" 2026-12-12T10:00:00
+(umask 022; input private "$tmp/private.jsonl" 10 20 | HOME="$tmp/fresh" "$statusline")
+cache="$tmp/fresh/.cache/allowance"
+expect "$(/usr/bin/stat -f %Lp "$cache" 2>/dev/null) $(/usr/bin/stat -f %Lp "$cache/claude/private.json" 2>/dev/null)" "700 600" \
+  "the status line creates the cache, and each snapshot, for the user alone"
 before=$(ls -A "$dir")
 input "" "$tmp/one.jsonl" 50 50 | HOME="$tmp" "$statusline"
 input three /missing 50 50 | HOME="$tmp" "$statusline"

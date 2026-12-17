@@ -15,6 +15,23 @@ let maxFileSize = 5_000_000
 let maxToolOutput = 4_000_000
 
 /*
+ * The cache names the accounts and the folders of the conversations, and by
+ * default other accounts of the Mac can read what a program leaves in the
+ * home. So the cache is created for the user alone, and one left open by an
+ * older version loses the access of the others, while the user keeps theirs.
+ * A cache the user moved through a symbolic link keeps the mode of the folder
+ * it leads to, which may be shared.
+ */
+func makeCacheDir(_ folder: String = cacheDir) {
+    try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true,
+                                             attributes: [.posixPermissions: 0o700])
+    var info = stat()
+    if lstat(cacheDir, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, info.st_uid == getuid(), info.st_mode & 0o077 != 0 {
+        chmod(cacheDir, info.st_mode & 0o700)
+    }
+}
+
+/*
  * `CLAUDE_CONFIG_DIR` and `CODEX_HOME` move settings, sign-in and logs
  * elsewhere. Allowance follows the folders a new terminal would use, read from
  * the login shell (the shell started as in a new terminal, which reads the
