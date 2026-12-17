@@ -2580,6 +2580,49 @@ func checksGroup() {
         check(tick(lastRemoval: 0), "the clock removes them at most once a day")
         try? fm.removeItem(atPath: old)
     }
+
+    // The Quit item, which macOS 26 marks with an image of its own when the item uses the standard action
+    MainActor.assumeIsolated {
+        let app = AppDelegate()
+        app.idleSeconds = { 0 }
+        defer { tearDown(app) }
+        app.optionHeld = { false }
+        var quits = 0
+        app.quit = { quits += 1 }
+        // As in the real menu, where nothing re-enables an item the code turned off
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        app.menuNeedsUpdate(menu)
+        let items = menu.items, at = items.firstIndex { $0.title == String(format: L("Quit %@"), "Allowance") }
+        let quit = at.map { items[$0] } ?? NSMenuItem()
+        /*
+         * The width of a menu holding only a copy of the item. Since macOS 27
+         * hides the images it adds, there the test shows them anyway, setting
+         * `preferredImageVisibility` by name because the CI builds with SDKs
+         * that don't have it yet.
+         */
+        func width(_ item: NSMenuItem) -> CGFloat {
+            let copy = item.copy() as! NSMenuItem, single = NSMenu()
+            if copy.responds(to: Selector(("setPreferredImageVisibility:"))) { copy.setValue(1, forKey: "preferredImageVisibility") }
+            single.addItem(copy)
+            return single.size.width
+        }
+        let twin = NSMenuItem(title: quit.title, action: nil, keyEquivalent: quit.keyEquivalent)
+        twin.keyEquivalentModifierMask = quit.keyEquivalentModifierMask
+        check(at != nil && width(quit) == width(twin),
+              "the Quit item gets no image from macOS, so its text starts where the rows above start")
+        check(quit.isEnabled && !quit.isAlternate && quit.keyEquivalent == "q" && quit.keyEquivalentModifierMask == .command,
+              "the Quit item stays enabled, with Command-Q")
+        // Sent only to the app, so the standard action can never end the tests themselves
+        if let target = quit.target as? AppDelegate, target === app, let action = quit.action, target.responds(to: action) {
+            _ = target.perform(action)
+        }
+        check(quits == 1, "choosing Quit quits through the step the tests replace")
+        let next = at.flatMap { $0 + 1 < items.count ? items[$0 + 1] : nil }
+        check(next?.isAlternate == true && next?.keyEquivalent == "q" && next?.keyEquivalentModifierMask == [.command, .option]
+              && next?.action == #selector(AppDelegate.uninstall) && next?.target === app,
+              "Uninstall still takes the place of Quit while Option is held")
+    }
 }
 
 // MARK: - Updates of the published copies

@@ -90,7 +90,10 @@ extension AppDelegate: NSMenuDelegate {
             automatic.state = prefs.bool(forKey: "automaticUpdatesOff") ? .off : .on
             menu.addItem(automatic)
         }
-        menu.addItem(NSMenuItem(title: String(format: L("Quit %@"), "Allowance"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        // An action of its own, because macOS 26 adds an image to the standard one and the text would no longer line up with the rows
+        let quitItem = NSMenuItem(title: String(format: L("Quit %@"), "Allowance"), action: #selector(quitFromMenu), keyEquivalent: "q")
+        quitItem.target = self
+        menu.addItem(quitItem)
         // An alternate item that takes the place of "Quit" while Option is held
         let remove = NSMenuItem(title: String(format: L("Uninstall %@…"), "Allowance"), action: #selector(uninstall), keyEquivalent: "q")
         remove.keyEquivalentModifierMask = [.command, .option]

@@ -194,6 +194,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
+    @objc func quitFromMenu() { quit() }
+
     @objc func uninstall() {
         guard message(String(format: L("Uninstall %@?"), "Allowance"),
                       String(format: L("This removes the login item, the Claude Code status line linked by %@ and the cached data, then moves the app to the Trash."), "Allowance"),
