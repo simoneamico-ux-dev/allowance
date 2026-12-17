@@ -30,13 +30,8 @@ cp "$root/Sources/statusline.sh" "$out/Contents/Resources/statusline.sh"
 chmod +x "$out/Contents/Resources/statusline.sh"
 cp -R "$root/Sources/Localizations/"*.lproj "$out/Contents/Resources/"
 
-swift "$root/Tools/appicon.swift" "$tmp/icon-1024.png"
-mkdir -p "$tmp/AppIcon.iconset"
-for s in 16 32 128 256 512; do
-  sips -z $s $s "$tmp/icon-1024.png" --out "$tmp/AppIcon.iconset/icon_${s}x${s}.png" >/dev/null
-  d=$((s * 2)); sips -z $d $d "$tmp/icon-1024.png" --out "$tmp/AppIcon.iconset/icon_${s}x${s}@2x.png" >/dev/null
-done
-iconutil -c icns "$tmp/AppIcon.iconset" -o "$out/Contents/Resources/AppIcon.icns"
+# The icon comes ready from Tools/icon.sh, which needs Xcode, so the app builds with the command line tools alone
+cp "$root/Sources/Icon/Assets.car" "$root/Sources/Icon/AppIcon.icns" "$out/Contents/Resources/"
 
 cat > "$out/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
@@ -50,6 +45,7 @@ cat > "$out/Contents/Info.plist" <<P
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$build</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundleIconName</key><string>AppIcon</string>
   <key>LSMinimumSystemVersion</key><string>$minimum</string>
   <key>LSUIElement</key><true/>
 </dict></plist>
