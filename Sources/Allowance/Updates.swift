@@ -200,9 +200,13 @@ extension AppDelegate {
         }
         checks[service, default: Checks()].start(at: Date())
         fetching.insert(service)
-        let fetch = service == .codex ? fetchCodexLive : fetchClaudeLive, current = generation
-        fetch(tools) { live in
-            MainActor.assumeIsolated { self.received(live, for: service, generation: current) }
+        let current = generation
+        let answer = { (live: Live) in MainActor.assumeIsolated { self.received(live, for: service, generation: current) } }
+        if service == .codex {
+            fetchCodexLive(tools, answer)
+        } else {
+            let stored = store.ownRecord(.claude)?["account"] as? String
+            fetchClaudeLive(tools, mayBeSignedIn: store.mayBeSignedIn(.claude), stored: stored, answer)
         }
     }
 

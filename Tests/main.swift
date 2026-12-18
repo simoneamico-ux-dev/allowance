@@ -170,6 +170,43 @@ func usageGroup() {
     if case .accountOnly("A") = claudeLive(from: claudeReply([:]), status: 1, account: "A") { check(true, "") } else { check(false, "a non-zero exit gives the account without numbers") }
     if case .accountOnly("A") = claudeLive(from: claudeReply(["result": "Something new"]), status: 0, account: "A") { check(true, "") } else { check(false, "unknown wording keeps the numbers, it does not hide the service") }
     check(parseClaudeUsage("Current session: 5000% used") == nil, "an absurd percentage from /usage is never saved")
+    // Without an account to follow, what a reply shows decides whether Claude leaves
+    if case .withoutLimits = claudeAnswer(from: claudeReply(["is_error": true]), status: 1) { check(true, "") } else {
+        check(false, "a reply that stayed local with an error ended without limits")
+    }
+    if case .withoutLimits = claudeAnswer(from: claudeReply(["result": "Something new"]), status: 0) { check(true, "") } else {
+        check(false, "and so did one with wording I don't know")
+    }
+    if case .inconclusive = claudeAnswer(from: claudeReply([:]), status: nil) { check(true, "") } else {
+        check(false, "a reply cut off at the time limit shows nothing either way")
+    }
+    if case .limits = claudeAnswer(from: claudeReply([:]), status: 0) { check(true, "") } else {
+        check(false, "a clean reply shows the limits")
+    }
+    let someLimits = parseClaudeUsage(usageText) ?? [:]
+    if case let .limits(_, account) = claudeLive(.limits(someLimits), without: .missing, stored: "S") {
+        check(account == "S", "limits with no account in the configuration stay under the account of the record, so they aren't a switch")
+    } else {
+        check(false, "limits with no account in the configuration are kept")
+    }
+    if case .noLimits(nil) = claudeLive(.withoutLimits, without: .missing, stored: "S") { check(true, "") } else {
+        check(false, "no account and a reply without limits is a sign-out")
+    }
+    if case .failed = claudeLive(.withoutLimits, without: .changed, stored: "S") { check(true, "") } else {
+        check(false, "an account in a format I don't know and a reply without limits is only a doubt")
+    }
+    if case .noLimits("S") = claudeLive(.inconclusive, without: .missing, stored: "S") { check(true, "") } else {
+        check(false, "no account and a reply that shows nothing either way hides Claude only at the second in a row")
+    }
+    if case .failed = claudeLive(.inconclusive, without: .changed, stored: "S") { check(true, "") } else {
+        check(false, "an account in a format I don't know and a reply that shows nothing either way is only a doubt")
+    }
+    if case .noLimits(nil) = claudeLive(.reachedModel, without: .missing, stored: "S") { check(true, "") } else {
+        check(false, "no account and a reply that reached the model is a sign-out, so no model request is repeated")
+    }
+    if case .failed = claudeLive(.reachedModel, without: .changed, stored: "S") { check(true, "") } else {
+        check(false, "an account in a format I don't know and a reply that reached the model is only a doubt")
+    }
     if case .accountOnly("A") = claudeLive(from: claudeReply(["num_turns": 2, "is_error": true]), status: 1, account: "A") {
         check(fm.fileExists(atPath: claudeLiveOff), "model turns in a failed reply still turn the live check off")
     } else {
@@ -181,6 +218,9 @@ func usageGroup() {
     } else {
         check(false, "a reply that went through the model is rejected")
     }
+    if case .reachedModel = claudeAnswer(from: claudeReply(["num_turns": 1]), status: 0) { check(true, "") } else {
+        check(false, "a reply that went through the model is told apart from one that shows nothing either way")
+    }
     check(!claudeLiveAllowed(), "a switch just set keeps the live check off")
     let switchSet = Date(timeIntervalSince1970: now().rounded(.down)), aWeek: TimeInterval = 7 * 86400
     try! fm.setAttributes([.modificationDate: switchSet], ofItemAtPath: claudeLiveOff)
@@ -191,7 +231,16 @@ func usageGroup() {
     try! fm.setAttributes([.modificationDate: Date().addingTimeInterval(3600)], ofItemAtPath: claudeLiveOff)
     check(claudeLiveAllowed(), "a switch dated in the future, after the clock moved back, does not wait longer")
     try? fm.removeItem(atPath: claudeLiveOff)
-    try! fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: cacheDir)
+    // Without `pausing`, as for a Claude Code that may be signed out, a reply leaves the pauses as they are
+    for (permissions, place) in [(0o755, ""), (0o500, ", nor in memory when the switch can't be written")] {
+        try! fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: cacheDir)
+        if case .reachedModel = claudeAnswer(from: claudeReply(["num_turns": 1]), status: 0, pausing: false) {
+            check(!fm.fileExists(atPath: claudeLiveOff) && claudeLiveOffInMemory == nil && claudeLiveAllowed(),
+                  "without pausing, a reply that reached the model turns nothing off" + place)
+        } else {
+            check(false, "without pausing, a reply that reached the model is still told apart")
+        }
+    }
     _ = claudeLive(from: claudeReply(["num_turns": 1]), status: 0, account: "A")
     check(!fm.fileExists(atPath: claudeLiveOff) && !claudeLiveAllowed(), "a switch that cannot be written to disk still holds in memory")
     let heldSince = claudeLiveOffInMemory ?? Date()
@@ -201,6 +250,13 @@ func usageGroup() {
     claudeLiveOffInMemory = nil
 
     // Replies that can't show whether `/usage` stayed local, as a request to the model cut off at the time limit would be
+    claudeUnsure = ClaudeUnsure()
+    claudeUnsure.inARow = 1
+    _ = claudeAnswer(from: Data(#"{"type":"resu"#.utf8), status: nil, pausing: false)
+    check(claudeUnsure.inARow == 1 && claudeUnsure.until == nil,
+          "without pausing, an unclear reply adds nothing to the count of unclear ones")
+    _ = claudeAnswer(from: claudeReply([:]), status: 0, pausing: false)
+    check(claudeUnsure.inARow == 1, "nor does a reply that stayed local start it again, since a signed-out Claude Code shows nothing of it")
     claudeUnsure = ClaudeUnsure()
     let start = ContinuousClock.now, hour = Duration.seconds(3600), week = Duration.seconds(7 * 86400), minute = Duration.seconds(60)
     func unsure(at instant: ContinuousClock.Instant) { _ = claudeLive(from: Data(#"{"type":"resu"#.utf8), status: nil, account: "A", at: instant) }
@@ -560,43 +616,53 @@ func viewGroup() {
 func config(_ text: String) { try! text.write(toFile: claudeConfig, atomically: true, encoding: .utf8) }
 func accountGroup() {
     config(#"{"a":1,"oauthAccount":{"accountUuid":"U1","x":{"y":"}"}},"b":[1,{"c":"{"}]}"#)
-    check(claudeAccount().readable && claudeAccount().id == "U1", "the account is read from the top level object, braces inside strings included")
+    check(claudeAccount() == .signedIn("U1"), "the account is read from the top level object, braces inside strings included")
     config(#"{"note":"say \"oauthAccount\": {\"accountUuid\":\"FAKE\"}","oauthAccount":{"accountUuid":"REAL"}}"#)
-    check(claudeAccount().id == "REAL", "the same text inside another string is not mistaken for the key")
+    check(claudeAccount() == .signedIn("REAL"), "the same text inside another string is not mistaken for the key")
     config(#"{"path":"C:\\","oauthAccount":{"accountUuid":"U2"}}"#)
-    check(claudeAccount().id == "U2", "an escaped backslash before a closing quote ends the string")
+    check(claudeAccount() == .signedIn("U2"), "an escaped backslash before a closing quote ends the string")
     config(#"{"projects":{"p":{"oauthAccount":{"accountUuid":"NESTED"}}}}"#)
-    check(claudeAccount() == (true, nil), "a nested key with the same name is not the account")
+    check(claudeAccount() == .missing, "a nested key with the same name is not the account")
     config(#"{"oauthAccount":null,"x":1}"#)
-    check(claudeAccount() == (true, nil), "a null account means signed out")
+    check(claudeAccount() == .missing, "a null account is no account, as when the key is missing")
     config(#"{"x":1,"oauthAccount":null"#)
-    check(claudeAccount().readable == false, "a null in a file still being written is not a sign out")
+    check(claudeAccount() == .unreadable, "a null in a file still being written is not a sign out")
     config("[]")
-    check(claudeAccount().readable == false, "a configuration that is not an object is unreadable, not empty")
+    check(claudeAccount() == .unreadable, "a configuration that is not an object is unreadable, not empty")
     config(#"{"oauthAccount":{"uuid":"renamed"}}"#)
-    check(claudeAccount().readable == false, "an account without the identifier I know is a format change, not a sign out")
+    check(claudeAccount() == .changed, "an account without the identifier I know is a format change, not a sign out")
     config(#"{"a":1,"projects":{"x":"y""#)
-    check(claudeAccount().readable == false, "a document that does not close is being rewritten, not signed out")
+    check(claudeAccount() == .unreadable, "a document that does not close is being rewritten, not signed out")
     config("{\"history\":\"" + String(repeating: "x", count: 6_000_000) + "\",\"oauthAccount\":{\"accountUuid\":\"BIG\"}}")
-    check(claudeAccount().id == "BIG", "a configuration larger than the old 5 MB limit is still read")
+    check(claudeAccount() == .signedIn("BIG"), "a configuration larger than the old 5 MB limit is still read")
     config(#"{"oauthAccount":{"accountUuid":"OFF"}}"#)
     let fakeClaude = home + "/fake-claude"
     fm.createFile(atPath: fakeClaude, contents: Data(#"""
     #!/bin/sh
     : > called
+    [ -f reply ] && { cat reply; exit 1; }
     [ -z "$CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" ] && shown=7 || shown=0
     printf '{"type":"result","is_error":false,"num_turns":0,"result":"Current session: %s%% used"}' "$shown"
     """#.utf8), attributes: [.posixPermissions: 0o755])
-    func askClaude() -> Live? {
+    func askClaude(mayBeSignedIn: Bool = false, stored: String? = nil) -> Live? {
         var asked: Live?
-        fetchClaudeLive(Tools(claude: fakeClaude)) { asked = $0 }
+        fetchClaudeLive(Tools(claude: fakeClaude), mayBeSignedIn: mayBeSignedIn, stored: stored) { asked = $0 }
         waitFor("the live check of Claude to answer") { asked != nil }
         return asked
     }
     fm.createFile(atPath: claudeLiveOff, contents: nil)
     if case .accountOnly("OFF")? = askClaude() { check(true, "") } else { check(false, "with the live check off the account is still followed") }
     config(#"{"oauthAccount":null}"#)
-    if case .noLimits(nil)? = askClaude() { check(true, "") } else { check(false, "with the live check off a sign out is still noticed") }
+    if case .noLimits(nil)? = askClaude() { check(true, "") } else {
+        check(false, "with the live check off a Claude known to be signed out stays hidden")
+    }
+    if case .noLimits("KEPT")? = askClaude(mayBeSignedIn: true, stored: "KEPT") { check(true, "") } else {
+        check(false, "with the live check off, no account while Claude may be signed in hides it only at the second time in a row")
+    }
+    config(#"{"oauthAccount":{"uuid":"renamed"}}"#)
+    if case .failed? = askClaude(stored: "KEPT") { check(true, "") } else {
+        check(false, "with the live check off, an account in a format I don't know is only a doubt")
+    }
     check(!fm.fileExists(atPath: cacheDir + "/called"), "with the live check off the tool never runs")
     try? fm.removeItem(atPath: claudeLiveOff)
     config(#"{"oauthAccount":{"accountUuid":"LIVE"}}"#)
@@ -606,15 +672,144 @@ func accountGroup() {
     } else {
         check(false, "the live check runs claude and reads its reply")
     }
+    // An account that a later Claude Code keeps somewhere else
+    try? fm.removeItem(atPath: cacheDir + "/called")
+    config(#"{"x":1}"#)
+    if case .noLimits(nil)? = askClaude(stored: "KEPT") {
+        check(!fm.fileExists(atPath: cacheDir + "/called"),
+              "no account with Claude known to be signed out keeps it hidden, and runs nothing")
+    } else {
+        check(false, "no account with Claude known to be signed out keeps it hidden")
+    }
+    if case .noLimits(nil)? = askClaude(mayBeSignedIn: true) {
+        check(!fm.fileExists(atPath: cacheDir + "/called"),
+              "no account and a record that names none hides Claude at once, and runs nothing")
+    } else {
+        check(false, "no account and a record that names none hides Claude at once")
+    }
+    if case let .limits(d, account)? = askClaude(mayBeSignedIn: true, stored: "KEPT") {
+        check(fm.fileExists(atPath: cacheDir + "/called") && account == "KEPT" && percent(d, "session") == 7,
+              "no account while Claude may be signed in asks for the numbers, and keeps them under the account of its record")
+    } else {
+        check(false, "no account while Claude may be signed in asks for the numbers")
+    }
+    let notSignedIn = Data(#"{"type":"result","is_error":true,"num_turns":0,"result":"Not logged in"}"#.utf8)
+    fm.createFile(atPath: cacheDir + "/reply", contents: notSignedIn)
+    if case .noLimits(nil)? = askClaude(mayBeSignedIn: true, stored: "KEPT") { check(true, "") } else {
+        check(false, "a reply that stayed local without limits is a sign-out, so Claude leaves at once")
+    }
+    let fromTheModel = Data(#"{"type":"result","is_error":true,"num_turns":1,"result":"Not logged in"}"#.utf8)
+    fm.createFile(atPath: cacheDir + "/reply", contents: fromTheModel)
+    if case .noLimits(nil)? = askClaude(mayBeSignedIn: true, stored: "KEPT") {
+        check(!fm.fileExists(atPath: claudeLiveOff) && claudeLiveAllowed(),
+              "a reply that reached the model is a sign-out too, and pauses nothing")
+    } else {
+        check(false, "no account and a reply that reached the model hides Claude at once")
+    }
+    claudeUnsure = ClaudeUnsure()
+    fm.createFile(atPath: cacheDir + "/reply", contents: Data(#"{"type":"result","is_error":true,"result":"Not logged in"}"#.utf8))
+    for _ in 0..<2 {
+        if case .noLimits("KEPT")? = askClaude(mayBeSignedIn: true, stored: "KEPT") { check(true, "") } else {
+            check(false, "no account and an unclear reply hide Claude only at the second in a row")
+        }
+    }
+    check(claudeLiveAllowed() && claudeUnsure.inARow == 0, "and two unclear replies in a row to the question pause nothing")
+    fm.createFile(atPath: cacheDir + "/reply", contents: notSignedIn)
+    try? fm.removeItem(atPath: cacheDir + "/called")
+    config(#"{"oauthAccount":{"uuid":"renamed"}}"#)
+    if case .failed? = askClaude(stored: "KEPT") {
+        check(fm.fileExists(atPath: cacheDir + "/called"),
+              "an account in a format I don't know is asked whatever the record says, and a reply without limits is only a doubt")
+    } else {
+        check(false, "an account in a format I don't know with a reply without limits is only a doubt")
+    }
+    fm.createFile(atPath: cacheDir + "/reply", contents: fromTheModel)
+    if case .failed? = askClaude(stored: "KEPT") {
+        check(fm.fileExists(atPath: claudeLiveOff),
+              "an account in a format I don't know, asked at every check, keeps the pauses of its replies")
+    } else {
+        check(false, "an account in a format I don't know with a reply that reached the model is only a doubt")
+    }
+    try? fm.removeItem(atPath: claudeLiveOff)
+    claudeUnsure = ClaudeUnsure()
+    try? fm.removeItem(atPath: cacheDir + "/reply")
+    if case let .limits(_, account)? = askClaude(stored: "KEPT") {
+        check(account == "KEPT", "and its limits stay under the account of its record")
+    } else {
+        check(false, "an account in a format I don't know still gets its limits")
+    }
+
+    // A refresh tells the live check whether Claude may still be signed in, and which account its record belongs to
+    MainActor.assumeIsolated {
+        let app = AppDelegate()
+        defer { tearDown(app) }
+        app.tools = Tools(claude: fakeClaude, answered: true)
+        app.networkUp = true
+        config(#"{"x":1}"#)
+        try? fm.removeItem(atPath: cacheDir + "/called")
+        try? fm.removeItem(atPath: app.store.path(.claude))
+        check(!app.store.mayBeSignedIn(.claude), "with no record and nothing on screen Claude is known to be signed out")
+        let signedOut: [String: Any] = ["empty": true, "updated": now(), "observed": now(), "accountSince": 1.0]
+        writeJSON(signedOut, to: app.store.path(.claude))
+        check(!app.store.mayBeSignedIn(.claude), "and so it is with the empty record a sign-out leaves")
+        app.refresh(.claude)
+        waitFor("the refresh of Claude to end") { app.fetching.isEmpty }
+        check(!fm.fileExists(atPath: cacheDir + "/called"), "so a refresh without an account runs nothing")
+        let numbers = windows(5, 6).merging(["updated": now(), "observed": now(), "account": "KEPT", "accountSince": 1.0]) { $1 }
+        writeJSON(numbers.merging(["config": canonical(home + "/elsewhere")]) { $1 }, to: app.store.path(.claude))
+        check(!app.store.mayBeSignedIn(.claude) && app.store.ownRecord(.claude) == nil,
+              "numbers left by another configuration say nothing of the one in use")
+        app.refresh(.claude)
+        waitFor("the refresh of Claude to end") { app.fetching.isEmpty }
+        check(!fm.fileExists(atPath: cacheDir + "/called"), "so a refresh without an account runs nothing for them either")
+        config(#"{"oauthAccount":{"uuid":"renamed"}}"#)
+        writeJSON(numbers.merging(["config": canonical(home + "/elsewhere"), "account": "OTHER"]) { $1 }, to: app.store.path(.claude))
+        app.refresh(.claude)
+        waitFor("the refresh of Claude to end") { app.fetching.isEmpty }
+        let unknown = app.store.record(.claude)
+        check(percent(unknown, "session") == 7 && unknown?["account"] == nil && unknown?["accountSince"] as? Double != 1.0,
+              "an account in a format I don't know takes no account from the record of another configuration")
+        config(#"{"x":1}"#)
+        writeJSON(signedOut.merging(["config": canonical(claudeHome)]) { $1 }, to: app.store.path(.claude))
+        check(!app.store.mayBeSignedIn(.claude), "an empty record is a sign-out whichever configuration it names")
+        writeJSON(signedOut.merging(["config": canonical(claudeHome), "account": "KEPT"]) { $1 }, to: app.store.path(.claude))
+        try? fm.removeItem(atPath: cacheDir + "/called")
+        app.refresh(.claude)
+        waitFor("the refresh of Claude to end") { app.fetching.isEmpty }
+        check(!fm.fileExists(atPath: cacheDir + "/called"),
+              "an empty record asks nothing, even one that names the account and the configuration in use")
+        writeJSON(numbers.merging(["config": canonical(claudeHome)]) { $1 }, to: app.store.path(.claude))
+        app.store.usage[.claude] = nil
+        check(app.store.mayBeSignedIn(.claude) && app.store.usage[.claude]?.visible(at: Date()) != true,
+              "numbers left by the configuration in use may still be signed in, even off screen")
+        app.refresh(.claude)
+        waitFor("the refresh of Claude to end") { app.fetching.isEmpty }
+        let record = app.store.record(.claude)
+        check(fm.fileExists(atPath: cacheDir + "/called") && percent(record, "session") == 7 && record?["account"] as? String == "KEPT"
+              && record?["accountSince"] as? Double == 1.0,
+              "a refresh without an account asks for the numbers, and keeps them under that account without a switch")
+        // With the live check off nothing can be asked, so the sign-out holds at the second check in a row
+        fm.createFile(atPath: claudeLiveOff, contents: nil)
+        app.refresh(.claude)
+        waitFor("the refresh of Claude to end") { app.fetching.isEmpty }
+        check(app.store.record(.claude)?["empty"] as? Bool != true, "one check that can ask nothing keeps Claude")
+        app.refresh(.claude)
+        waitFor("the refresh of Claude to end") { app.fetching.isEmpty }
+        let gone = app.store.record(.claude)
+        check(gone?["empty"] as? Bool == true && gone?["account"] as? String == "KEPT" && !app.store.mayBeSignedIn(.claude),
+              "the second in a row hides it, so a signed-out Claude Code isn't asked again")
+        try? fm.removeItem(atPath: claudeLiveOff)
+    }
+
     // `claude` is an alias that sets its own configuration folder, which only the alias knows
     try? fm.removeItem(atPath: cacheDir + "/called")
     var unclear: Live?
-    fetchClaudeLive(Tools(claude: fakeClaude, homes: Homes(unclear: [.claude]))) { unclear = $0 }
+    fetchClaudeLive(Tools(claude: fakeClaude, homes: Homes(unclear: [.claude])), mayBeSignedIn: true, stored: "KEPT") { unclear = $0 }
     waitFor("the live check of Claude to answer") { unclear != nil }
     if case .noLimits(nil)? = unclear { check(true, "") } else { check(false, "Claude hides when the configuration in use is unknown, rather than show the account of the default one") }
     check(!fm.fileExists(atPath: cacheDir + "/called"), "and the default configuration is never asked for its numbers")
     try? fm.removeItem(atPath: claudeConfig)
-    check(claudeAccount() == (true, nil), "no configuration at all means signed out")
+    check(claudeAccount() == .missing, "no configuration at all is no account")
 }
 
 // MARK: - Finding the tools
@@ -1787,7 +1982,7 @@ func movedGroup() {
     check(claudeConfig == moved + "/.claude.json" && claudeSettings == movedSettings && codexDir == home + "/codex-work/sessions",
           "a moved configuration takes the account file, the settings and the Codex logs with it, written tidily")
     config(#"{"oauthAccount":{"accountUuid":"WORK"}}"#)
-    check(claudeAccount().id == "WORK", "the account is read from the moved configuration")
+    check(claudeAccount() == .signedIn("WORK"), "the account is read from the moved configuration")
 
     fresh()
     homes = Homes()

@@ -56,6 +56,17 @@ final class Store {
 
     func cutoff(_ service: Service) -> Double { record(service)?["accountSince"] as? Double ?? 0 }
 
+    // The record left by the configuration in use, which alone says anything of its account: numbers on screen may
+    // still be those of the configuration followed before.
+    func ownRecord(_ service: Service) -> [String: Any]? {
+        guard let stored = record(service), stored["config"] as? String == canonical(service == .claude ? claudeHome : codexDir)
+        else { return nil }
+        return stored
+    }
+
+    // Not known to be signed out: the configuration in use left numbers, rather than the empty record that hides the service
+    func mayBeSignedIn(_ service: Service) -> Bool { ownRecord(service).map { $0["empty"] as? Bool != true } ?? false }
+
     func excluded(_ service: Service) -> Set<String> { Set(record(service)?["excluded"] as? [String] ?? []) }
 
     /*

@@ -72,27 +72,51 @@ func topLevelValue(_ key: String, in data: Data) -> ConfigValue {
     }
 }
 
-// `readable` is false while Claude Code rewrites the file, and that moment mustn't look like a sign-out
-func claudeAccount() -> (readable: Bool, id: String?) {
+// What the configuration says of the account. `unreadable` is the moment Claude Code rewrites the file, which mustn't
+// look like a sign-out, and `changed` an account without the identifier I know, which is a format change.
+enum ClaudeAccount: Equatable { case signedIn(String), missing, changed, unreadable }
+
+func claudeAccount() -> ClaudeAccount {
     let fm = FileManager.default
-    guard fm.fileExists(atPath: claudeConfig) else { return (true, nil) }
+    guard fm.fileExists(atPath: claudeConfig) else { return .missing }
     guard let size = (try? fm.attributesOfItem(atPath: claudeConfig))?[.size] as? NSNumber, size.intValue <= 64_000_000,
-          let data = fm.contents(atPath: claudeConfig) else { return (false, nil) }
+          let data = fm.contents(atPath: claudeConfig) else { return .unreadable }
     switch topLevelValue("oauthAccount", in: data) {
-    // An account without the expected identifier is a format change, not a sign-out
-    case let .object(account): return (account["accountUuid"] is String, account["accountUuid"] as? String)
-    case .absent: return (true, nil)
-    case .unreadable: return (false, nil)
+    case let .object(account): return (account["accountUuid"] as? String).map(ClaudeAccount.signedIn) ?? .changed
+    // A null account reads as no account at all
+    case .absent: return .missing
+    case .unreadable: return .unreadable
     }
 }
 
-func fetchClaudeLive(_ tools: Tools, _ done: @escaping (Live) -> Void) {
+/*
+ * A later Claude Code may keep the account somewhere else, so without one in
+ * the configuration a Claude not known to be signed out (`mayBeSignedIn`: the
+ * configuration in use left numbers) is asked for its numbers anyway, if its
+ * record names the account they'd stay under (`stored`), so they don't look
+ * like a switch. A reply without limits, local or from the model, is a
+ * sign-out. An unclear reply, or none because the live check is paused,
+ * hides Claude only at the second in a row, so a signed-out Claude Code isn't
+ * asked again and again, and these replies leave the pauses of the live check
+ * as they are, or a pause would fall on the next sign-in. One known to be
+ * signed out starts no process. An account in a format I don't know is asked
+ * at every check whatever the record says, since it shows a sign-in, so its
+ * replies can pause the live check, and without limits it's only a doubt.
+ */
+func fetchClaudeLive(_ tools: Tools, mayBeSignedIn: Bool, stored: String?, _ done: @escaping (Live) -> Void) {
     // Nothing of the default configuration is read while the one in use is unknown (see `Homes.unclear`)
     guard !tools.homes.unclear.contains(.claude) else { done(.noLimits(account: nil)); return }
     let account = claudeAccount()
-    guard account.readable else { done(.failed); return }
-    guard let id = account.id else { done(.noLimits(account: nil)); return }
-    guard claudeLiveAllowed(), let exe = tools.claude else { done(.accountOnly(id)); return }
+    if account == .unreadable { done(.failed); return }
+    if account == .missing && (!mayBeSignedIn || stored == nil) { done(.noLimits(account: nil)); return }
+    let unasked: Live
+    switch account {
+    // Without a request an account is still news
+    case let .signedIn(id): unasked = .accountOnly(id)
+    case .missing: unasked = .noLimits(account: stored)
+    default: unasked = .failed
+    }
+    guard claudeLiveAllowed(), let exe = tools.claude else { done(unasked); return }
     makeCacheDir()
     /*
      * `--no-session-persistence` keeps every request out of the `--resume`
@@ -104,13 +128,37 @@ func fetchClaudeLive(_ tools: Tools, _ done: @escaping (Live) -> Void) {
                 "--strict-mcp-config", "--setting-sources", "project"]
     // `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` looks like a saving, but it stops `/usage` from fetching the limits, so I left it out
     let run = ToolRun(exe, args, environment: tools.environment, cwd: cacheDir) { data, status in
-        done(claudeLive(from: data, status: status, account: id))
+        if case let .signedIn(id) = account {
+            done(claudeLive(from: data, status: status, account: id))
+        } else {
+            done(claudeLive(claudeAnswer(from: data, status: status, pausing: account != .missing), without: account, stored: stored))
+        }
     }
-    if !run.start(deadline: 30) { done(.accountOnly(id)) }
+    if !run.start(deadline: 30) { done(unasked) }
 }
 
-// Whatever goes wrong, the account read from the configuration is still news, and an account switch is noticed even without numbers
+// Whatever goes wrong, the account read from the configuration is still news, and an account switch is noticed even
+// without numbers. Wording I don't know leaves the numbers as they are, and an expired plan shows when its windows end.
 func claudeLive(from data: Data, status: Int32?, account: String, at steady: ContinuousClock.Instant = .now) -> Live {
+    guard case let .limits(limits) = claudeAnswer(from: data, status: status, at: steady) else { return .accountOnly(account) }
+    return .limits(limits, account: account)
+}
+
+// Without an account I can read, limits stay under the account of the record. Only a missing account can be a
+// sign-out, seen at once in a reply without limits, local or from the model, and at the second unclear one in a row.
+func claudeLive(_ answer: ClaudeAnswer, without account: ClaudeAccount, stored: String?) -> Live {
+    switch answer {
+    case let .limits(limits): return .limits(limits, account: stored)
+    case .withoutLimits, .reachedModel: return account == .missing ? .noLimits(account: nil) : .failed
+    case .inconclusive: return account == .missing ? .noLimits(account: stored) : .failed
+    }
+}
+
+// What a reply to `/usage` shows: the limits, a local reply without them, a reply that reached the model, or nothing either way
+enum ClaudeAnswer { case limits([String: Any]), withoutLimits, reachedModel, inconclusive }
+
+// With `pausing` off, for a Claude Code that may be signed out, no reply touches the pauses: its record already stops the asking
+func claudeAnswer(from data: Data, status: Int32?, pausing: Bool = true, at steady: ContinuousClock.Instant = .now) -> ClaudeAnswer {
     let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     /*
      * `/usage` is a local command: if an answer, even a failed one, shows model
@@ -120,16 +168,21 @@ func claudeLive(from data: Data, status: Int32?, account: String, at steady: Con
      */
     let turns = number(obj?["num_turns"]).flatMap { Int(exactly: $0.doubleValue) }
     if let turns, turns != 0 {
-        makeCacheDir()
-        if !FileManager.default.createFile(atPath: claudeLiveOff, contents: nil) { claudeLiveOffInMemory = Date() }
-        return .accountOnly(account)
+        if pausing {
+            makeCacheDir()
+            if !FileManager.default.createFile(atPath: claudeLiveOff, contents: nil) { claudeLiveOffInMemory = Date() }
+        }
+        return .reachedModel
     }
     let local = turns == 0
-    if local { claudeUnsure = ClaudeUnsure() } else { claudeUnsure.note(at: steady) }
-    guard status == 0, let obj, obj["is_error"] as? Bool == false, let text = obj["result"] as? String, local else { return .accountOnly(account) }
-    // Unrecognized text leaves the numbers as they are, and an expired plan shows itself when its windows end
-    guard let limits = parseClaudeUsage(text) else { return .accountOnly(account) }
-    return .limits(limits, account: account)
+    if pausing {
+        if local { claudeUnsure = ClaudeUnsure() } else { claudeUnsure.note(at: steady) }
+    }
+    // A reply cut off at the time limit, or one that doesn't show it stayed local, says nothing either way
+    guard local, status != nil else { return .inconclusive }
+    guard status == 0, let obj, obj["is_error"] as? Bool == false, let text = obj["result"] as? String,
+          let limits = parseClaudeUsage(text) else { return .withoutLimits }
+    return .limits(limits)
 }
 
 // Used only when the switch couldn't be written to disk, so a full or locked disk doesn't turn it into a new attempt at every check
