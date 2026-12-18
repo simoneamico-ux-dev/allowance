@@ -2858,6 +2858,20 @@ func updatesGroup() {
     try! fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: updates + "/mine")
     check(!replaceable(URL(fileURLWithPath: mine)), "a copy in a folder the user cannot write is left to the user")
     try! fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: updates + "/mine")
+    // A disk that ignores ownership, as most external disks do by default
+    let ownersOff = updates + "/owners-off", ownersOffImage = URL(fileURLWithPath: updates + "/owners-off.dmg")
+    try! fm.createDirectory(atPath: ownersOff, withIntermediateDirectories: false)
+    check(runSystemTool("/usr/bin/hdiutil", ["create", "-quiet", "-size", "4m", "-fs", "HFS+", "-volname", "Owners", ownersOffImage.path])
+          && runSystemTool("/usr/sbin/diskutil", ["image", "attach", "--mountOptions", "nobrowse,noowners", "--mountPoint", ownersOff,
+                                                  ownersOffImage.path]), "a disk that ignores ownership is attached")
+    let external = ownersOff + "/Allowance.app"
+    makeApp(external, marker: "external")
+    var externalInfo = stat()
+    check(physical(external) == external && lstat(external, &externalInfo) == 0 && externalInfo.st_uid == getuid()
+          && access(external, W_OK) == 0 && access(ownersOff, W_OK) == 0,
+          "a copy on that disk looks like the user's own and can be written")
+    check(!replaceable(URL(fileURLWithPath: external)), "a copy on a disk that ignores ownership is left to the user")
+    detachAll(ownersOffImage)
     let staged = updates + "/stage/Allowance.app"
     makeApp(staged, marker: "new")
     check(swapApps(URL(fileURLWithPath: staged), URL(fileURLWithPath: mine)) && marker(mine) == "new" && marker(staged) == "old",
@@ -2893,9 +2907,11 @@ func updatesGroup() {
     check(prepare(image: dmg, build: 5, in: dmgStage) == .rejected && !fm.fileExists(atPath: dmgStage.path + "/image"),
           "an image without our signature is rejected before it is attached")
     try! fm.createDirectory(at: dmgStage.appendingPathComponent("image"), withIntermediateDirectories: false)
-    var seenOnImage: String?, survived = false, windowOnImage = false
+    var seenOnImage: String?, survived = false, windowOnImage = false, hiddenOnImage = false
     let attachResult = attached(dmg, at: dmgStage.appendingPathComponent("image")) { root in
         windowOnImage = fm.fileExists(atPath: root.path + "/.DS_Store") && fm.fileExists(atPath: root.path + "/.background")
+        var volume = statfs()
+        hiddenOnImage = statfs(root.path, &volume) == 0 && volume.f_flags & UInt32(MNT_DONTBROWSE) != 0
         seenOnImage = imageApp(in: root).flatMap { marker($0.path) }
         clearStaging(dmgStage)
         survived = isMountPoint(root) && imageApp(in: root) != nil
@@ -2903,6 +2919,7 @@ func updatesGroup() {
     }
     expect(attachResult, .ready(dmgStage.appendingPathComponent("image")), "an image is attached and its result returned")
     check(windowOnImage, "the attached image holds the hidden files of its window, as the published one does")
+    check(hiddenOnImage, "the image of an update is mounted hidden, so it never shows up in the Finder")
     expect(seenOnImage, "dmg", "the app on an attached image can be read")
     check(survived, "clearing the staging folder never reaches through an attached image")
     check(!isMountPoint(dmgStage.appendingPathComponent("image")), "the image is detached once it has been read")
@@ -2912,7 +2929,8 @@ func updatesGroup() {
     let bare = stagingFolder(for: URL(fileURLWithPath: updates))!, bareImage = bare.appendingPathComponent("Allowance.dmg")
     check(runSystemTool("/usr/bin/hdiutil", ["create", "-quiet", "-volname", "Allowance", "-srcfolder", imageSource, "-format", "UDZO", bareImage.path]),
           "an image to attach without a volume is created")
-    check(runSystemTool("/usr/bin/hdiutil", ["attach", bareImage.path, "-readonly", "-nomount", "-quiet"]), "the image is attached without a volume")
+    check(runSystemTool("/usr/sbin/diskutil", ["image", "attach", "--readOnly", "--noMount", bareImage.path]),
+          "the image is attached without a volume")
     expect(attachedDevices(of: bareImage)?.count, 1, "an image attached without a volume is found by its device")
     check(detachAll(bareImage), "an image attached without a volume is detached by its device")
     expect(attachedDevices(of: bareImage), [], "an image detached by its device is no longer attached")
@@ -3551,13 +3569,16 @@ func scheduleGroup() {
         check(runSystemTool("/usr/bin/hdiutil", ["create", "-quiet", "-volname", "Allowance", "-srcfolder", imageSource, "-format", "UDZO",
                                                  preparingImage.path]), "an image to prepare is created")
         try! fm.createDirectory(at: preparing.appendingPathComponent("image"), withIntermediateDirectories: false)
-        check(runSystemTool("/usr/bin/hdiutil", ["attach", preparingImage.path, "-readonly", "-nobrowse", "-noautoopen",
-                                                 "-mountpoint", preparing.path + "/image", "-quiet"]), "the image to prepare is mounted")
+        check(mountImage(preparingImage, at: preparing.appendingPathComponent("image")), "the image to prepare is mounted")
         app.update.preparing = preparing
         expect(attachedDevices(of: preparingImage)?.count, 1, "the image being prepared is attached before quitting")
+        // A file still open on the volume, as while the app is copied from it, turns down the plain detach
+        let held = FileHandle(forReadingAtPath: preparing.path + "/image/Allowance.app/Contents/Info.plist")
+        check(held != nil, "a file on the image being prepared is held open")
         app.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
         check(attachedDevices(of: preparingImage) == [] && !fm.fileExists(atPath: preparing.path),
-              "quitting while an image is being prepared detaches it and removes its folder")
+              "quitting while an image is being prepared detaches it, even with a file open on it, and removes its folder")
+        try? held?.close()
         app.update.preparing = nil
 
         // Quitting during the download, before the image has a folder to be mounted in
@@ -3567,10 +3588,11 @@ func scheduleGroup() {
         let downloading = stagingFolder(for: app.installedApp)!
         app.update.preparing = downloading
         app.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
-        check(detaches == 0 && !fm.fileExists(atPath: downloading.path), "quitting during the download asks nothing of `hdiutil`, since no image is attached yet")
+        check(detaches == 0 && !fm.fileExists(atPath: downloading.path),
+              "quitting during the download asks nothing of the disk tools, since no image is attached yet")
         app.update.preparing = nil
 
-        // Quitting while `hdiutil` hangs
+        // Quitting while a disk tool hangs
         let release = DispatchSemaphore(value: 0), finished = DispatchSemaphore(value: 0)
         app.detachImage = { _ in
             _ = release.wait(timeout: .now() + 30)

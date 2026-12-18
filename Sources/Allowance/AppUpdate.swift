@@ -165,11 +165,18 @@ func trustedHop(_ url: URL?, hops: Int) -> Bool {
     return Release.hosts.contains(host)
 }
 
-// Replaced automatically only when it's the user's own copy, reached without symbolic links, in a folder the user can write to
+/*
+ * Replaced automatically only when it's the user's own copy, reached without
+ * symbolic links, in a folder the user can write to. On a disk that ignores
+ * ownership, as most external disks do by default, every file looks like the
+ * user's own, so ownership proves nothing there, and mounting the image of a
+ * new version there would make macOS ask for an administrator's password.
+ */
 func replaceable(_ app: URL) -> Bool {
-    var info = stat()
+    var info = stat(), volume = statfs()
     return physical(app.path) == app.path && lstat(app.path, &info) == 0 && info.st_uid == getuid()
         && access(app.path, W_OK) == 0 && access(app.deletingLastPathComponent().path, W_OK) == 0
+        && statfs(app.path, &volume) == 0 && volume.f_flags & UInt32(MNT_IGNORE_OWNERSHIP) == 0
 }
 
 /*
@@ -287,7 +294,7 @@ func isMountPoint(_ folder: URL) -> Bool {
 }
 
 // The devices `hdiutil` (the macOS tool for disk images) still lists for an image, found by the image's path; nil when
-// `hdiutil` can't answer.
+// it can't answer. Listing isn't deprecated on macOS 27; `diskutil image info` would attach the image to read it.
 func attachedDevices(of image: URL) -> [String]? {
     guard let data = systemToolOutput("/usr/bin/hdiutil", ["info", "-plist"]),
           let info = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any] else { return nil }
@@ -305,7 +312,7 @@ func detachAll(_ image: URL) -> Bool {
     for force in [false, true] {
         guard let devices = attachedDevices(of: image) else { continue }
         if devices.isEmpty { return true }
-        for device in devices { runSystemTool("/usr/bin/hdiutil", ["detach", device, "-quiet"] + (force ? ["-force"] : [])) }
+        for device in devices { runSystemTool("/usr/sbin/diskutil", ["eject"] + (force ? ["force"] : []) + [device]) }
     }
     return attachedDevices(of: image)?.isEmpty == true
 }
@@ -313,9 +320,15 @@ func detachAll(_ image: URL) -> Bool {
 // A signature or an image that isn't mine, or one too large, is rejected for good, while anything else may go better in an hour
 enum Preparation: Equatable { case ready(URL), rejected, failed }
 
+// `diskutil` is what macOS 27 names in place of `hdiutil attach`, which it calls deprecated; its `image` verb came with macOS 13
+func mountImage(_ image: URL, at mount: URL) -> Bool {
+    runSystemTool("/usr/sbin/diskutil", ["image", "attach", "--readOnly", "--mountOptions", "nobrowse",
+                                         "--mountPoint", mount.path, image.path])
+}
+
 // The image mounted read-only and hidden in a folder of Allowance's, and detached whatever happens
 func attached(_ image: URL, at mount: URL, going: () -> Bool = { true }, _ body: (URL) -> Preparation) -> Preparation {
-    let mounted = runSystemTool("/usr/bin/hdiutil", ["attach", image.path, "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount.path, "-quiet"])
+    let mounted = mountImage(image, at: mount)
     let result = mounted && isMountPoint(mount) && going() ? body(mount) : .failed
     // A device left mounted would stay until the next restart, so the attempt is treated as failed, unless it was rejected anyway
     return detachAll(image) || result == .rejected ? result : .failed
@@ -746,14 +759,14 @@ extension AppDelegate {
     // Nothing of an update outlives the app: an image being prepared is detached and a candidate never installed is removed
     func applicationWillTerminate(_ note: Notification) {
         if let folder = update.preparing {
-            // The image is mounted only once its folder exists, so a quit during the download asks nothing of `hdiutil`
+            // The image is mounted only once its folder exists, so a quit during the download asks nothing of the disk tools
             if FileManager.default.fileExists(atPath: folder.appendingPathComponent("image").path) {
                 let detach = detachImage, image = folder.appendingPathComponent("Allowance.dmg"), done = DispatchSemaphore(value: 0)
                 DispatchQueue.global(qos: .userInitiated).async {
                     _ = detach(image)
                     done.signal()
                 }
-                // A log out waits for every app to quit, so a stuck `hdiutil` can hold it up for 5 seconds at most
+                // A log out waits for every app to quit, so a stuck disk tool can hold it up for 5 seconds at most
                 _ = done.wait(timeout: .now() + 5)
             }
             clearStaging(folder)

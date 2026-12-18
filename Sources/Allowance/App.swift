@@ -68,7 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var spawnHelper: (String, [String]) -> Bool = spawnDetached
     var quit: () -> Void = { NSApp.terminate(nil) }
     var verifyApp: (URL, Int) -> Bool = appMatches
-    // A test replaces it with a detach that hangs, as `hdiutil` does while the service macOS uses for disk images is stuck
+    // A test replaces it with a detach that hangs, as the disk tools do while the service macOS uses for disk images is stuck
     var detachImage: (URL) -> Bool = detachAll
     // A test replaces it to look at what the app had already read and drawn at the moment it confirms
     var confirmLaunch: ([String], Int) -> Void = { confirmUpdate(arguments: $0, build: $1) }

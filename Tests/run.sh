@@ -26,7 +26,7 @@ cleanup() {
   set +e
   # An empty folder would make every image on the Mac look like one of the tests, so without this run's folder nothing is detached
   physical=$(cd "$tmp" 2>/dev/null && pwd -P) || { echo "FAILED: the folder of this run is gone, so no image was detached"; exit 1; }
-  for device in $(ours); do hdiutil detach -force -quiet "$device" 2>/dev/null; done
+  for device in $(ours); do /usr/sbin/diskutil eject force "$device" >/dev/null 2>&1; done
   if ! left=$(ours); then
     echo "FAILED: the images still attached could not be listed"
     outcome=1
