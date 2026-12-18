@@ -6,9 +6,10 @@
 #
 # I chose to start it by hand while the repository is private, because every
 # minute of a Mac runner is paid, and `release.sh` asks GitHub whether it passed
-# on the commit being released. It only reads the repository: no secrets, no
-# action other than GitHub's own checkout, fixed to a commit, and signing and
-# notarization stay on my Mac.
+# on the commit being released. It only reads the repository: no secrets and
+# no actions, since the commit is fetched with plain `git`, so no runtime an
+# action needs can be retired under it, and signing and notarization stay on
+# my Mac.
 # ----------------------------------------------------------------------------
 name: tests
 on:
@@ -26,9 +27,18 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      # Only the commit being tested, with the token kept out of every file and hidden from the log, also in the form git sends
+      - name: Checkout
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          echo "::add-mask::$auth"
+          git init -q .
+          git -c "http.$GITHUB_SERVER_URL/.extraheader=AUTHORIZATION: basic $auth" \
+            fetch -q --depth 1 --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       # The newest Xcode of the image, release candidates and betas left out, since the app is built with the newest Swift
       - name: Xcode
         run: |
