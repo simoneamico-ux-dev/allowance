@@ -185,7 +185,8 @@ func parseClaudeUsage(_ text: String) -> [String: Any]? {
     return out
 }
 
-// "Dec 16 at 2pm" has no year: at the end of December a January reset falls in the next year
+// "Dec 16 at 2pm" has no year, so it takes the year that puts it nearest to now: at the end of December a January
+// reset falls in the next year, and on New Year's Day a December one in the year before.
 func parseReset(_ s: String, zone: String, now: Date = Date()) -> Date? {
     let f = DateFormatter()
     f.locale = Locale(identifier: "en_US_POSIX")
@@ -197,9 +198,8 @@ func parseReset(_ s: String, zone: String, now: Date = Date()) -> Date? {
     let current = now, year = cal.component(.year, from: current)
     for fmt in ["MMM d 'at' h:mma yyyy", "MMM d 'at' ha yyyy"] {
         f.dateFormat = fmt
-        if let d = f.date(from: "\(s) \(year)") {
-            return d < current.addingTimeInterval(-86400) ? cal.date(byAdding: .year, value: 1, to: d) : d
-        }
+        let dates = [year - 1, year, year + 1].compactMap { f.date(from: "\(s) \($0)") }
+        if let d = dates.min(by: { abs($0.timeIntervalSince(current)) < abs($1.timeIntervalSince(current)) }) { return d }
     }
     for fmt in ["h:mma", "ha"] {
         f.dateFormat = fmt

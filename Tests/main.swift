@@ -144,7 +144,12 @@ func usageGroup() {
     func resetSeen(_ text: String, at now: Date) -> Date? { parseReset(text, zone: "Europe/Rome", now: now) }
     let midJune = inRome(6, 15, 12)
     expect(resetSeen("Jun 16 at 4:20pm", at: midJune), inRome(6, 16, 16, 20), "a reset without a year still ahead stays in this year")
-    expect(resetSeen("Jan 2 at 10am", at: midJune), inRome(1, 2, 10, year: 2027), "a reset without a year already past this year is next year's")
+    expect(resetSeen("Jan 2 at 10am", at: midJune), inRome(1, 2, 10),
+           "far from now, a reset without a year is taken as already ended rather than months ahead")
+    expect(resetSeen("Dec 31 at 11pm", at: inRome(1, 1, 0, 30, year: 2027)), inRome(12, 31, 23),
+           "on New Year's Day a reset of the evening before belongs to the year before")
+    expect(resetSeen("Mar 8 at 3pm", at: inRome(3, 10, 12)), inRome(3, 8, 15),
+           "a reset two days ago stays in its year instead of moving to the next")
     expect(resetSeen("Jan 2 at 10am", at: inRome(12, 31, 20)), inRome(1, 2, 10, year: 2027), "on the last day of the year a reset in January is next year's")
     expect(resetSeen("11:05pm", at: midJune), inRome(6, 15, 23, 5), "a reset with only the time is later the same day")
     expect(resetSeen("9am", at: midJune), inRome(6, 16, 9), "a reset with only a time already past is the next day")
