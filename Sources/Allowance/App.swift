@@ -67,6 +67,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // them, so they never happen.
     var spawnHelper: (String, [String]) -> Bool = spawnDetached
     var quit: () -> Void = { NSApp.terminate(nil) }
+    // Opening a page in the browser, which tests replace so it never happens
+    var openPage: (URL) -> Void = { _ = NSWorkspace.shared.open($0) }
     var verifyApp: (URL, Int) -> Bool = appMatches
     // A test replaces it with a detach that hangs, as the disk tools do while the service macOS uses for disk images is stuck
     var detachImage: (URL) -> Bool = detachAll

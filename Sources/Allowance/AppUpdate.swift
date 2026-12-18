@@ -43,8 +43,8 @@ enum Release {
     static let page = URL(string: "https://github.com/simoneamico-ux-dev/allowance/releases")!
     static let build = URL(string: "https://github.com/simoneamico-ux-dev/allowance/releases/latest/download/build.txt")!
     static let image = URL(string: "https://github.com/simoneamico-ux-dev/allowance/releases/latest/download/Allowance.dmg")!
-    // GitHub answers through hosts of its own, so a redirect to any other address ends the check
-    static let hosts: Set<String> = ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"]
+    // Days on which the app checked and couldn't confirm it's up to date, after which the menu offers to update it by hand
+    static let behindLimit = 14
     static let maxImage = 20_000_000
     // Room for the fields a later version may add to the announcement
     static let maxAnnouncement = 1024
@@ -165,9 +165,10 @@ func updateDue(now: Date, last: Date?, retry: Date?) -> Bool {
     return now.timeIntervalSince(last) >= 86_400 || last.timeIntervalSince(now) > 300
 }
 
+// GitHub answers through hosts of its own, github.com and those under githubusercontent.com, so a redirect elsewhere ends the check
 func trustedHop(_ url: URL?, hops: Int) -> Bool {
-    guard hops <= 5, let url, url.scheme == "https", let host = url.host else { return false }
-    return Release.hosts.contains(host)
+    guard hops <= 5, let url, url.scheme == "https", let host = url.host?.lowercased() else { return false }
+    return host == "github.com" || host.hasSuffix(".githubusercontent.com")
 }
 
 /*
@@ -637,7 +638,9 @@ extension AppDelegate {
     var updatesOn: Bool { !prefs.bool(forKey: "automaticUpdatesOff") && isPublished }
 
     // A newer build the user has to install by hand
-    var manualUpdate: Bool { updatesOn && prefs.integer(forKey: "manualBuild") > installedBuild }
+    var manualUpdate: Bool {
+        updatesOn && (prefs.integer(forKey: "manualBuild") > installedBuild || behindDays >= Release.behindLimit)
+    }
 
     // The clock timer, the Mac waking up and the network coming back all arrive here
     func updateTick(at now: Date = Date()) {
@@ -653,7 +656,9 @@ extension AppDelegate {
             }
             dropStaged()
         }
-        guard networkUp == true, update.cancel == nil, due else { return }
+        guard networkUp == true, due else { return }
+        // A check or a preparation that never ends would hold back every check after it, so its day counts as one behind
+        guard update.cancel == nil else { return noteBehind(at: now) }
         let run = update.run.current, file = FileManager.default.temporaryDirectory.appendingPathComponent("allowance-build-\(UUID().uuidString)")
         update.cancel = download(Release.build, file, Release.maxAnnouncement) { result in
             guard case let .saved(saved) = result else {
@@ -673,12 +678,19 @@ extension AppDelegate {
     func announced(_ release: (build: Int, macOS: OperatingSystemVersion)?, run: Int) {
         guard run == update.run.current else { return }
         update.cancel = nil
-        guard let release else { return retryLater() }
+        guard let release else {
+            noteBehind()
+            return retryLater()
+        }
         update.retry = nil
         let app = installedApp, build = release.build
         // The macOS the app of this build asked for, when it asked for more than its announcement
         let asked = announcement(prefs.string(forKey: "unsupportedRelease")).flatMap { $0.build == build ? $0.macOS : nil }
-        guard build > installedBuild, atLeast(macOS, asked ?? release.macOS) else { return checkedUpdates(manual: nil) }
+        guard build > installedBuild, atLeast(macOS, asked ?? release.macOS) else {
+            clearBehind()
+            return checkedUpdates(manual: nil)
+        }
+        noteBehind()
         guard build != prefs.integer(forKey: "failedBuild"), replaceable(app), let folder = stagingFolder(for: app)
         else { return checkedUpdates(manual: build) }
         let image = folder.appendingPathComponent("Allowance.dmg"), generation = update.run
@@ -727,6 +739,32 @@ extension AppDelegate {
     }
 
     func retryLater() { update.retry = Date().addingTimeInterval(3600) }
+
+    /*
+     * The days on which the app couldn't confirm it's up to date, by a check
+     * that failed or a newer version not installed yet, whatever the reason.
+     * Each day counts once and only when the app checks, which it never does
+     * with the Mac off or offline, and with the Mac asleep only in the
+     * brief wakes macOS makes in the background. It isn't tied to someone
+     * being at the Mac: one that stays awake checks at about the same hour
+     * every day, and should that hour fall with the display asleep, no day
+     * would ever count. The count belongs to the build installed, so a new
+     * version starts from zero.
+     */
+    var behindDays: Int { prefs.integer(forKey: "behindBuild") == installedBuild ? prefs.integer(forKey: "behindDays") : 0 }
+
+    func noteBehind(at now: Date = Date()) {
+        if prefs.integer(forKey: "behindBuild") != installedBuild { clearBehind() }
+        let day = Calendar.current.startOfDay(for: now).timeIntervalSince1970
+        guard prefs.object(forKey: "behindDay") as? Double != day else { return }
+        prefs.set(installedBuild, forKey: "behindBuild")
+        prefs.set(day, forKey: "behindDay")
+        prefs.set(behindDays + 1, forKey: "behindDays")
+        // The item may have to appear for the row, even with nothing else to show
+        render()
+    }
+
+    func clearBehind() { for key in ["behindDays", "behindDay", "behindBuild"] { prefs.removeObject(forKey: key) } }
 
     func checkedUpdates(manual build: Int?) {
         prefs.set(Date().timeIntervalSince1970, forKey: "lastUpdateCheck")
@@ -785,7 +823,12 @@ extension AppDelegate {
     @objc func toggleAutomaticUpdates() {
         let off = !prefs.bool(forKey: "automaticUpdatesOff")
         prefs.set(off, forKey: "automaticUpdatesOff")
-        if off { stopUpdates() } else { updateTick() }
+        if off {
+            stopUpdates()
+        } else {
+            clearBehind()
+            updateTick()
+        }
         render()
     }
 
@@ -799,5 +842,10 @@ extension AppDelegate {
         dropStaged()
     }
 
-    @objc func openReleases() { NSWorkspace.shared.open(Release.page) }
+    // A row the user has clicked goes away until the days behind add up again, so a network that never reaches GitHub isn't nagged
+    @objc func openReleases() {
+        clearBehind()
+        openPage(Release.page)
+        render()
+    }
 }

@@ -2750,7 +2750,8 @@ func makeImageSource(in updates: String) -> String {
     return source
 }
 func forgetUpdates() {
-    for key in ["lastUpdateCheck", "automaticUpdatesOff", "manualBuild", "failedBuild", "unsupportedRelease", "handoff"] { prefs.removeObject(forKey: key) }
+    for key in ["lastUpdateCheck", "automaticUpdatesOff", "manualBuild", "failedBuild", "unsupportedRelease", "handoff",
+                "behindDays", "behindDay", "behindBuild"] { prefs.removeObject(forKey: key) }
 }
 func updatesGroup() {
     // A rule read back as macOS compiled it, nil when macOS cannot compile it
@@ -2822,6 +2823,13 @@ func updatesGroup() {
           && !trustedHop(URL(string: "http://github.com/a"), hops: 1) && !trustedHop(URL(string: "https://example.com/a"), hops: 1)
           && !trustedHop(URL(string: "https://github.com/a"), hops: 6) && !trustedHop(nil, hops: 1),
           "downloads follow only secure redirects among GitHub's own hosts, and only a few")
+    check(trustedHop(URL(string: "https://release-assets.githubusercontent.com/c"), hops: 1)
+          && trustedHop(URL(string: "https://some-new-host.githubusercontent.com/d"), hops: 1),
+          "a host GitHub adds under githubusercontent.com is followed, so a move there doesn't stop the updates")
+    check(trustedHop(URL(string: "https://Release-Assets.GitHubUserContent.com/c"), hops: 1), "a host is compared whatever its case")
+    for lookalike in ["githubusercontent.com.example.com", "evilgithubusercontent.com", "github.com.example.com", "githubusercontent.com"] {
+        check(!trustedHop(URL(string: "https://\(lookalike)/a"), hops: 1), "\(lookalike) is not one of GitHub's hosts")
+    }
 
     let updates = updatesFolder()
 
@@ -3349,12 +3357,64 @@ func scheduleGroup() {
         check(abs((app.update.retry?.timeIntervalSinceNow ?? 0) - 3600) < 5, "a clock set back days does not stretch the hour before the retry")
 
         app.update.retry = nil
+        // Days behind: the failed check above counted today, and the dates after it stand for the days with a check that follow
+        check(app.behindDays == 1 && !app.manualUpdate, "a failed check counts its day as one without confirming the app is up to date")
+        let firstDay = Calendar.current.startOfDay(for: Date()).addingTimeInterval(10 * 3600)
+        func behindOn(_ days: Range<Int>, twice: Bool = false) {
+            for n in days {
+                let date = Calendar.current.date(byAdding: .day, value: n, to: firstDay)!
+                app.noteBehind(at: date)
+                if twice { app.noteBehind(at: date.addingTimeInterval(3600)) }
+            }
+        }
+        app.clearBehind()
+        behindOn(0..<13, twice: true)
+        check(app.behindDays == 13 && !app.manualUpdate, "13 days behind, each counted once however many checks fail on it, leave no row")
+        let shownUsage = app.store.usage, shownChecking = app.checking, shownNeutral = app.neutralUntil
+        app.store.usage = [:]
+        app.checking.removeAll()
+        app.neutralUntil = .distantPast
+        app.redraw(at: Date())
+        let drawnBefore = app.lastDrawn
+        behindOn(13..<14)
+        check(app.manualUpdate && app.behindDays == 14, "the 14th day behind brings the row to update by hand")
+        check(drawnBefore == "" && app.lastDrawn == "neutral", "and the item comes back to the bar at once, even with nothing else to show")
+        app.store.usage = shownUsage
+        app.checking = shownChecking
+        app.neutralUntil = shownNeutral
+        app.installedBuild = 4
+        check(app.behindDays == 0 && !app.manualUpdate, "a new version, installed by hand or by itself, starts from zero")
+        app.installedBuild = 3
+        app.clearBehind()
+        behindOn(0..<1)
+        behindOn(20..<21)
+        check(app.behindDays == 2 && !app.manualUpdate,
+              "days with the Mac off or asleep don't count, so two failures 20 days apart are 2 days")
+        app.clearBehind()
+        behindOn(0..<14)
+        var opened: [URL] = []
+        app.openPage = { opened.append($0) }
+        app.openReleases()
+        check(opened == [Release.page] && app.behindDays == 0 && !app.manualUpdate,
+              "clicking the row opens the releases page and starts the count again")
+        app.clearBehind()
+        app.update.cancel = {}
+        app.updateTick()
+        check(app.behindDays == 1, "a check or a preparation that never ends counts its day as one behind")
+        app.update.cancel = nil
+        behindOn(0..<14)
+        answer = "3 14.0"
+        app.updateTick()
+        settle()
+        check(app.behindDays == 0 && !app.manualUpdate, "a check that finds no newer version clears the days behind and the row")
+        prefs.removeObject(forKey: "lastUpdateCheck")
         answer = "4 14.0"
         try! fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: updates + "/installed")
         app.updateTick()
         settle()
         check(app.manualUpdate && prefs.integer(forKey: "manualBuild") == 4 && asked.last == Release.build,
               "a newer build the user's copy cannot take on its own becomes the menu row, without downloading it")
+        check(app.behindDays == 1, "a newer version not installed yet counts its day as one behind")
         try! fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: updates + "/installed")
         app.optionHeld = { false }
         let menu = NSMenu()
@@ -3440,12 +3500,14 @@ func scheduleGroup() {
         answer = "4 15.1"
         prefs.set(4, forKey: "manualBuild")
         prefs.set(2, forKey: "failedBuild")
+        behindOn(0..<14)
         let beforeNewer = asked.count
         app.updateTick()
         settle()
         check(asked.count == beforeNewer + 1 && asked.last == Release.build, "a build announced for a newer macOS is not downloaded")
         check(!app.manualUpdate && prefs.object(forKey: "lastUpdateCheck") != nil && prefs.integer(forKey: "failedBuild") == 2,
               "it ends the day's check like an installed build, with no row and without being marked as failed")
+        check(app.behindDays == 0, "a newer version for a newer macOS counts as up to date, so it clears the days behind")
         app.macOS = macOS(15, 1)
         prefs.removeObject(forKey: "lastUpdateCheck")
         app.updateTick()
@@ -3640,10 +3702,13 @@ func scheduleGroup() {
         check(prefs.bool(forKey: "automaticUpdatesOff") && cancelled > 0 && app.update.cancel == nil && app.update.retry == nil
               && !app.manualUpdate && asked.count == beforeOff,
               "switching updates off stops what is in flight, and a newer build announced late downloads nothing")
+        behindOn(0..<20)
+        check(!app.manualUpdate, "with automatic updates off there is no row, whatever the days behind")
         app.menuNeedsUpdate(menu)
         check(menuRow(menu, automaticRow)?.state == .off && menuRow(menu, releasesRow) == nil,
               "switched off, the menu shows the switch off and no update row")
         app.toggleAutomaticUpdates()
+        check(app.behindDays == 0, "switching updates back on starts the days behind from zero")
         let afterOn = asked.count
         let again = pending
         try! Data("4 14.0\n".utf8).write(to: lateFile)
