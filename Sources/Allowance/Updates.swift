@@ -92,6 +92,8 @@ extension AppDelegate {
     // when no check can start.
     @objc func screensWoke() { screensAsleep = false; render(); refreshIfEligible() }
     @objc func woke() { render(); refreshIfEligible(); updateTick() }
+    // Increase Contrast changes the colors but not the name of the appearance, so macOS would go on showing the old image
+    @objc func displayOptionsChanged() { redraw(at: Date(), force: true) }
 
     @objc func clockChanged() {
         // The rings and the neutral minute count the seconds that really passed, even when the time of the Mac is

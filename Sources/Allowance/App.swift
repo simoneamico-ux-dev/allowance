@@ -145,6 +145,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         nc.addObserver(self, selector: #selector(woke), name: NSWorkspace.didWakeNotification, object: nil)
         nc.addObserver(self, selector: #selector(screensSlept), name: NSWorkspace.screensDidSleepNotification, object: nil)
         nc.addObserver(self, selector: #selector(screensWoke), name: NSWorkspace.screensDidWakeNotification, object: nil)
+        nc.addObserver(self, selector: #selector(displayOptionsChanged),
+                       name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(clockChanged), name: .NSSystemClockDidChange, object: nil)
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(reopened), name: reopenNotification, object: nil)
     }
@@ -245,7 +247,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func render() { redraw(at: Date()) }
 
-    func redraw(at now: Date) {
+    func redraw(at now: Date, force: Bool = false) {
         if !checking.isEmpty && now >= checkingUntil {
             checking.removeAll()
             if store.visibleServices(at: now).isEmpty { neutralUntil = now.addingTimeInterval(60) }
@@ -253,9 +255,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // An open menu keeps the neutral minute, as the menu itself does, so old numbers give way to the rings and the
         // item hides once the menu closes.
         let state = state(at: now, neutralShown: menuOpen ? true : nil)
-        // The status line rewrites its files often, so the item is redrawn only when what you see changes
+        // The status line rewrites its files often, so the item is redrawn only when what you see changes, or its colors do
         let signature = barSignature(state, at: now)
-        if signature != lastDrawn {
+        if force || signature != lastDrawn {
             lastDrawn = signature
             switch state {
             case .hidden: hide()

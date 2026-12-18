@@ -24,6 +24,16 @@ func fillColor(_ l: Limit?, service color: NSColor, at now: Date = Date()) -> NS
 let trackColor = NSColor(name: nil) { appearance in
     appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .white.withAlphaComponent(0.45) : .black.withAlphaComponent(0.25)
 }
+// In the menu bar macOS gives its secondary color as an opaque middle grey, which vanishes on a bar of the same
+// brightness, like a blue one. The dash takes that color as macOS gives it elsewhere, so Increase Contrast reaches it.
+let dashColor = NSColor(name: nil) { appearance in
+    let elsewhere: [NSAppearance.Name] = [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]
+    var color = NSColor.secondaryLabelColor
+    NSAppearance(named: appearance.bestMatch(from: elsewhere) ?? .aqua)?.performAsCurrentDrawingAppearance {
+        color = NSColor.secondaryLabelColor.usingColorSpace(.sRGB) ?? color
+    }
+    return color
+}
 func str(_ s: String, _ f: NSFont, _ c: NSColor = .labelColor) -> NSAttributedString {
     NSAttributedString(string: s, attributes: [.font: f, .foregroundColor: c])
 }
@@ -58,7 +68,7 @@ func barImage(_ list: [Reading], at now: Date = Date()) -> NSImage {
             for (row, l) in [s.usage.session, s.usage.weekly].enumerated() {
                 let y = row == 0 ? H / 2 - lineH + 0.5 : H / 2 - 0.5
                 guard s.current else {
-                    NSColor.secondaryLabelColor.setFill()
+                    dashColor.setFill()
                     NSBezierPath(roundedRect: NSRect(x: x0 + iconSize + 3, y: y + lineH / 2 - 0.6, width: dashW, height: 1.2),
                                  xRadius: 0.6, yRadius: 0.6).fill()
                     continue

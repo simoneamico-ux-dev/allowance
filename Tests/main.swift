@@ -256,6 +256,30 @@ func numbersGroup() {
     let otherStale = barImage([Reading(service: .claude, usage: reading(80, 5, updated: t0), current: false)])
     check(staleItem.tiffRepresentation == otherStale.tiffRepresentation && staleItem.tiffRepresentation != currentItem.tiffRepresentation,
           "a reading that is not current shows the same dashes whatever its numbers, in place of bars and numbers")
+    // An opaque grey, as macOS makes secondary text in the menu bar, vanished on a middle grey bar. There the dash must
+    // move the grey by at least 40 of 255 levels, lighter under a dark appearance and darker under a light one.
+    func dashShift(in name: NSAppearance.Name) -> Int {
+        let image = barImage([Reading(service: .claude, usage: Usage(sample), current: false)])
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(image.size.width) * 2, pixelsHigh: Int(image.size.height) * 2,
+                                   bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                   bytesPerRow: 0, bitsPerPixel: 0)!
+        rep.size = image.size
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor(deviceRed: 124 / 255, green: 124 / 255, blue: 124 / 255, alpha: 1).setFill()
+        NSRect(origin: .zero, size: image.size).fill()
+        NSAppearance(named: name)!.performAsCurrentDrawingAppearance { image.draw(in: NSRect(origin: .zero, size: image.size)) }
+        NSGraphicsContext.restoreGraphicsState()
+        // The dash ends the image, so its middle is measured from the right edge, away from the mark
+        let shifts = ((rep.pixelsWide - 12)..<(rep.pixelsWide - 2)).flatMap { x in
+            (0..<rep.pixelsHigh).map { y in Int((rep.colorAt(x: x, y: y)!.redComponent * 255).rounded()) - 124 }
+        }
+        return shifts.max { abs($0) < abs($1) }!
+    }
+    let darkBars: [NSAppearance.Name] = [.darkAqua, .vibrantDark, .accessibilityHighContrastDarkAqua, .accessibilityHighContrastVibrantDark]
+    let lightBars: [NSAppearance.Name] = [.aqua, .vibrantLight, .accessibilityHighContrastAqua, .accessibilityHighContrastVibrantLight]
+    check(darkBars.allSatisfy { dashShift(in: $0) >= 40 } && lightBars.allSatisfy { dashShift(in: $0) <= -40 },
+          "on a middle grey bar the dash stands out under every appearance, lighter on a dark menu bar and darker on a light one")
     let delegateMethods = [#selector(NSMenuDelegate.menuNeedsUpdate(_:)), #selector(NSMenuDelegate.menuWillOpen(_:)),
                            #selector(NSMenuDelegate.menuDidClose(_:)),
                            #selector(NSApplicationDelegate.applicationShouldHandleReopen(_:hasVisibleWindows:))]
