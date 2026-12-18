@@ -71,7 +71,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var openPage: (URL) -> Void = { _ = NSWorkspace.shared.open($0) }
     var verifyApp: (URL, Int) -> Bool = appMatches
     // A test replaces it with a detach that hangs, as the disk tools do while the service macOS uses for disk images is stuck
-    var detachImage: (URL) -> Bool = detachAll
+    var detachImage: (URL, URL?) -> Bool = { detachAll($0, mount: $1) }
     // A test replaces it to look at what the app had already read and drawn at the moment it confirms
     var confirmLaunch: ([String], Int) -> Void = { confirmUpdate(arguments: $0, build: $1) }
     // The app on disk this run started from: the helper starts only while it's still there

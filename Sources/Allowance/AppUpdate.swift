@@ -299,10 +299,13 @@ func isMountPoint(_ folder: URL) -> Bool {
     return stat(folder.path, &inner) == 0 && stat(folder.deletingLastPathComponent().path, &outer) == 0 && inner.st_dev != outer.st_dev
 }
 
+// Where `hdiutil` is, which a test changes to stand for a macOS that no longer has it
+var hdiutilPath = "/usr/bin/hdiutil"
+
 // The devices `hdiutil` (the macOS tool for disk images) still lists for an image, found by the image's path; nil when
 // it can't answer. Listing isn't deprecated on macOS 27; `diskutil image info` would attach the image to read it.
 func attachedDevices(of image: URL) -> [String]? {
-    guard let data = systemToolOutput("/usr/bin/hdiutil", ["info", "-plist"]),
+    guard let data = systemToolOutput(hdiutilPath, ["info", "-plist"]),
           let info = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any] else { return nil }
     let target = physical(image.path) ?? image.path
     let images = info["images"] as? [[String: Any]] ?? []
@@ -312,15 +315,26 @@ func attachedDevices(of image: URL) -> [String]? {
     }
 }
 
-// Detached by device, so an image mounted without a volume goes too; true when `hdiutil` no longer lists it
+/*
+ * Detached by device, so an image mounted without a volume goes too; true
+ * when `hdiutil` no longer lists it. Should `hdiutil` stop answering, as it
+ * would on a macOS without it, the volume at `mount` is ejected instead,
+ * which takes the whole image with it, and true means it's no longer there.
+ */
 @discardableResult
-func detachAll(_ image: URL) -> Bool {
+func detachAll(_ image: URL, mount: URL? = nil) -> Bool {
     for force in [false, true] {
-        guard let devices = attachedDevices(of: image) else { continue }
-        if devices.isEmpty { return true }
-        for device in devices { runSystemTool("/usr/sbin/diskutil", ["eject"] + (force ? ["force"] : []) + [device]) }
+        let eject = ["eject"] + (force ? ["force"] : [])
+        if let devices = attachedDevices(of: image) {
+            if devices.isEmpty { return true }
+            for device in devices { runSystemTool("/usr/sbin/diskutil", eject + [device]) }
+        } else if let mount, isMountPoint(mount) {
+            // `diskutil` finds a volume only by the path it's mounted at, links resolved: the staging folder's /var is /private/var
+            runSystemTool("/usr/sbin/diskutil", eject + [canonical(mount.path)])
+        }
     }
-    return attachedDevices(of: image)?.isEmpty == true
+    if let devices = attachedDevices(of: image) { return devices.isEmpty }
+    return mount.map { !isMountPoint($0) } ?? false
 }
 
 // A signature or an image that isn't mine, or one too large, is rejected for good, while anything else may go better in an hour
@@ -337,7 +351,7 @@ func attached(_ image: URL, at mount: URL, going: () -> Bool = { true }, _ body:
     let mounted = mountImage(image, at: mount)
     let result = mounted && isMountPoint(mount) && going() ? body(mount) : .failed
     // A device left mounted would stay until the next restart, so the attempt is treated as failed, unless it was rejected anyway
-    return detachAll(image) || result == .rejected ? result : .failed
+    return detachAll(image, mount: mount) || result == .rejected ? result : .failed
 }
 
 // `going` turns false when updates are turned off
@@ -805,8 +819,9 @@ extension AppDelegate {
             // The image is mounted only once its folder exists, so a quit during the download asks nothing of the disk tools
             if FileManager.default.fileExists(atPath: folder.appendingPathComponent("image").path) {
                 let detach = detachImage, image = folder.appendingPathComponent("Allowance.dmg"), done = DispatchSemaphore(value: 0)
+                let mount = folder.appendingPathComponent("image")
                 DispatchQueue.global(qos: .userInitiated).async {
-                    _ = detach(image)
+                    _ = detach(image, mount)
                     done.signal()
                 }
                 // A log out waits for every app to quit, so a stuck disk tool can hold it up for 5 seconds at most

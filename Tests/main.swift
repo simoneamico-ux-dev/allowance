@@ -2952,6 +2952,25 @@ func updatesGroup() {
     check(detachAll(bareImage), "an image attached without a volume is detached by its device")
     expect(attachedDevices(of: bareImage), [], "an image detached by its device is no longer attached")
     clearStaging(bare)
+    // On a macOS without `hdiutil`, with a file still open on the volume, so only the forced eject takes it away
+    let toolless = stagingFolder(for: URL(fileURLWithPath: updates))!, toollessImage = toolless.appendingPathComponent("Allowance.dmg")
+    check(runSystemTool("/usr/bin/hdiutil", ["create", "-quiet", "-volname", "Allowance", "-srcfolder", imageSource, "-format", "UDZO",
+                                             toollessImage.path]), "an image for a Mac without hdiutil is created")
+    try! fm.createDirectory(at: toolless.appendingPathComponent("image"), withIntermediateDirectories: false)
+    var heldOnImage: FileHandle?
+    hdiutilPath = updates + "/no-hdiutil"
+    let toollessResult = attached(toollessImage, at: toolless.appendingPathComponent("image")) { root in
+        heldOnImage = FileHandle(forReadingAtPath: root.path + "/Allowance.app/Contents/Info.plist")
+        return .ready(root)
+    }
+    hdiutilPath = "/usr/bin/hdiutil"
+    check(heldOnImage != nil && toollessResult == .ready(toolless.appendingPathComponent("image"))
+          && attachedDevices(of: toollessImage) == [],
+          "without hdiutil an image is detached by its mount point, even with a file open on it, and its result returned")
+    try? heldOnImage?.close()
+    // Something is left to detach only when the check above fails
+    detachAll(toollessImage)
+    clearStaging(toolless)
     let junkStage = stagingFolder(for: URL(fileURLWithPath: updates))!
     fm.createFile(atPath: junkStage.path + "/Allowance.dmg", contents: Data("not an image".utf8))
     try! fm.createDirectory(at: junkStage.appendingPathComponent("image"), withIntermediateDirectories: false)
@@ -3638,27 +3657,34 @@ func scheduleGroup() {
         app.idleSeconds = { 0 }
         clearStaging(ready)
 
-        // Quitting while an image is mounted
-        let preparing = stagingFolder(for: app.installedApp)!, preparingImage = preparing.appendingPathComponent("Allowance.dmg")
-        check(runSystemTool("/usr/bin/hdiutil", ["create", "-quiet", "-volname", "Allowance", "-srcfolder", imageSource, "-format", "UDZO",
-                                                 preparingImage.path]), "an image to prepare is created")
-        try! fm.createDirectory(at: preparing.appendingPathComponent("image"), withIntermediateDirectories: false)
-        check(mountImage(preparingImage, at: preparing.appendingPathComponent("image")), "the image to prepare is mounted")
-        app.update.preparing = preparing
-        expect(attachedDevices(of: preparingImage)?.count, 1, "the image being prepared is attached before quitting")
-        // A file still open on the volume, as while the app is copied from it, turns down the plain detach
-        let held = FileHandle(forReadingAtPath: preparing.path + "/image/Allowance.app/Contents/Info.plist")
-        check(held != nil, "a file on the image being prepared is held open")
-        app.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
-        check(attachedDevices(of: preparingImage) == [] && !fm.fileExists(atPath: preparing.path),
-              "quitting while an image is being prepared detaches it, even with a file open on it, and removes its folder")
-        try? held?.close()
-        app.update.preparing = nil
+        // Quitting while an image is mounted, also on a macOS without `hdiutil`, where the volume is ejected by its mount point
+        for (tool, how) in [("/usr/bin/hdiutil", ""), (updates + "/no-hdiutil", ", without hdiutil too")] {
+            let preparing = stagingFolder(for: app.installedApp)!, preparingImage = preparing.appendingPathComponent("Allowance.dmg")
+            check(runSystemTool("/usr/bin/hdiutil", ["create", "-quiet", "-volname", "Allowance", "-srcfolder", imageSource,
+                                                     "-format", "UDZO", preparingImage.path]), "an image to prepare is created")
+            try! fm.createDirectory(at: preparing.appendingPathComponent("image"), withIntermediateDirectories: false)
+            check(mountImage(preparingImage, at: preparing.appendingPathComponent("image")), "the image to prepare is mounted")
+            app.update.preparing = preparing
+            expect(attachedDevices(of: preparingImage)?.count, 1, "the image being prepared is attached before quitting")
+            // A file still open on the volume, as while the app is copied from it, turns down the plain detach
+            let held = FileHandle(forReadingAtPath: preparing.path + "/image/Allowance.app/Contents/Info.plist")
+            check(held != nil, "a file on the image being prepared is held open")
+            hdiutilPath = tool
+            app.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+            hdiutilPath = "/usr/bin/hdiutil"
+            check(attachedDevices(of: preparingImage) == [] && !fm.fileExists(atPath: preparing.path),
+                  "quitting while an image is being prepared detaches it, even with a file open on it, and removes its folder" + how)
+            try? held?.close()
+            // Something is left to detach only when the check above fails
+            detachAll(preparingImage)
+            clearStaging(preparing)
+            app.update.preparing = nil
+        }
 
         // Quitting during the download, before the image has a folder to be mounted in
         let realDetach = app.detachImage
         var detaches = 0
-        app.detachImage = { _ in detaches += 1; return true }
+        app.detachImage = { _, _ in detaches += 1; return true }
         let downloading = stagingFolder(for: app.installedApp)!
         app.update.preparing = downloading
         app.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
@@ -3668,7 +3694,7 @@ func scheduleGroup() {
 
         // Quitting while a disk tool hangs
         let release = DispatchSemaphore(value: 0), finished = DispatchSemaphore(value: 0)
-        app.detachImage = { _ in
+        app.detachImage = { _, _ in
             _ = release.wait(timeout: .now() + 30)
             finished.signal()
             return false
