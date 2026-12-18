@@ -23,7 +23,7 @@ minimum=$(sed -n 's/^minimum=//p' "$root/Tools/bundle.sh")
 xcrun --find actool >/dev/null 2>&1 || { echo "The icon needs actool, which comes with Xcode."; exit 1; }
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-swift "$root/Tools/appicon.swift" "$tmp/AppIcon.icon"
+swift -swift-version 5 "$root/Tools/appicon.swift" "$tmp/AppIcon.icon"
 mkdir "$tmp/out"
 if ! xcrun actool "$tmp/AppIcon.icon" --compile "$tmp/out" --platform macosx --minimum-deployment-target "$minimum" --app-icon AppIcon \
   --standalone-icon-behavior all --output-partial-info-plist "$tmp/partial.plist" --errors --warnings --output-format human-readable-text \

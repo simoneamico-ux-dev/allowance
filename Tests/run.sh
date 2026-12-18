@@ -40,8 +40,8 @@ cleanup() {
   exit "$outcome"
 }
 trap cleanup EXIT
-swiftc -typecheck "$root"/Sources/Allowance/*.swift "$root/Sources/main.swift"
-swiftc "$root"/Sources/Allowance/*.swift "$root/Tests/main.swift" -o "$bin"
+swiftc -swift-version 5 -typecheck "$root"/Sources/Allowance/*.swift "$root/Sources/main.swift"
+swiftc -swift-version 5 "$root"/Sources/Allowance/*.swift "$root/Tests/main.swift" -o "$bin"
 # A list that cannot be read must not pass for a run with nothing to run
 listed=$("$bin" --list) && [ -n "$listed" ] || { echo "FAILED: the tests did not list their groups"; exit 1; }
 # A group named on the command line becomes part of folder names, so it must be one of the list, and named only once

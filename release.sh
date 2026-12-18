@@ -128,7 +128,7 @@ volume=Allowance
 mkdir "$out/image"
 ditto "$app" "$out/image/Allowance.app"
 ln -s /Applications "$out/image/Applications"
-swift "$src/Tools/dmgwindow.swift" "$out/image" "$volume"
+swift -swift-version 5 "$src/Tools/dmgwindow.swift" "$out/image" "$volume"
 hdiutil create -quiet -volname "$volume" -srcfolder "$out/image" -format UDZO "$image"
 rm -rf "$out/image"
 # The installed copies take a build only on the macOS it opens on, read from the app so the two always agree, and written

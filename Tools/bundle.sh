@@ -20,8 +20,10 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 echo "Building for Apple Silicon and Intel…"
+# Swift 5 mode, which the code is written for, so a compiler that one day defaults to Swift 6 still builds it
 for arch in arm64 x86_64; do
-  swiftc -O -target "$arch-apple-macos$minimum" "$@" "$root"/Sources/Allowance/*.swift "$root/Sources/main.swift" -o "$tmp/$arch"
+  swiftc -O -swift-version 5 -target "$arch-apple-macos$minimum" "$@" \
+    "$root"/Sources/Allowance/*.swift "$root/Sources/main.swift" -o "$tmp/$arch"
 done
 
 mkdir -p "$out/Contents/MacOS" "$out/Contents/Resources"
