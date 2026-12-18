@@ -2792,11 +2792,15 @@ func updatesGroup() {
     expect(announced?.build, 42, "the announcement starts with the build")
     expect(announced.map { [$0.macOS.majorVersion, $0.macOS.minorVersion, $0.macOS.patchVersion] }, [14, 10, 2],
            "and ends with the macOS it needs, all three numbers")
-    for malformed in ["42", "42 ", "14.0", "42  14.0", "42 14.0 x", "0 14.0", "42 fourteen", "42 14.0x", "42\t14.0", "",
+    for malformed in ["42", "42 ", "14.0", "42  14.0", "0 14.0", "42 fourteen", "42 14.0x", "42\t14.0", "",
                       "+42 14.0", "042 14.0", "42\n 14.0"] {
         check(announcement(malformed) == nil, "\(malformed.debugDescription) is not an announcement")
     }
     check(announcement(nil) == nil, "no text is no announcement")
+    for grown in ["42 14.0 x", "42 14.0 sha256:0a1b\n", "42 14.0\nanother line", "\n42 14.0", "42 14.0\r\nanother line"] {
+        expect(announcement(grown).map { [$0.build, $0.macOS.majorVersion] }, [42, 14],
+               "\(grown.debugDescription) gives its build and macOS, and the rest is left to later versions")
+    }
     let releases = updatesFolder()
     for (i, (announced, minimum, matches)) in [((14, 0, 0), "14.0", true), ((14, 0, 0), "14", true), ((14, 0, 0), "13.6", false),
                                                ((14, 0, 0), "14.1", false), ((14, 0, 0), "14.0.1", false), ((14, 0, 0), "fourteen", false),
@@ -3281,7 +3285,7 @@ func scheduleGroup() {
         let app = AppDelegate()
         app.idleSeconds = { 0 }
         defer { tearDown(app) }
-        var spawned: [[String]] = [], quits = 0, spawnWorks = true
+        var spawned: [[String]] = [], quits = 0, spawnWorks = true, limits: [URL: Int] = [:]
         app.spawnHelper = { path, arguments in spawned.append([path] + arguments); return spawnWorks }
         app.quit = { quits += 1 }
         app.isPublished = true
@@ -3292,8 +3296,9 @@ func scheduleGroup() {
         var verifiedInstalled = true
         app.verifyApp = { url, build in url == app.installedApp && build == 3 && verifiedInstalled }
         var asked: [URL] = [], cancelled = 0, answer: String? = "3 14.0", pending: ((Download) -> Void)?, imageFails = false, imageTooLarge = false
-        app.download = { url, destination, _, done in
+        app.download = { url, destination, limit, done in
             asked.append(url)
+            limits[url] = limit
             if url == Release.build, let answer {
                 try? Data(answer.utf8).write(to: destination)
                 done(.saved(destination))
@@ -3317,6 +3322,8 @@ func scheduleGroup() {
         prefs.set(false, forKey: "automaticUpdatesOff")
         app.updateTick()
         settle()
+        check(limits[Release.build] == Release.maxAnnouncement && Release.maxAnnouncement >= 1024,
+              "the announcement may grow up to 1 KB, for the fields later versions add")
         check(asked == [Release.build] && prefs.object(forKey: "lastUpdateCheck") != nil && !app.manualUpdate,
               "the same build as the installed one ends the check for the day")
         app.optionHeld = { false }

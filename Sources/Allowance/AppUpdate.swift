@@ -46,6 +46,8 @@ enum Release {
     // GitHub answers through hosts of its own, so a redirect to any other address ends the check
     static let hosts: Set<String> = ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"]
     static let maxImage = 20_000_000
+    // Room for the fields a later version may add to the announcement
+    static let maxAnnouncement = 1024
     #if PUBLIC_RELEASE
     static let built = true
     #else
@@ -124,10 +126,13 @@ func atLeast(_ running: OperatingSystemVersion, _ needed: OperatingSystemVersion
     (running.majorVersion, running.minorVersion, running.patchVersion) >= (needed.majorVersion, needed.minorVersion, needed.patchVersion)
 }
 
-// The announcement release.sh writes in build.txt, that is the build, a space and the oldest macOS it opens on, as in "42 14.0"
+// The announcement release.sh writes in build.txt, that is the build, a space and the oldest macOS it opens on, as
+// in "42 14.0". What follows on that line, and every line after it, is left to later versions, so it can grow.
 func announcement(_ text: String?) -> (build: Int, macOS: OperatingSystemVersion)? {
-    guard let fields = text?.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: " ", omittingEmptySubsequences: false),
-          fields.count == 2, let build = buildNumber(String(fields[0])), String(build) == fields[0],
+    // `isNewline` also ends a line at "\r\n", which Swift reads as a single character
+    guard let line = text?.trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: \.isNewline).first else { return nil }
+    let fields = line.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: " ", omittingEmptySubsequences: false)
+    guard fields.count >= 2, let build = buildNumber(String(fields[0])), String(build) == fields[0],
           let macOS = systemVersion(String(fields[1])) else { return nil }
     return (build, macOS)
 }
@@ -650,7 +655,7 @@ extension AppDelegate {
         }
         guard networkUp == true, update.cancel == nil, due else { return }
         let run = update.run.current, file = FileManager.default.temporaryDirectory.appendingPathComponent("allowance-build-\(UUID().uuidString)")
-        update.cancel = download(Release.build, file, 64) { result in
+        update.cancel = download(Release.build, file, Release.maxAnnouncement) { result in
             guard case let .saved(saved) = result else {
                 return DispatchQueue.main.async { MainActor.assumeIsolated { self.announced(nil, run: run) } }
             }
