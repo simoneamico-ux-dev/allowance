@@ -60,14 +60,15 @@ func itemState(_ readings: [Reading], offline: Bool, checking: Bool, neutralShow
     return .neutral(offline ? .offline : checking ? .checking : .noData)
 }
 
-// The bar is redrawn only when what you see changes, including a bar going from empty to a sliver
+// The bar is redrawn only when what you see changes, including a bar going from empty to a sliver and the dashes, one per window
 func barSignature(_ state: ItemState, at now: Date = Date()) -> String {
     switch state {
     case .hidden: return ""
     case .neutral: return "neutral"
     case let .services(readings):
         return readings.map { r in
-            r.service.rawValue + (r.current ? [r.usage.session, r.usage.weekly].map { pct($0, at: now) + (($0?.used(at: now) ?? 0) > 0 ? "+" : "") }.joined() : "-")
+            guard r.current else { return r.service.rawValue + String(repeating: "-", count: r.usage.windows.count) }
+            return r.service.rawValue + r.usage.windows.map { pct($0, at: now) + (($0?.used(at: now) ?? 0) > 0 ? "+" : "") }.joined()
         }.joined()
     }
 }
@@ -91,8 +92,9 @@ func spoken(_ state: ItemState, now: Date = Date()) -> String {
     case let .neutral(kind): return spoken(kind)
     case let .services(readings):
         return readings.map { r in
-            r.current ? "\(r.service.name): \(L("5-hour limit")) \(pct(r.usage.session, at: now)), \(L("Weekly")) \(pct(r.usage.weekly, at: now))"
-                      : "\(r.service.name): \(L("Not available")), \(staleness(r.usage, now: now))"
+            guard r.current else { return "\(r.service.name): \(L("Not available")), \(staleness(r.usage, now: now))" }
+            let session = r.usage.noSession ? "" : "\(L("5-hour limit")) \(pct(r.usage.session, at: now)), "
+            return "\(r.service.name): \(session)\(L("Weekly")) \(pct(r.usage.weekly, at: now))"
         }.joined(separator: ". ")
     }
 }

@@ -76,7 +76,8 @@ extension AppDelegate: NSMenuDelegate {
                               weekly: sized(t.weekly, rowFont, fitting: spans.map { limitText("Weekly", "100%", resetPhrase($0)) }))
                 labels.age.alignment = .right
                 menu.addItem(textRow(sized(r.service.name, heading, .secondaryLabelColor), trailing: labels.age, top: 5, bottom: 3))
-                menu.addItem(textRow(labels.session))
+                // A plan without the 5-hour window has only the week, and a change of plan shows at the next opening
+                if !r.usage.noSession { menu.addItem(textRow(labels.session)) }
                 menu.addItem(textRow(labels.weekly))
                 show(t, in: labels)
                 rows[r.service] = labels

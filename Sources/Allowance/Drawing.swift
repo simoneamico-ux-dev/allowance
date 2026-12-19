@@ -1,8 +1,8 @@
 /* DESIGN ------------------------------------------------------------------
  * This file draws the menu bar item as an image, with the mark of each service,
- * two thin bars and the percentages. I chose not to fix the colors when the
- * image is created, so macOS picks them every time it draws the image and the
- * item adapts on its own to a light or dark menu bar.
+ * a thin bar for each of its windows and the percentages. I chose not to fix
+ * the colors when the image is created, so macOS picks them every time it
+ * draws the image and the item adapts on its own to a light or dark menu bar.
  * ------------------------------------------------------------------------- */
 
 import Cocoa
@@ -49,8 +49,10 @@ func barImage(_ list: [Reading], at now: Date = Date()) -> NSImage {
     let lineH = str("0", font).size().height
     // An empty bar already means 0%, so a value that can't be confirmed has no bar at all, only a short dash in its place
     let dashW: CGFloat = 7
+    // A plan without the 5-hour window shows only the week, in one row centered on the mark
+    let rows = { (u: Usage) in zip(u.noSession ? [(H - lineH) / 2] : [H / 2 - lineH + 0.5, H / 2 - 0.5], u.windows) }
     let colW = list.map { s in
-        s.current ? iconSize + 3 + barW + 3 + [s.usage.session, s.usage.weekly].map { str(pct($0, at: now), font).size().width }.max()!
+        s.current ? iconSize + 3 + barW + 3 + s.usage.windows.map { str(pct($0, at: now), font).size().width }.max()!
                   : iconSize + 3 + dashW
     }
     let width = ceil(colW.reduce(0, +) + CGFloat(max(list.count - 1, 0)) * gap)
@@ -65,8 +67,7 @@ func barImage(_ list: [Reading], at now: Date = Date()) -> NSImage {
                 b.fill(using: .sourceAtop)
                 return true
             }.draw(in: iconRect)
-            for (row, l) in [s.usage.session, s.usage.weekly].enumerated() {
-                let y = row == 0 ? H / 2 - lineH + 0.5 : H / 2 - 0.5
+            for (y, l) in rows(s.usage) {
                 guard s.current else {
                     dashColor.setFill()
                     NSBezierPath(roundedRect: NSRect(x: x0 + iconSize + 3, y: y + lineH / 2 - 0.6, width: dashW, height: 1.2),

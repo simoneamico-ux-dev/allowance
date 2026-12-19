@@ -153,7 +153,10 @@ final class Store {
             }
             return shown
         }
-        usage[.claude] = Usage(session: window("session"), weekly: window("weekly"))
+        // The newest reading that speaks of the session decides whether the plan has it. Only the live check of the
+        // configuration followed can deny it, since a snapshot without the session only means none is running.
+        let speaker = visible.first { Limit($0.json["session"]) != nil || ($0.live && comparable && $0.json["session"] is NSNull) }
+        usage[.claude] = Usage(session: window("session"), weekly: window("weekly"), noSession: speaker?.json["session"] is NSNull)
     }
 
     /*
@@ -260,9 +263,15 @@ final class Store {
          * For a window the log lacks, the one already known stays with its own
          * date, which makes the pair as old as that window, so the check that
          * renews it isn't put off. A window of another configuration doesn't
-         * stay, because it may belong to another account.
+         * stay, because it may belong to another account. A plan the live
+         * check found without the 5-hour window stays so until a reading
+         * brings that window, because a log can lack it on any plan.
          */
         for key in ["session", "weekly"] where json[key] == nil && old <= now() + 300 && stored["config"] as? String == config {
+            if stored[key] is NSNull {
+                json[key] = NSNull()
+                continue
+            }
             guard var kept = stored[key] as? [String: Any] else { continue }
             kept["observed"] = kept["observed"] ?? old
             json[key] = kept

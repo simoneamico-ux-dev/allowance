@@ -3,10 +3,21 @@
  * a single completion on the main queue whatever happens, an output capped
  * while it's read, and `SIGKILL` for a tool that ignores `SIGTERM` (`SIGTERM`
  * is the request to quit, which can be ignored, while `SIGKILL` can't). This
- * way nothing a tool does can block the app or make it quit.
+ * way nothing a tool does can block the app or make it quit. A tool still
+ * running at the time limit can get some patience before `SIGTERM`, so that
+ * the app stops waiting at once but doesn't cut what the tool is finishing.
  * ------------------------------------------------------------------------- */
 
 import Foundation
+
+/*
+ * Claude Code can lose its sign-in if it's stopped while renewing it, which
+ * may take 25 seconds, so a run still going at the time limit gets that long
+ * before `SIGTERM`, and Codex, which renews its sign-in too, the same. A new
+ * check of a service starts only after the previous one answered, so these
+ * runs can't pile up: each one is gone within 27 seconds of its answer.
+ */
+let renewalPatience: TimeInterval = 25
 
 final class ToolRun: @unchecked Sendable {
     // A write to a tool that has already quit must fail as an error instead of closing the app with `SIGPIPE`, the
@@ -35,7 +46,7 @@ final class ToolRun: @unchecked Sendable {
         process.standardError = FileHandle.nullDevice
     }
 
-    func start(deadline: TimeInterval) -> Bool {
+    func start(deadline: TimeInterval, patience: TimeInterval = 0) -> Bool {
         /*
          * `availableData` raises an Objective-C exception, which Swift can't
          * catch, when the descriptor (the number the system knows an open pipe
@@ -62,7 +73,7 @@ final class ToolRun: @unchecked Sendable {
             process.terminationHandler = nil
             return false
         }
-        queue.asyncAfter(deadline: .now() + deadline) { self.timedOut = true; self.end() }
+        queue.asyncAfter(deadline: .now() + deadline) { self.timedOut = true; self.end(patience: patience) }
         return true
     }
 
@@ -88,18 +99,20 @@ final class ToolRun: @unchecked Sendable {
         if eof && status != nil { end() } else if status != nil { queue.asyncAfter(deadline: .now() + 1) { self.end() } }
     }
 
-    private func end() {
+    // Past the output cap there's no patience, because a tool that floods its output isn't finishing anything
+    private func end(patience: TimeInterval = 0) {
         guard !over else { return }
         over = true
         output.fileHandleForReading.readabilityHandler = nil
         process.terminationHandler = nil
         onOutput = nil
         closeInput()
-        // A tool that ignores `SIGTERM` gets `SIGKILL` after a short margin of 2 seconds, so nothing piles up
-        if process.isRunning {
-            process.terminate()
-            let pid = process.processIdentifier
-            queue.asyncAfter(deadline: .now() + 2) { if self.process.isRunning { kill(pid, SIGKILL) } }
+        // A tool still running gets `SIGTERM` after its patience, and if it ignores that, `SIGKILL` 2 seconds later
+        queue.asyncAfter(deadline: .now() + patience) {
+            guard self.process.isRunning else { return }
+            self.process.terminate()
+            let pid = self.process.processIdentifier
+            self.queue.asyncAfter(deadline: .now() + 2) { if self.process.isRunning { kill(pid, SIGKILL) } }
         }
         let data = buffer, code = timedOut ? nil : status
         DispatchQueue.main.async { self.done(data, code) }

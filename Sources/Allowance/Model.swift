@@ -4,7 +4,9 @@
  * the colors of their rings in the app icon. I chose that a value that can't be
  * trusted never reaches the screen, so out-of-range percentages are treated as
  * missing, while for a reset more than 400 days away only the date is dropped
- * and the window is kept.
+ * and the window is kept. A plan without the 5-hour window keeps a null in its
+ * place, which only the live check writes, because the snapshots and the logs
+ * can lack a window on any plan.
  * ------------------------------------------------------------------------- */
 
 import Cocoa
@@ -54,6 +56,8 @@ struct Limit {
 
 struct Usage {
     let session: Limit?, weekly: Limit?
+    // The plan has no 5-hour window, as the live check said with a null in its place, so the week is all there is to show
+    let noSession: Bool
     private let timestamp: Date?
 
     init(_ json: [String: Any]) {
@@ -65,14 +69,19 @@ struct Usage {
         }
         session = dated("session")
         weekly = dated("weekly")
+        noSession = json["session"] is NSNull
         timestamp = seen
     }
 
-    init(session: Limit?, weekly: Limit?) {
-        self.session = session
+    init(session: Limit?, weekly: Limit?, noSession: Bool = false) {
+        self.session = noSession ? nil : session
         self.weekly = weekly
+        self.noSession = noSession
         timestamp = nil
     }
+
+    // The windows of the plan in the order of the bar, each with its numbers or nil when they're missing
+    var windows: [Limit?] { noSession ? [weekly] : [session, weekly] }
 
     // Windows can come from different readings, each with its own date, and one that has reset needs no observing.
     // A record with no window still running, such as one that hides the service, keeps the date of its reading.

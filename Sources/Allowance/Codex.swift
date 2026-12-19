@@ -114,7 +114,7 @@ func fetchCodexLive(_ tools: Tools, _ done: @escaping (Live) -> Void) {
         // `app-server` quits on its own when its standard input closes, so the input is closed as soon as both answers arrive
         if r[2] != nil && r[3] != nil { run.closeInput() }
     }
-    guard run.start(deadline: 20) else { done(.failed); return }
+    guard run.start(deadline: 20, patience: renewalPatience) else { done(.failed); return }
     run.write(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"allowance","version":"1"}}}"# + "\n")
 }
 
@@ -144,7 +144,10 @@ func parseLive(_ r: [Int: [String: Any]]) -> Live {
     }
     // "No limits" needs both windows present, each empty or of another length, for a known account: without one of
     // the two it isn't a sign-out.
-    if out.isEmpty { return rl.keys.contains("primary") && rl.keys.contains("secondary") ? .noLimits(account: id) : unknown }
+    let both = rl.keys.contains("primary") && rl.keys.contains("secondary")
+    if out.isEmpty { return both ? .noLimits(account: id) : unknown }
+    // A plan with only the week, as Pro has, sends it with the other window empty or of another length
+    if both, out["session"] == nil, out["weekly"] != nil { out["session"] = NSNull() }
     out["updated"] = now()
     return .limits(out, account: id)
 }

@@ -134,7 +134,7 @@ func fetchClaudeLive(_ tools: Tools, mayBeSignedIn: Bool, stored: String?, _ don
             done(claudeLive(claudeAnswer(from: data, status: status, pausing: account != .missing), without: account, stored: stored))
         }
     }
-    if !run.start(deadline: 30) { done(unasked) }
+    if !run.start(deadline: 30, patience: renewalPatience) { done(unasked) }
 }
 
 // Whatever goes wrong, the account read from the configuration is still news, and an account switch is noticed even
@@ -144,18 +144,24 @@ func claudeLive(from data: Data, status: Int32?, account: String, at steady: Con
     return .limits(limits, account: account)
 }
 
-// Without an account I can read, limits stay under the account of the record. Only a missing account can be a
-// sign-out, seen at once in a reply without limits, local or from the model, and at the second unclear one in a row.
+/*
+ * Without an account I can read, limits stay under the account of the record.
+ * Only a missing account can be a sign-out, seen at once in a reply without
+ * limits, local or from the model, and at the second unclear one in a row. Old
+ * bars show a sign-in, so they're only a failed check.
+ */
 func claudeLive(_ answer: ClaudeAnswer, without account: ClaudeAccount, stored: String?) -> Live {
     switch answer {
     case let .limits(limits): return .limits(limits, account: stored)
+    case .stale: return .failed
     case .withoutLimits, .reachedModel: return account == .missing ? .noLimits(account: nil) : .failed
     case .inconclusive: return account == .missing ? .noLimits(account: stored) : .failed
     }
 }
 
-// What a reply to `/usage` shows: the limits, a local reply without them, a reply that reached the model, or nothing either way
-enum ClaudeAnswer { case limits([String: Any]), withoutLimits, reachedModel, inconclusive }
+// What a reply to `/usage` shows: the limits, old bars it couldn't refresh, a local reply without limits, a reply that
+// reached the model, or nothing either way.
+enum ClaudeAnswer { case limits([String: Any]), stale, withoutLimits, reachedModel, inconclusive }
 
 // With `pausing` off, for a Claude Code that may be signed out, no reply touches the pauses: its record already stops the asking
 func claudeAnswer(from data: Data, status: Int32?, pausing: Bool = true, at steady: ContinuousClock.Instant = .now) -> ClaudeAnswer {
@@ -180,8 +186,10 @@ func claudeAnswer(from data: Data, status: Int32?, pausing: Bool = true, at stea
     }
     // A reply cut off at the time limit, or one that doesn't show it stayed local, says nothing either way
     guard local, status != nil else { return .inconclusive }
-    guard status == 0, let obj, obj["is_error"] as? Bool == false, let text = obj["result"] as? String,
-          let limits = parseClaudeUsage(text) else { return .withoutLimits }
+    guard status == 0, let obj, obj["is_error"] as? Bool == false, let text = obj["result"] as? String else { return .withoutLimits }
+    // While the limits can't be fetched, as when the provider limits these requests, `/usage` shows the last bars it had
+    if refreshFailed(text) { return .stale }
+    guard let limits = parseClaudeUsage(text) else { return .withoutLimits }
     return .limits(limits)
 }
 
@@ -219,10 +227,11 @@ func claudeLiveAllowed(now: Date = Date(), steady: ContinuousClock.Instant = .no
     return true
 }
 
-// Lines like "Current session: 15% used · ... · resets Dec 12 at 4:20pm (Europe/Rome)"
+// Lines like "Current session: 15% used · ... · resets Dec 12 at 4:20pm (Europe/Rome)". The limit messages of Claude
+// Code already call the session "5-hour limit", so a later `/usage` may name its line that way too.
 func parseClaudeUsage(_ text: String) -> [String: Any]? {
     var out: [String: Any] = [:]
-    for (key, label) in [("session", "Current session"), ("weekly", "Current week \\(all models\\)")] {
+    for (key, label) in [("session", "(?:Current session|5-hour limit)"), ("weekly", "Current week \\(all models\\)")] {
         let re = try! NSRegularExpression(pattern: label + #":\s*(\d+(?:\.\d+)?)% used(?:[^\n]*?resets ([^\n(]+?)\s*\(([^)\n]+)\))?"#)
         guard let m = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               let pr = Range(m.range(at: 1), in: text), let pct = Double(text[pr]) else { continue }
@@ -234,8 +243,36 @@ func parseClaudeUsage(_ text: String) -> [String: Any]? {
         if Limit(w) != nil { out[key] = w }
     }
     if out.isEmpty { return nil }
+    if out["session"] == nil, out["weekly"] != nil, !namesSession(text), !incomplete(text) { out["session"] = NSNull() }
     out["updated"] = now()
     return out
+}
+
+/*
+ * Every plan with the 5-hour window shows its line, even at 0% before the
+ * session starts, so a reply with the week and without it comes from a plan
+ * that has no such window. A line whose label, the text before its colon,
+ * still speaks of the session or of five hours may be that window under a new
+ * name or in a new shape, and a reply with incomplete data may have left it
+ * out: in both cases nothing is said of the window, so its row stays instead
+ * of disappearing. Only the label counts, because the rest of a line can hold
+ * a time like "5h".
+ */
+func namesSession(_ text: String) -> Bool {
+    text.split(whereSeparator: \.isNewline).contains { line in
+        guard let colon = line.firstIndex(of: ":") else { return false }
+        return line[..<colon].range(of: #"(?i)session|\bfive\b|\b5\s*-?\s*h(?:ours?|rs?)?\b"#, options: .regularExpression) != nil
+    }
+}
+
+// The notes of `/usage` on numbers it couldn't refresh or complete, matched with any apostrophe and hyphen
+func incomplete(_ text: String) -> Bool {
+    refreshFailed(text) || text.range(of: #"(?i)partial usage data|breakdown unavailable"#, options: .regularExpression) != nil
+}
+
+// Bars that Claude Code couldn't refresh, which it shows from its last reading
+func refreshFailed(_ text: String) -> Bool {
+    text.range(of: #"(?i)last.known usage|couldn.t refresh"#, options: .regularExpression) != nil
 }
 
 // "Dec 16 at 2pm" has no year, so it takes the year that puts it nearest to now: at the end of December a January

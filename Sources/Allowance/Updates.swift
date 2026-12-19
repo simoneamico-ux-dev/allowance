@@ -178,9 +178,9 @@ extension AppDelegate {
         guard eligible() else { return }
         if Date() >= nextResolve { resolve() }
         let now = Date()
-        // A window the numbers lack, or one already reset, was renewed by no file, so they can't put off the check that would bring it
+        // A window of the plan the numbers lack, or one already reset, was renewed by no file, so they can't put off its check
         refresh { service in
-            let whole = store.usage[service]?.limits.filter { !$0.expired(at: now) }.count == 2
+            let whole = store.usage[service]?.windows.allSatisfy { $0.map { !$0.expired(at: now) } ?? false } ?? false
             return (checks[service] ?? Checks()).due(age: whole ? store.age(service, at: now) : .infinity, at: now)
         }
     }

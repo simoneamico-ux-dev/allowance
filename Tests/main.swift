@@ -136,6 +136,34 @@ func usageGroup() {
     let notStarted = parseClaudeUsage("Current session: 0% used")
     check(percent(notStarted, "session") == 0 && (notStarted?["session"] as? [String: Any])?["resets_at"] == nil, "session not started, no reset")
 
+    // A plan without the 5-hour window, as a verified Ultra one, shows the week and no session line
+    let weekLine = "Current week (all models): 42% used · day 4 of 7 · resets Dec 16 at 2pm (Europe/Rome)"
+    let weekAlone = parseClaudeUsage(weekLine + "\nCurrent week (Fable): 0% used · resets Dec 16 at 2pm (Europe/Rome)")
+    check(weekAlone?["session"] is NSNull && percent(weekAlone, "weekly") == 42,
+          "a reply with the week and no session line comes from a plan without the 5-hour window")
+    check(!(usage?["session"] is NSNull) && !(notStarted?["session"] is NSNull), "a reply with the session line, even at 0%, comes from a plan with it")
+    let renamed = parseClaudeUsage("5-hour limit: 10% used · resets Dec 12 at 4:20pm (Europe/Rome)\n" + weekLine)
+    check(percent(renamed, "session") == 10 && (renamed?["session"] as? [String: Any])?["resets_at"] != nil,
+          "a session line named as in the limit messages, \"5-hour limit\", is still the session")
+    for label in ["Session", "Current 5h window", "Five-hour window", "5 hour limit", "Current 5-hours", "Rolling session (5 hours)"] {
+        let other = parseClaudeUsage("\(label): 10% used\n" + weekLine)
+        check(other?["session"] == nil && percent(other, "weekly") == 42,
+              "a percentage whose label speaks of the session or of five hours (\(label)) leaves that window unknown, never absent")
+    }
+    for line in ["Current session: not started", "Current session: 2h 50m left · 15% used"] {
+        let shaped = parseClaudeUsage(line + "\n" + weekLine)
+        check(shaped?["session"] == nil && percent(shaped, "weekly") == 42,
+              "a session line in a shape not known yet (\(line)) leaves that window unknown, never absent")
+    }
+    let crlf = parseClaudeUsage(weekLine + "\r\nCurrent session: not started")
+    check(crlf?["session"] == nil && percent(crlf, "weekly") == 42, "the label of every line counts, even in a reply whose lines end in \\r\\n")
+    let lateInWeek = parseClaudeUsage("Current week (all models): 98% used · resets in 5h 10m\nCurrent week (Fable): 0% used · resets in 5h 10m")
+    check(lateInWeek?["session"] is NSNull, "a time like 5h after the label of the week doesn't keep the week from standing alone")
+    for note in ["Partial usage data", "Per-model breakdown unavailable", "Showing last-known usage", "Couldn’t refresh usage data"] {
+        let noted = parseClaudeUsage(note + "\n" + weekLine)
+        check(noted?["session"] == nil && percent(noted, "weekly") == 42, "a reply with the note \"\(note)\" never says the plan lacks the 5-hour window")
+    }
+
     var rome = Calendar(identifier: .gregorian)
     rome.timeZone = TimeZone(identifier: "Europe/Rome")!
     func inRome(_ month: Int, _ day: Int, _ hour: Int, _ minute: Int = 0, year: Int = 2026) -> Date {
@@ -182,6 +210,20 @@ func usageGroup() {
     }
     if case .limits = claudeAnswer(from: claudeReply([:]), status: 0) { check(true, "") } else {
         check(false, "a clean reply shows the limits")
+    }
+    // Bars that Claude Code couldn't refresh are its last numbers, which only look new
+    for note in ["Showing last-known usage", "Showing last known usage", "Couldn’t refresh usage data", "Couldn't refresh usage data"] {
+        let old = claudeReply(["result": note + "\n" + usageText])
+        if case .stale = claudeAnswer(from: old, status: 0) { check(true, "") } else { check(false, "a reply with the note \"\(note)\" brings old bars") }
+        if case .accountOnly("A") = claudeLive(from: old, status: 0, account: "A") { check(true, "") } else {
+            check(false, "for a known account, old bars leave the numbers unconfirmed (\(note))")
+        }
+    }
+    if case .limits = claudeAnswer(from: claudeReply(["result": "Partial usage data\n" + usageText]), status: 0) { check(true, "") } else {
+        check(false, "a note on partial data doesn't make fresh bars old")
+    }
+    if case .failed = claudeLive(.stale, without: .missing, stored: "S") { check(true, "") } else {
+        check(false, "no account and old bars is only a failed check, never a sign-out")
     }
     let someLimits = parseClaudeUsage(usageText) ?? [:]
     if case let .limits(_, account) = claudeLive(.limits(someLimits), without: .missing, stored: "S") {
@@ -439,6 +481,35 @@ func viewGroup() {
     let mixed = spoken(bar(claudeNow, codexStale), now: at)
     check(inOrder(mixed, [Service.claude.name, "27%", "72%", Service.codex.name, duration(860)])
           && !mixed.contains("3%") && !mixed.contains("10%"), "VoiceOver says a stale reading is not available, and since when, without its old numbers")
+
+    // A plan without the 5-hour window shows its week alone, while a session merely missing keeps its place with a dash
+    let weekAlone = Reading(service: .claude, usage: Usage(["session": NSNull(), "weekly": ["used_percentage": 72, "resets_at": t0 + 86400], "updated": t0 - 60]))
+    let sessionUnknown = Reading(service: .claude, usage: Usage(["weekly": ["used_percentage": 72, "resets_at": t0 + 86400], "updated": t0 - 60]))
+    expect(spoken(bar(weekAlone)), "\(Service.claude.name): \(L("Weekly")) 72%", "VoiceOver reads only the week of a plan without the 5-hour window")
+    check(spoken(bar(sessionUnknown)).contains(L("5-hour limit")), "and still names a session that is merely missing")
+    check(barSignature(bar(weekAlone)) != barSignature(bar(sessionUnknown)), "the bar is redrawn when the plan loses or gains the 5-hour window")
+    let dashedAlone = Reading(service: .claude, usage: weekAlone.usage, current: false)
+    let dashedPair = Reading(service: .claude, usage: sessionUnknown.usage, current: false)
+    check(barSignature(bar(dashedAlone)) != barSignature(bar(dashedPair)), "and so is a bar of dashes, which has one for each window")
+    // The rows of ink right of the mark, from the top, in points
+    func inkRows(_ image: NSImage) -> (top: CGFloat, bottom: CGFloat) {
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(image.size.width) * 2, pixelsHigh: Int(image.size.height) * 2,
+                                   bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                   bytesPerRow: 0, bitsPerPixel: 0)!
+        rep.size = image.size
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSAppearance(named: .aqua)!.performAsCurrentDrawingAppearance { image.draw(in: NSRect(origin: .zero, size: image.size)) }
+        NSGraphicsContext.restoreGraphicsState()
+        let inked = (0..<rep.pixelsHigh).filter { y in (36..<rep.pixelsWide).contains { (rep.colorAt(x: $0, y: y)?.alphaComponent ?? 0) > 0.2 } }
+        return (CGFloat(inked.first ?? 0) / 2, CGFloat((inked.last ?? 0) + 1) / 2)
+    }
+    let alone = inkRows(barImage([weekAlone])), pair = inkRows(barImage([sessionUnknown]))
+    check(abs((alone.top + alone.bottom) / 2 - 11) < 1 && alone.bottom - alone.top < (pair.bottom - pair.top) * 0.7,
+          "the week alone is one row, centered on the mark, where a session merely missing keeps two")
+    let aloneDash = inkRows(barImage([dashedAlone])), pairDash = inkRows(barImage([dashedPair]))
+    check(abs((aloneDash.top + aloneDash.bottom) / 2 - 11) < 1 && aloneDash.bottom - aloneDash.top < (pairDash.bottom - pairDash.top) * 0.7,
+          "and when its numbers can't be confirmed, its single dash sits on the mark too")
     // Countdowns and ages under 100 days, from their parts, in every language and in both sizes of the menu's digits
     let languages = ["de", "en", "es-419", "es", "fr", "hi", "id", "it", "ja", "ko", "pt-BR"]
     check(languages.allSatisfy { id in
@@ -1164,6 +1235,39 @@ func runningGroup() {
     let broken = Pipe()
     try? broken.fileHandleForReading.close()
     check((try? broken.fileHandleForWriting.write(contentsOf: Data("x".utf8))) == nil, "a write to a tool that already exited fails instead of killing the app")
+
+    // Tools that print their process number and then wait, cut off at half a second, with some patience or none, as by default
+    func lingering(_ script: String, patience: TimeInterval? = nil) -> (pid: pid_t, start: Double, answered: Double)? {
+        var result: Data?
+        let start = uptime()
+        let run = ToolRun("/bin/sh", ["-c", script], environment: ["PATH": "/usr/bin:/bin"]) { data, _ in result = data }
+        guard patience.map({ run.start(deadline: 0.5, patience: $0) }) ?? run.start(deadline: 0.5) else { return nil }
+        waitFor("the answer at the time limit") { result != nil }
+        guard let pid = result.flatMap({ pid_t(String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)) }) else { return nil }
+        return (pid, start, uptime() - start)
+    }
+    func gone(_ pid: pid_t) -> Bool { kill(pid, 0) != 0 }
+    let quits = "echo $$; exec /bin/sleep 30", refuses = #"trap "" TERM; echo $$; exec /bin/sleep 30"#
+    if let hasty = lingering(quits) {
+        waitFor("a tool without patience to quit") { gone(hasty.pid) }
+        check(uptime() - hasty.start < 2, "by default, a tool still running at the time limit is asked to quit at once")
+    } else {
+        check(false, "a tool without patience starts and prints its process number")
+    }
+    // With 2 seconds of patience, `SIGTERM` comes at 2.5 seconds and `SIGKILL` at 4.5, so each check has a second of margin
+    if let patient = lingering(quits, patience: 2), let stubborn = lingering(refuses, patience: 2) {
+        check(patient.answered < 1.5 && !gone(patient.pid), "with patience, the answer still comes at the time limit while the tool goes on")
+        waitFor("most of the patience to pass") { uptime() - patient.start >= 1.5 }
+        check(!gone(patient.pid), "the tool is left alone during its patience")
+        waitFor("the tool to quit when asked after its patience") { gone(patient.pid) }
+        check(uptime() - patient.start < 4, "once the patience is over, the tool is asked to quit")
+        waitFor("a tool that refuses to quit to outlast the request") { uptime() - stubborn.start >= 3.5 }
+        check(!gone(stubborn.pid), "a tool that ignores the request to quit gets 2 more seconds")
+        waitFor("the tool that refuses to quit to be stopped") { gone(stubborn.pid) }
+        check(uptime() - stubborn.start < 7, "and is then stopped for good")
+    } else {
+        check(false, "tools with patience start and print their process number")
+    }
     setenv("CODEX_HOME", "/inherited/codex", 1)
     let seenByTool = runTool("/bin/sh", ["-c", #"printf '%s|%s' "${CLAUDE_CONFIG_DIR-unset}" "${CODEX_HOME-unset}""#], deadline: 5,
                              environment: Tools(homes: Homes(claude: "/x/claude/", codex: nil)).environment)
@@ -1377,6 +1481,27 @@ func codexGroup() {
     let unreachable: [String: Any] = ["id": 3, "error": ["code": -32603, "message": "failed to fetch codex rate limits"]]
     if case .accountOnly("user-1") = parseLive([2: chatgpt, 3: unreachable]) { check(true, "") } else {
         check(false, "limits that can't be fetched, as without a connection, never hide Codex")
+    }
+    // The answer of Pro since July 2026 (openai/codex#32707): the week in `primary` and nothing in `secondary`
+    let weekly40: [String: Any] = ["usedPercent": 40.0, "windowDurationMins": 10080, "resetsAt": t0 + 86400]
+    let weekOnly: [([String: Any], String)] = [(["primary": weekly40, "secondary": NSNull()], "the other window empty"),
+                                               (["primary": monthly, "secondary": weekly40], "the other window of another length")]
+    for (answer, other) in weekOnly {
+        if case let .limits(d, _) = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": answer])]) {
+            check(d["session"] is NSNull && percent(d, "weekly") == 40, "a plan with only the week, \(other), has no 5-hour window")
+        } else {
+            check(false, "a plan with only the week, \(other), gives its limits")
+        }
+    }
+    if case let .limits(d, _) = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": ["primary": weekly40]])]) {
+        check(d["session"] == nil && percent(d, "weekly") == 40, "without the key of the other window, nothing is said of the 5-hour one")
+    } else {
+        check(false, "a week without the key of the other window still gives its limits")
+    }
+    if case let .limits(d, _) = parseLive([2: chatgpt, 3: reply(3, ["rateLimits": partial])]) {
+        check(percent(d, "session") == 12 && d["weekly"] == nil && !d.values.contains { $0 is NSNull }, "a session beside an empty week says nothing of the week")
+    } else {
+        check(false, "a session beside an empty week gives its limits")
     }
     MainActor.assumeIsolated {
         let app = AppDelegate()
@@ -1697,6 +1822,27 @@ func snapshotsGroup() {
     check(store.usage[.codex]?.session?.percent == 47 && store.usage[.codex]?.weekly == nil,
           "a record dated in the future gives way to the present without lending it a window")
 
+    // A plan the live check found without the 5-hour window, then logs that bring the week alone
+    func weekOnly(_ percent: Double, at time: Double) -> [String: Any] {
+        ["weekly": ["used_percentage": percent, "resets_at": t0 + 86400], "updated": time]
+    }
+    let withoutSession: [String: Any] = ["session": NSNull(), "weekly": ["used_percentage": 40.0, "resets_at": t0 + 86400], "updated": now() - 70]
+    store.save([:], as: .codex)
+    store.apply(.limits(withoutSession, account: nil), to: .codex)
+    store.storeCodex(weekOnly(41, at: now() - 10), from: rollout)
+    check(store.usage[.codex]?.noSession == true && store.usage[.codex]?.weekly?.percent == 41 && abs(store.age(.codex) - 10) < 2,
+          "a log with the week alone keeps a plan without the 5-hour window as it is, with the age of the log")
+    store.storeCodex(sessionOnly(12, at: now() - 5), from: rollout)
+    check(store.usage[.codex]?.noSession == false && store.usage[.codex]?.session?.percent == 12 && store.usage[.codex]?.weekly?.percent == 41,
+          "a log that brings the 5-hour window shows it again, beside the week already known")
+    store.save([:], as: .codex)
+    store.apply(.limits(withoutSession, account: nil), to: .codex)
+    homes = Homes(codex: home + "/codex-other/")
+    store.storeCodex(weekOnly(42, at: now() - 3), from: rollout)
+    check(store.usage[.codex]?.noSession == false && store.usage[.codex]?.weekly?.percent == 42,
+          "a log of the configuration `CODEX_HOME` moves to doesn't take the plan of the one left")
+    homes = Homes()
+
     // Files of the default folders written after the live checks hid both services, as they hide them while the
     // configuration in use is unknown.
     func filesAfterHiding() {
@@ -1780,6 +1926,43 @@ func snapshotsGroup() {
     session("live-off-new", 5, 6, observed: now() + 50, started: now() + 1)
     store.reloadClaude()
     check(store.usage[.claude]?.session?.percent == 5, "live check off: sessions of the new account show up")
+
+    // A plan the live check found without the 5-hour window, beside snapshots that come and go with the sessions
+    for file in (try? fm.contentsOfDirectory(atPath: claudeSessionsDir)) ?? [] { try? fm.removeItem(atPath: claudeSessionsDir + "/" + file) }
+    try? fm.removeItem(atPath: store.path(.claude))
+    session("before-ultra", 30, 40, observed: now() - 300, started: now() - 3000)
+    store.apply(.limits(["session": NSNull(), "weekly": ["used_percentage": 42.0, "resets_at": t0 + 86400], "updated": now()], account: nil), to: .claude)
+    check(store.usage[.claude]?.noSession == true && store.usage[.claude]?.session == nil && store.usage[.claude]?.weekly?.percent == 42,
+          "the live check saying the plan has no 5-hour window also hides the older session of a snapshot")
+    writeJSON(["weekly": ["used_percentage": 43.0, "resets_at": t0 + 86400], "updated": now() + 1, "observed": now() + 1, "started": now() - 60],
+              to: claudeSessionsDir + "/week-alone.json")
+    store.reloadClaude()
+    check(store.usage[.claude]?.noSession == true && store.usage[.claude]?.weekly?.percent == 43,
+          "a newer snapshot with the week alone says nothing of the session, so the plan stays without it")
+    store.apply(.accountOnly("U"), to: .claude)
+    check(store.usage[.claude]?.noSession == true && readJSON(store.path(.claude))?["account"] as? String == "U",
+          "remembering a first account keeps what the live check said of the plan")
+    var repaired = readJSON(store.path(.claude))!
+    repaired["accountSince"] = now() + 1000
+    writeJSON(repaired, to: store.path(.claude))
+    store.settleFutureTimes()
+    check(store.usage[.claude]?.noSession == true && readJSON(store.path(.claude))?["session"] is NSNull,
+          "a cutoff brought back to the present after a clock correction keeps what the live check said")
+    homes = Homes(claude: home + "/claude-other/")
+    store.reloadClaude()
+    check(store.usage[.claude]?.noSession == false, "for another configuration, what the live check said of the one left counts for nothing")
+    homes = Homes()
+    session("back-to-max", 5, 44, observed: now() + 2, started: now() + 1)
+    store.reloadClaude()
+    check(store.usage[.claude]?.noSession == false && store.usage[.claude]?.session?.percent == 5,
+          "a newer snapshot with the session brings it back, as after a change of plan")
+    // The status line leaves out a window it can't use, so a null in a snapshot comes from a damaged or foreign file
+    writeJSON(["session": NSNull(), "weekly": ["used_percentage": 45.0, "resets_at": t0 + 86400], "updated": now() + 3, "observed": now() + 3,
+               "started": now() + 1], to: claudeSessionsDir + "/null-session.json")
+    store.reloadClaude()
+    check(store.usage[.claude]?.noSession == false && store.usage[.claude]?.session?.percent == 5, "a null in a snapshot never denies the session")
+    for file in (try? fm.contentsOfDirectory(atPath: claudeSessionsDir)) ?? [] { try? fm.removeItem(atPath: claudeSessionsDir + "/" + file) }
+    try? fm.removeItem(atPath: store.path(.claude))
 
     // The cache names the accounts and the folders of the conversations, which other accounts of the Mac could read
     // under the usual umask, so the checks run with it.
@@ -2334,6 +2517,18 @@ func checksGroup() {
         check(checking && menuTexts(menu).contains(spoken(Neutral.offline)) && !menuTexts(menu).contains(spoken(Neutral.checking)) && fits(),
               "with no numbers, the heading of the open menu follows the state, from a check to no connection")
         app.menuDidClose(menu)
+
+        // A plan without the 5-hour window has its week alone in the menu, as in the bar
+        app.networkUp = true
+        app.checking.removeAll()
+        app.store.usage = [.claude: Usage(["session": NSNull(), "weekly": ["used_percentage": 42, "resets_at": now() + 86_400], "updated": now()]),
+                           .codex: reading(6, 8, updated: now())]
+        open()
+        let weekOnly = menuTexts(menu)
+        check(heading(.claude) == [Service.claude.name] && weekOnly.filter { $0.hasPrefix(L("5-hour limit")) }.count == 1
+              && weekOnly.contains { $0.hasPrefix("\(L("5-hour limit")): 6%") } && weekOnly.contains { $0.hasPrefix("\(L("Weekly")): 42%") }
+              && fits(), "a plan without the 5-hour window has only its week in the menu, while the other service keeps both rows")
+        app.menuDidClose(menu)
     }
 
     MainActor.assumeIsolated {
@@ -2732,6 +2927,10 @@ func checksGroup() {
         check(checked(after: ["session": ["used_percentage": 45.0, "resets_at": t0 + 3600],
                               "weekly": ["used_percentage": 60.0, "resets_at": now() - 60]]),
               "nor does one that leaves a week already reset, whose new numbers no file has brought")
+        check(!checked(after: ["session": NSNull(), "weekly": ["used_percentage": 60.0, "resets_at": t0 + 86400]]),
+              "for a plan without the 5-hour window, a log with its week puts off the check like a complete pair")
+        check(checked(after: ["weekly": ["used_percentage": 60.0, "resets_at": t0 + 86400]]),
+              "while a week whose session is merely missing doesn't")
         try? fm.removeItem(atPath: exe)
     }
     try? fm.removeItem(atPath: store.path(.codex))

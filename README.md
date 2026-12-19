@@ -36,6 +36,8 @@ Allowance follows the account you would get by typing `claude` or `codex` in a n
 
 If you sign out, that service leaves the bar at the next check. A later Claude Code might keep the account where Allowance doesn't look, and you would seem signed out while you're still signed in. So when the account disappears while its numbers remain, Allowance asks Claude Code for fresh ones before hiding Claude. If they arrive, Claude stays as the same account, though a switch then goes unnoticed until the account can be read again, and if they don't, Claude leaves within two checks, without ever pausing live requests. An account written in a form Allowance doesn't recognize still counts as signed in, so Claude Code is asked as usual and, without numbers, Claude only gets dashes. With an expired plan, instead, Codex answers that the account has neither the 5-hour limit nor the weekly one, for example on the free plan, whose only limit lasts 30 days, and Allowance waits for the second answer in a row, because a single one could be a mistake on the provider's side; Claude Code, on the other hand, doesn't report it, so the service leaves the bar when its windows end and no new ones arrive. An answer that never arrives, for example without a connection, is never mistaken for a cancelled subscription and only produces dashes. In both cases the service comes back on its own.
 
+Some plans have only the weekly limit, and with them the bar shows just the week, centered beside the symbol, while the menu has no row for the 5-hour limit. Allowance learns this from Claude Code and Codex themselves and never from snapshots or logs, which can miss a limit on any plan, and if you change plan, the 5-hour limit comes back with the first numbers that include it. So that a future update of Claude Code or Codex doesn't make the 5-hour limit disappear by mistake, it goes away only when their answer leaves no doubt, never while the name of a limit, even a new one, still mentions the session or five hours.
+
 ### When it checks
 
 Allowance checks only when the screen is on, the Mac is in use and the network is available:
@@ -45,7 +47,7 @@ Allowance checks only when the screen is on, the Mac is in use and the network i
 - right away when the connection comes back;
 - when you open the menu (for numbers older than 15 seconds), at most once every 15 seconds per service.
 
-Files just updated by the tools, as long as they bring both windows, postpone the checks by up to ten minutes and no more, so account switches still come through.
+If Claude Code or Codex has just saved fresh numbers for all the limits of your plan, Allowance waits up to ten minutes before asking it again.
 
 When a window resets, its percentage drops to zero right away, without waiting for new data. When all the windows of a service have reset, the service leaves the bar until the next check: with an active plan it comes back at zero within two minutes while you use your Mac, with an expired plan no more numbers arrive and it doesn't come back.
 
@@ -53,7 +55,7 @@ When a window resets, its percentage drops to zero right away, without waiting f
 
 Allowance prefers a dash to a number it can't confirm:
 
-- once the numbers are more than two minutes old, a missing connection or a failed check turns them into dashes, and a check that confirms only one of the two counts as failed;
+- once the numbers are more than two minutes old, a missing connection or a failed check turns them into dashes, and a check is marked as failed when it misses one of the numbers or when Claude Code says it couldn't refresh them;
 - if only the first check fails while the numbers are still recent, the numbers stay until the second error and the same two minutes;
 - the dashes stay until newer numbers replace the old ones, even if the connection comes back or Allowance restarts.
 
@@ -79,7 +81,7 @@ Once a day Allowance checks whether a newer version exists, and when a check or 
 
 ### Built to last
 
-Allowance has no dependencies, and every call to Claude Code or Codex has a time limit, so a stuck tool doesn't get Allowance stuck too. The numbers arrive by two independent routes, the live check and what the tools write while you use them. If an update to Claude Code or Codex changes the format of one of them, Allowance doesn't mistake what it doesn't recognize for real numbers and carries on with the other, showing dashes only when neither can confirm them. This way it stays useful even before an updated version of Allowance comes out.
+Allowance has no dependencies, and every call to Claude Code or Codex has a time limit, so a stuck tool doesn't get Allowance stuck too. When that time runs out, Allowance stops waiting but closes the tool only 25 seconds later, because it may be renewing your sign-in, and closing it halfway through could sign you out. The numbers arrive by two independent routes, the live check and what the tools write while you use them. If an update to Claude Code or Codex changes the format of one of them, Allowance doesn't mistake what it doesn't recognize for real numbers and carries on with the other, showing dashes only when neither can confirm them. This way it stays useful even before an updated version of Allowance comes out.
 
 macOS tells Allowance when the tools write a file, and when a file appears in the folders where they get installed (FSEvents), so it doesn't have to check all the time. The same goes for drawing the bar: Claude Code's status line rewrites its snapshot often, but if the numbers stay the same the bar isn't redrawn, and instead of updating at fixed intervals Allowance wakes up only at the exact moment something has to change, such as a window resetting at the expected time or numbers that, without confirmation, turn into dashes when the two minutes run out.
 
