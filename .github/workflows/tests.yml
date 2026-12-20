@@ -4,15 +4,18 @@
 # processors other than the Mac they're written on. macOS 15, the oldest system
 # GitHub still offers, is also the oldest one the README promises.
 #
-# I chose to start it by hand while the repository is private, because every
-# minute of a Mac runner is paid, and `release.sh` asks GitHub whether it passed
-# on the commit being released. It only reads the repository: no secrets and
-# no actions, since the commit is fetched with plain `git`, so no runtime an
-# action needs can be retired under it, and signing and notarization stay on
-# my Mac.
+# It starts at every push to `main` and at every pull request, which is free on
+# a public repository, so `release.sh` finds a result for every commit it may
+# sign; starting it by hand repeats a run. It only reads the repository: no
+# secrets and no actions, since the commit is fetched with plain `git`, so no
+# runtime an action needs can be retired under it, and signing and notarization
+# stay on my Mac.
 # ----------------------------------------------------------------------------
 name: tests
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,7 +28,8 @@ jobs:
       matrix:
         runner: [macos-15, macos-15-intel, macos-26, macos-26-intel]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    # A job that passes ends in under 7 minutes, so one stuck on a broken machine stops at 10
+    timeout-minutes: 10
     steps:
       # Only the commit being tested, with the token kept out of every file and hidden from the log, also in the form git sends
       - name: Checkout
