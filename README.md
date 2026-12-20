@@ -126,10 +126,10 @@ Tools/icon.sh                          # the app icon, compiled again after a ch
 
 Before every commit that changes more than Markdown files, such as this README, the hook runs the tests, which cover the logic, the status line and the translations: every language must translate the same sentences as English, with the same placeholders. The tests run in a temporary folder and never touch the real files. The logic tests come in groups, and each group runs in a process of its own, with a new home and a clean environment, so no group depends on what another left behind and the shell settings of whoever runs them can't change the result. Each group's name appears next to its results. The same tests also run on GitHub, on Apple silicon and Intel, with every macOS version in the [test workflow](.github/workflows/tests.yml), and a release is signed only from a commit that passed them all there.
 
-<p align="center">Allowance will always be free and you can support it on <a href="https://ko-fi.com/simoneamico">Ko-fi</a> if it's useful to you.<br>Thank you for using it.</p>
+<p>Allowance will always be free and you can support it on <a href="https://ko-fi.com/simoneamico">Ko-fi</a> if it's useful to you.<br>Thank you for using it.</p>
 
 ---
 
-<p align="center"><sub>¹ Measured on a MacBook Air with M1 in the most demanding case, with Claude Code and Codex not in use, so Allowance asks them for the numbers every minute. While you use them, the numbers arrive from their files and most checks are skipped.</sub></p>
+<p><sub>¹ Measured on a MacBook Air with M1 in the most demanding case, with Claude Code and Codex not in use, so Allowance asks them for the numbers every minute. While you use them, the numbers arrive from their files and most checks are skipped.</sub></p>
 
-<p align="center"><sub>MIT License. Allowance is an independent app, not affiliated with or endorsed by Anthropic or OpenAI. Claude and Codex are trademarks of their respective owners.</sub></p>
+<p><sub>MIT License. Allowance is an independent app, not affiliated with or endorsed by Anthropic or OpenAI. Claude and Codex are trademarks of their respective owners.</sub></p>
