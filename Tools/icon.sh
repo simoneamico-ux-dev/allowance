@@ -12,8 +12,10 @@
 # Assets.car the same way twice, so git sees it changed after every run, even
 # when the icon is the same.
 #
-# It's used with `sh Tools/icon.sh`. The image of the README, docs/icon.webp,
-# is the 1024 px image of AppIcon.icns, reduced to 384 px.
+# It's used with `sh Tools/icon.sh`. The image of the README, docs/icon.png, is
+# the 1024 px image of AppIcon.icns reduced to 384 px and cropped to the icon
+# and its shadow. GitHub ignores spacing attributes, so 35 transparent rows on
+# top make it reach 6 points above the title and 6 below the text beside it.
 # ----------------------------------------------------------------------------
 set -e
 root="$(cd "$(dirname "$0")/.." && pwd)"

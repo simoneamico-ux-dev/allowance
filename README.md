@@ -1,13 +1,17 @@
-<p align="center">
-  <img src="docs/icon.webp" alt="Allowance icon, two concentric rings" width="128">
-</p>
+<img src="docs/icon.png" alt="Allowance icon, two concentric rings" width="171" align="left">
 
-<h3 align="center">Your Claude and Codex allowance, in the macOS menu bar.<br>Session on top, week below, nothing to maintain.</h3>
+### Allowance
 
-<p align="center">
-  <img src="docs/bar.webp" alt="Menu bar item with Claude and Codex usage, session on top and week below" width="368"><br><br>
-  <a href="https://github.com/simoneamico-ux-dev/allowance/releases/latest/download/Allowance.dmg"><strong>Download</strong></a><br>
-  <sub>Free forever, for macOS 15 or later</sub>
+Your Claude and Codex allowance, in the menu bar.<br>
+Session on top, week below.
+
+<a href="https://github.com/simoneamico-ux-dev/allowance/releases/latest/download/Allowance.dmg"><strong>Download</strong></a><br>
+<sub>For macOS 15 or later</sub>
+
+<br clear="left">
+
+<p>
+  <img src="docs/bar.png" alt="Menu bar item with Claude and Codex usage, session on top and week below" width="368">
 </p>
 
 ## At a glance
@@ -122,7 +126,7 @@ Tools/icon.sh                          # the app icon, compiled again after a ch
 
 Before every commit that changes more than Markdown files, such as this README, the hook runs the tests, which cover the logic, the status line and the translations: every language must translate the same sentences as English, with the same placeholders. The tests run in a temporary folder and never touch the real files. The logic tests come in groups, and each group runs in a process of its own, with a new home and a clean environment, so no group depends on what another left behind and the shell settings of whoever runs them can't change the result. Each group's name appears next to its results. The same tests also run on GitHub, on Apple silicon and Intel, with every macOS version in the [test workflow](.github/workflows/tests.yml), and a release is signed only from a commit that passed them all there.
 
-<p align="center">If Allowance is useful to you, you can support it on <a href="https://ko-fi.com/simoneamico">Ko-fi</a>. Thank you for using it.</p>
+<p align="center">Allowance will always be free and you can support it on <a href="https://ko-fi.com/simoneamico">Ko-fi</a> if it's useful to you.<br>Thank you for using it.</p>
 
 ---
 
